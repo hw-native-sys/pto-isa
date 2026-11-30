@@ -369,12 +369,25 @@ __tf__ PTO_INTERNAL void TLoadGm2L1Dn2zn(
     typename GlobalData::DType* srcAddr = src;
     PTO_ASSERT(gShape4 > 0 && gShape4 <= 16384, "The Shape4 of GlobalTensor must be in range of [1, 16384]!");
     PTO_ASSERT(gShape3 > 0 && gShape3 <= 65535, "The Shape3 of GlobalTensor must be must be in range of [1, 65535]!");
-    PTO_ASSERT(
-        gStride4 > 0 && gStride4 <= 65535, "The Stride3 of GlobalTensor must be must be in range of [1, 65535]!");
     static_assert(TileData::Cols <= 16384, "Fix: The Cols of TileData must be less than 16384!");
 
     uint16_t nValue = gShape4;
     uint16_t dValue = gShape3;
+#if defined(PTO_NPU_ARCH_A2A3)
+    PTO_ASSERT(gStride4 > 0, "The DN source column stride must be positive!");
+    if (gStride4 > UINT16_MAX) {
+        // One logical column is one instruction row. Advance GM with the full pitch and
+        // advance the ZN destination by one C0 block while retaining the tile's C0 stride.
+        constexpr int c0 = C0_SIZE_BYTE / sizeof(typename TileData::DType);
+        for (int col = 0; col < nValue; ++col) {
+            TLoadNd2nzInstr<TileData, GlobalData>(
+                dstAddr + col * c0, srcAddr + col * gStride4, 1, 1, dValue, 0, dValue, TileData::Cols, 1, 1);
+        }
+        return;
+    }
+#else
+    PTO_ASSERT(gStride4 > 0 && gStride4 <= UINT16_MAX, "The DN source column stride must fit in 16 bits!");
+#endif
     uint16_t srcDValue = gStride4;
     TLoadNd2nzInstr<TileData, GlobalData>(dstAddr, srcAddr, 1, nValue, dValue, 0, srcDValue, TileData::Cols, 1, 1);
 }
