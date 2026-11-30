@@ -214,6 +214,7 @@ Contiguous tensor overloads:
 URMA Scatter overload:
 
 - GM descriptor, segment-length, MR-range, peer, session and lifetime requirements follow [Gather PUT constraints](TPUT_ASYNC.md#constraints), with source and destination roles reversed
+- Local destination segments may use writable device GM outside the local MR
 - GET currently uses one SGE (one destination segment) per READ SQE; PUT packs up to 12 SGEs per WRITE SQE. For the same segment count, SQE counts, scalar/SIMT path selection and `OneCqe` CQE counts may therefore differ
 - Outstanding destination ranges must not overlap
 - Validation or resource-reservation failure returns a failed event whose Wait/Test return `false`; do not judge success by `valid()` alone

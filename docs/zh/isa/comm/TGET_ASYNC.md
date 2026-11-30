@@ -202,6 +202,7 @@ if (comm::BuildAsyncSession<comm::DmaEngine::RDMA>(scratchTile, rdmaWorkspace, m
 URMA Scatter 重载：
 
 - GM 描述符、分段长度、MR 范围、peer、Session 与生命周期要求同 [Gather PUT 约束](TPUT_ASYNC.md#约束)，源/目的方向对调
+- 本地目的段可使用本地 MR 外的可写设备 GM
 - 当前 GET 每个 READ SQE 使用一个 SGE（一个目的分段），PUT 每个 WRITE SQE 最多 12 个；因此相同分段数下，SQE 数、Scalar/SIMT 路径选择及 `OneCqe` 的 CQE 数可能不同
 - 目的区间在未完成操作间不得重叠
 - 参数校验或资源预留失败返回失败事件，Wait/Test 返回 `false`；不要单凭 `valid()` 判断结果

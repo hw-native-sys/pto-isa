@@ -26,19 +26,15 @@ namespace detail {
 
 template <typename RemoteList, typename LocalList>
 AICORE inline bool ReadUrmaGatherScalarGroup(
-    const LocalList& sourceSegments, __gm__ UrmaInfo* info, uint32_t firstSourceSegment,
-    uint32_t consumedForDestination, uint32_t destinationSegmentCount, uint32_t& groupSegmentCount,
-    uint64_t& groupBytes)
+    const LocalList& sourceSegments, uint32_t firstSourceSegment, uint32_t consumedForDestination,
+    uint32_t destinationSegmentCount, uint32_t& groupSegmentCount, uint64_t& groupBytes)
 {
     while (consumedForDestination + groupSegmentCount < destinationSegmentCount &&
            groupSegmentCount < RemoteList::kMaxSges) {
         const uint32_t sourceSegmentIndex = firstSourceSegment + groupSegmentCount;
-        if (!sourceSegments.IsValid(sourceSegmentIndex)) {
-            return false;
-        }
         const uint64_t segmentBytes = sourceSegments.GetLengthBytes(sourceSegmentIndex);
-        if (segmentBytes == 0U || segmentBytes > kUrmaMaxWqeTransferBytes ||
-            !UrmaGatherLocalRangeValid(info, sourceSegments.GetLocalAddress(sourceSegmentIndex), segmentBytes)) {
+        const uint64_t localAddress = reinterpret_cast<uint64_t>(sourceSegments.GetLocalAddress(sourceSegmentIndex));
+        if (!UrmaLocalSegmentValid(localAddress, segmentBytes)) {
             return false;
         }
         if (groupSegmentCount != 0U && groupBytes > kUrmaMaxWqeTransferBytes - segmentBytes) {
@@ -116,8 +112,8 @@ AICORE inline bool PlanUrmaGatherScalarDestination(
         uint32_t groupSegmentCount = 0U;
         uint64_t groupBytes = 0U;
         if (!ReadUrmaGatherScalarGroup<RemoteList>(
-                sourceSegments, info, firstSourceSegment, consumedForDestination, destinationSegmentCount,
-                groupSegmentCount, groupBytes)) {
+                sourceSegments, firstSourceSegment, consumedForDestination, destinationSegmentCount, groupSegmentCount,
+                groupBytes)) {
             return false;
         }
 

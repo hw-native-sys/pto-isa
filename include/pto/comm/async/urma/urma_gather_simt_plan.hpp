@@ -74,7 +74,7 @@ __simt_callee__ AICORE PTO_INLINE void CountUrmaGatherSimtDestination(
     __gm__ const RemoteDescriptor* destinations, __gm__ const LocalDescriptor* sourceSegments,
     __ubuf__ UrmaGatherSimtScratch* scratch, uint32_t destinationIndex, uint32_t& firstSegment, uint32_t laneIndex,
     uint32_t rankCount, uint32_t qpCount, uint32_t qpIdxBase, uint32_t nextWqeSeq, uint32_t stageCapacity,
-    uint32_t layout, uint32_t rowsPerPeer, uint64_t memPtr, uint64_t localMrBase, uint64_t localMrEnd)
+    uint32_t layout, uint32_t rowsPerPeer, uint64_t memPtr)
 {
     uint32_t peer = 0U;
     uint32_t segmentCount = 0U;
@@ -96,9 +96,7 @@ __simt_callee__ AICORE PTO_INLINE void CountUrmaGatherSimtDestination(
         __gm__ const LocalDescriptor* sourceSegment = sourceSegments + firstSegment + laneIndex;
         segmentBytes = LoadUrmaGatherSimtWord(&sourceSegment->length);
         const uint64_t localAddress = LoadUrmaGatherSimtAddress(&sourceSegment->addr);
-        segmentAccepted = localAddress != 0U && segmentBytes != 0U && segmentBytes <= kUrmaMaxWqeTransferBytes &&
-                          localMrEnd >= localMrBase && localAddress >= localMrBase && localAddress <= localMrEnd &&
-                          segmentBytes <= localMrEnd - localAddress;
+        segmentAccepted = UrmaLocalSegmentValid(localAddress, segmentBytes);
     }
     const uint32_t validSegments = __ballot(segmentAccepted);
     const uint32_t destinationBytes = __reduce_add(segmentBytes);
@@ -114,7 +112,7 @@ AICORE __simt_vf__ LAUNCH_BOUND(1024) PTO_INLINE void UrmaGatherSimtCountKernel(
     __gm__ const RemoteDescriptor* destinations, __gm__ const LocalDescriptor* sourceSegments,
     __ubuf__ UrmaGatherSimtScratch* scratch, uint32_t destinationCount, uint32_t chunkSize, uint32_t rankCount,
     uint32_t qpCount, uint32_t qpIdxBase, uint32_t nextWqeSeq, uint32_t stageCapacity, uint32_t layout,
-    uint32_t rowsPerPeer, uint64_t memPtr, uint64_t localMrBase, uint64_t localMrLength)
+    uint32_t rowsPerPeer, uint64_t memPtr)
 {
     const uint32_t laneIndex = threadIdx.x;
     const uint32_t warpIndex = threadIdx.y;
@@ -150,27 +148,23 @@ AICORE __simt_vf__ LAUNCH_BOUND(1024) PTO_INLINE void UrmaGatherSimtCountKernel(
     __syncthreads();
 
     uint32_t firstSegment = scratch->warpSegmentBase[warpIndex];
-    const uint64_t localMrEnd = localMrBase + localMrLength;
     for (uint32_t destinationIndex = chunkBegin; destinationIndex < chunkEnd; ++destinationIndex) {
         CountUrmaGatherSimtDestination(
             destinations, sourceSegments, scratch, destinationIndex, firstSegment, laneIndex, rankCount, qpCount,
-            qpIdxBase, nextWqeSeq, stageCapacity, layout, rowsPerPeer, memPtr, localMrBase, localMrEnd);
+            qpIdxBase, nextWqeSeq, stageCapacity, layout, rowsPerPeer, memPtr);
     }
 }
 
 template <typename RemoteDescriptor, typename LocalDescriptor>
 __simt_callee__ AICORE PTO_INLINE void MeasureUrmaGatherSimtSplitDestination(
-    __gm__ const LocalDescriptor* sourceSegments, uint32_t firstSegment, uint32_t segmentCount, uint64_t localMrBase,
-    uint64_t localMrEnd, bool& accepted, uint32_t& groupSegmentCount, uint64_t& groupBytes, uint64_t& destinationBytes,
-    uint32_t& destinationSqeCount)
+    __gm__ const LocalDescriptor* sourceSegments, uint32_t firstSegment, uint32_t segmentCount, bool& accepted,
+    uint32_t& groupSegmentCount, uint64_t& groupBytes, uint64_t& destinationBytes, uint32_t& destinationSqeCount)
 {
     for (uint32_t segment = 0U; segment < segmentCount && accepted; ++segment) {
         __gm__ const LocalDescriptor* sourceSegment = sourceSegments + firstSegment + segment;
         const uint32_t segmentBytes = LoadUrmaGatherSimtWord(&sourceSegment->length);
         const uint64_t localAddress = LoadUrmaGatherSimtAddress(&sourceSegment->addr);
-        accepted = localAddress != 0U && segmentBytes != 0U && segmentBytes <= kUrmaMaxWqeTransferBytes &&
-                   localAddress >= localMrBase && localAddress <= localMrEnd &&
-                   segmentBytes <= localMrEnd - localAddress;
+        accepted = UrmaLocalSegmentValid(localAddress, segmentBytes);
         if (!accepted) {
             break;
         }
@@ -194,25 +188,23 @@ __simt_callee__ AICORE PTO_INLINE void CountUrmaGatherSimtSplitChunk(
     __gm__ const RemoteDescriptor* destinations, __gm__ const LocalDescriptor* sourceSegments,
     __ubuf__ UrmaGatherSimtScratch* scratch, uint32_t chunkBegin, uint32_t chunkEnd, uint32_t laneIndex,
     uint32_t warpIndex, uint32_t sourceSegmentCount, uint32_t rankCount, uint32_t qpCount, uint32_t qpIdxBase,
-    uint32_t nextWqeSeq, uint32_t layout, uint32_t rowsPerPeer, uint64_t memPtr, uint64_t localMrBase,
-    uint64_t localMrLength)
+    uint32_t nextWqeSeq, uint32_t layout, uint32_t rowsPerPeer, uint64_t memPtr)
 {
     if (laneIndex == 0U) {
         uint32_t firstSegment = scratch->warpSegmentBase[warpIndex];
         uint32_t warpSqeCount = 0U;
-        const uint64_t localMrEnd = localMrBase + localMrLength;
         for (uint32_t destinationIndex = chunkBegin; destinationIndex < chunkEnd; ++destinationIndex) {
             const uint32_t peer = LoadUrmaGatherSimtWord(&destinations[destinationIndex].peer);
             const uint32_t segmentCount = LoadUrmaGatherSimtWord(&destinations[destinationIndex].segCount);
             bool accepted = peer < rankCount && segmentCount != 0U && firstSegment <= sourceSegmentCount &&
-                            segmentCount <= sourceSegmentCount - firstSegment && localMrEnd >= localMrBase;
+                            segmentCount <= sourceSegmentCount - firstSegment;
             uint32_t groupSegmentCount = 0U;
             uint64_t groupBytes = 0U;
             uint64_t destinationBytes = 0U;
             uint32_t destinationSqeCount = 0U;
             MeasureUrmaGatherSimtSplitDestination<RemoteDescriptor>(
-                sourceSegments, firstSegment, segmentCount, localMrBase, localMrEnd, accepted, groupSegmentCount,
-                groupBytes, destinationBytes, destinationSqeCount);
+                sourceSegments, firstSegment, segmentCount, accepted, groupSegmentCount, groupBytes, destinationBytes,
+                destinationSqeCount);
             if (accepted) {
                 const uint32_t firstQueueSlot = (nextWqeSeq + warpSqeCount) % qpCount;
                 const uint32_t jettyIndex = qpIdxBase + firstQueueSlot;
@@ -295,7 +287,7 @@ AICORE __simt_vf__ LAUNCH_BOUND(1024) PTO_INLINE void UrmaGatherSimtSplitCountKe
     __gm__ const RemoteDescriptor* destinations, __gm__ const LocalDescriptor* sourceSegments,
     __ubuf__ UrmaGatherSimtScratch* scratch, uint32_t destinationCount, uint32_t sourceSegmentCount, uint32_t chunkSize,
     uint32_t rankCount, uint32_t qpCount, uint32_t qpIdxBase, uint32_t nextWqeSeq, uint32_t stageCapacity,
-    uint32_t layout, uint32_t rowsPerPeer, uint64_t memPtr, uint64_t localMrBase, uint64_t localMrLength)
+    uint32_t layout, uint32_t rowsPerPeer, uint64_t memPtr)
 {
     const uint32_t laneIndex = threadIdx.x;
     const uint32_t warpIndex = threadIdx.y;
@@ -331,7 +323,7 @@ AICORE __simt_vf__ LAUNCH_BOUND(1024) PTO_INLINE void UrmaGatherSimtSplitCountKe
 
     CountUrmaGatherSimtSplitChunk(
         destinations, sourceSegments, scratch, chunkBegin, chunkEnd, laneIndex, warpIndex, sourceSegmentCount,
-        rankCount, qpCount, qpIdxBase, nextWqeSeq, layout, rowsPerPeer, memPtr, localMrBase, localMrLength);
+        rankCount, qpCount, qpIdxBase, nextWqeSeq, layout, rowsPerPeer, memPtr);
     __syncthreads();
 
     ScanUrmaGatherSimtWarpCounts(scratch->warpSqeSum, scratch->warpSqeBase, laneIndex, warpIndex);
@@ -364,13 +356,12 @@ AICORE inline bool RunUrmaGatherSimtCountPass(
             cce::dim3{kUrmaGatherSimtWarpSize, kUrmaGatherSimtWarps}, destinations, sourceSegments, scratch,
             destinationCount, sourceSegmentCount, chunkSize, info->rankCount, qpCount, session.qpIdxBase,
             session.rt.urma.nextWqeSeq, info->gatherQueueStageCapacity, static_cast<uint32_t>(info->layout),
-            info->rowsPerPeer, info->memPtr, info->localMrBase, info->localMrLength);
+            info->rowsPerPeer, info->memPtr);
     } else {
         cce::async_invoke<UrmaGatherSimtCountKernel<RemoteDescriptor, LocalDescriptor>>(
             cce::dim3{kUrmaGatherSimtWarpSize, kUrmaGatherSimtWarps}, destinations, sourceSegments, scratch,
             destinationCount, chunkSize, info->rankCount, qpCount, session.qpIdxBase, session.rt.urma.nextWqeSeq,
-            info->gatherQueueStageCapacity, static_cast<uint32_t>(info->layout), info->rowsPerPeer, info->memPtr,
-            info->localMrBase, info->localMrLength);
+            info->gatherQueueStageCapacity, static_cast<uint32_t>(info->layout), info->rowsPerPeer, info->memPtr);
     }
     set_flag(PIPE_V, PIPE_S, EVENT_ID0);
     wait_flag(PIPE_V, PIPE_S, EVENT_ID0);

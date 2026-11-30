@@ -235,7 +235,7 @@ URMA Gather重载：
 
 - `destinations`、`sourceSegments` 位于GM；非零数量必须对应非空指针
 - 每个源段的 `addr` 非空且 `0 < length <= 256MB`。源段不会被拆分，超过256MB时本次调用返回失败Event
-- 本地源范围必须位于本地MR（`UrmaInfo::localMrBase` / `localMrLength`）内，远端目标范围必须位于对端MR内，二者均在Host初始化阶段注册；否则本次调用返回失败Event
+- 本地源段可使用本地 MR 外的可读设备 GM。远端目标范围必须位于 Host 初始化阶段注册的对端 MR 内，否则本次调用返回失败 Event
 - 同一目标的源段按每个SQE最多12段、最多256MB打包，超出部分自动拆成多个SQE提交
 - 每个 `peer` 必须小于Host配置的rank数量
 - `sum(destinations[i].segCount) == sourceSegmentCount`

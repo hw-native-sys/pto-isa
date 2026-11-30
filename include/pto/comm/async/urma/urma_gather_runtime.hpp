@@ -133,10 +133,6 @@ struct UrmaRawLocalSegmentList {
     {
         return LoadUrmaGatherDescriptorDword(&sourceSegments[index].length);
     }
-    AICORE bool IsValid(uint32_t index) const
-    {
-        return GetLocalAddress(index) != nullptr && GetLengthBytes(index) != 0U;
-    }
 };
 
 using UrmaRawGatherDestinationList = UrmaRawRemoteList<GatherDestination>;
@@ -213,13 +209,9 @@ AICORE inline bool UrmaGatherRemoteRangeValid(
            bytes <= memoryEnd - address;
 }
 
-AICORE inline bool UrmaGatherLocalRangeValid(__gm__ UrmaInfo* info, __gm__ const uint8_t* localAddress, uint64_t bytes)
+AICORE PTO_INLINE constexpr bool UrmaLocalSegmentValid(uint64_t address, uint64_t bytes)
 {
-    const uint64_t address = reinterpret_cast<uint64_t>(localAddress);
-    const uint64_t memoryBegin = info->localMrBase;
-    const uint64_t memoryEnd = memoryBegin + info->localMrLength;
-    return bytes != 0U && memoryEnd >= memoryBegin && address >= memoryBegin && address <= memoryEnd &&
-           bytes <= memoryEnd - address;
+    return address != 0U && bytes != 0U && bytes <= kUrmaMaxWqeTransferBytes && bytes <= UINT64_MAX - address;
 }
 
 AICORE inline void ReclaimRetiredUrmaGatherSlots(UrmaGatherRuntimeView& runtime)

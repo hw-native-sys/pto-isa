@@ -262,7 +262,7 @@ URMA Gather overload:
 
 - `destinations` and `sourceSegments` reside in GM; a nonzero count requires a non-null pointer
 - Each source segment has a non-null `addr` and `0 < length <= 256MB`. Source segments are never split; a segment larger than 256MB makes the call return a failed event
-- Every local source range lies within the local MR (`UrmaInfo::localMrBase` / `localMrLength`), and every remote destination range lies within the peer's MR, both registered during host initialization; otherwise the call returns a failed event
+- Local source segments may use readable device GM outside the local MR. Each remote destination range must lie within the peer's MR registered during host initialization, or the call returns a failed event
 - Source segments of one destination are packed into SQEs of at most 12 segments and at most 256MB each; longer destinations are submitted as multiple SQEs automatically
 - Every `peer` is less than the host-configured rank count
 - `sum(destinations[i].segCount) == sourceSegmentCount`
