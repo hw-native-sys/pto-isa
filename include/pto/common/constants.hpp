@@ -42,9 +42,11 @@ constexpr const int MX_ROW_LEN = 16;
 constexpr const int MX_BLOCK_SIZE = 32;
 constexpr const int BIT_TO_BYTE = 8;
 
-constexpr const int HIF4_COL_LEN = 4;
+constexpr const int HIF4_SCALE_BYTES = 4;
+constexpr const int HIF4_COL_LEN = HIF4_SCALE_BYTES;
 constexpr const int HIF4_ROW_LEN = 16;
-constexpr const int HIF4_BLOCK_SIZE = 64;
+constexpr const int HIF4_B8_COL_LEN = 2;
+constexpr const int HIF4_B8_BLOCK_SIZE = 32;
 constexpr const int B8_DATA_TYPE_OFFSET = 8;
 constexpr const int MAD_MODE_BIT = 46;
 constexpr const int MAD_ROUND_MODE_BIT = 47;
