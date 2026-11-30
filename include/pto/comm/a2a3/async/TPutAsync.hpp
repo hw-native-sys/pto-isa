@@ -12,13 +12,16 @@ See LICENSE in the root of the software repository for the full text of the Lice
 #define PTO_COMM_TPUT_ASYNC_HPP
 
 #include "pto/comm/async_common/TPutAsyncCommonDetail.hpp"
+#if defined(PTO_RDMA_SUPPORTED) && defined(PTO_RDMA_BACKEND_IN_DIE_SUPPORTED) && !defined(__CPU_SIM)
+#include "pto/comm/async/rdma/rdma_tensor.hpp"
+#endif
 
 namespace pto {
 namespace comm {
 
 // ============================================================================
 // Main TPUT_ASYNC_IMPL with DmaEngine template parameter
-// A2/A3: only SDMA engine is supported
+// A2/A3: SDMA; RDMA is available when the in-die backend is enabled.
 // ============================================================================
 
 template <DmaEngine engine = DmaEngine::SDMA, typename GlobalDstData, typename GlobalSrcData>
@@ -27,8 +30,12 @@ TPUT_ASYNC_IMPL(GlobalDstData& dstGlobalData, GlobalSrcData& srcGlobalData, cons
 {
     if constexpr (engine == DmaEngine::SDMA) {
         return detail::TPUT_ASYNC_SDMA_IMPL(dstGlobalData, srcGlobalData, session);
+#if defined(PTO_RDMA_SUPPORTED) && defined(PTO_RDMA_BACKEND_IN_DIE_SUPPORTED) && !defined(__CPU_SIM)
+    } else if constexpr (engine == DmaEngine::RDMA) {
+        return detail::TPUT_ASYNC_RDMA_IMPL(dstGlobalData, srcGlobalData, session);
+#endif
     } else {
-        static_assert(engine == DmaEngine::SDMA, "TPUT_ASYNC: only SDMA engine is supported on A2/A3");
+        static_assert(engine == DmaEngine::SDMA, "TPUT_ASYNC: engine unavailable for this build");
         return AsyncEvent(0, engine);
     }
 }

@@ -955,6 +955,104 @@ PTO_INST RecordEvent TMATMUL_MX(
     return {};
 }
 
+#if defined(PTO_NPU_ARCH_A6R2)
+template <typename TileRes, typename TileLeft, typename TileRight, typename TileAccScale, typename... WaitEvents>
+PTO_INST RecordEvent TMATMUL_ACC(
+    TileRes& cOutMatrix, TileRes& cInMatrix, TileLeft& aMatrix, TileRight& bMatrix, TileAccScale& cScaleData,
+    WaitEvents&... events)
+{
+    detail::PtoWaitEvents(events...);
+    MAP_INSTR_IMPL(TMATMUL_ACC, cOutMatrix, cInMatrix, aMatrix, bMatrix, cScaleData);
+    return {};
+}
+
+template <
+    AccPhase Phase, typename TileRes, typename TileLeft, typename TileRight, typename TileAccScale,
+    typename... WaitEvents>
+PTO_INST RecordEvent TMATMUL_ACC(
+    TileRes& cOutMatrix, TileRes& cInMatrix, TileLeft& aMatrix, TileRight& bMatrix, TileAccScale& cScaleData,
+    WaitEvents&... events)
+{
+    detail::PtoWaitEvents(events...);
+    MAP_INSTR_IMPL_T(TMATMUL_ACC, PTO_TEMPLATE_ARGS(Phase), cOutMatrix, cInMatrix, aMatrix, bMatrix, cScaleData);
+    return {};
+}
+
+template <typename TileRes, typename TileLeft, typename TileRight, typename TileAccScale, typename... WaitEvents>
+PTO_INST RecordEvent TGEMV_ACC(
+    TileRes& cOutMatrix, TileRes& cInMatrix, TileLeft& aMatrix, TileRight& bMatrix, TileAccScale& cScaleData,
+    WaitEvents&... events)
+{
+    detail::PtoWaitEvents(events...);
+    MAP_INSTR_IMPL(TGEMV_ACC, cOutMatrix, cInMatrix, aMatrix, bMatrix, cScaleData);
+    return {};
+}
+
+template <
+    AccPhase Phase, typename TileRes, typename TileLeft, typename TileRight, typename TileAccScale,
+    typename... WaitEvents>
+PTO_INST RecordEvent TGEMV_ACC(
+    TileRes& cOutMatrix, TileRes& cInMatrix, TileLeft& aMatrix, TileRight& bMatrix, TileAccScale& cScaleData,
+    WaitEvents&... events)
+{
+    detail::PtoWaitEvents(events...);
+    MAP_INSTR_IMPL_T(TGEMV_ACC, PTO_TEMPLATE_ARGS(Phase), cOutMatrix, cInMatrix, aMatrix, bMatrix, cScaleData);
+    return {};
+}
+
+template <
+    typename TileRes, typename TileLeft, typename TileLeftScale, typename TileRight, typename TileRightScale,
+    typename TileAccScale, typename... WaitEvents>
+PTO_INST RecordEvent TMATMUL_MX(
+    TileRes& cOutMatrix, TileRes& cInMatrix, TileLeft& aMatrix, TileLeftScale& aScaleMatrix, TileRight& bMatrix,
+    TileRightScale& bScaleMatrix, TileAccScale& cScaleData, WaitEvents&... events)
+{
+    detail::PtoWaitEvents(events...);
+    MAP_INSTR_IMPL(TMATMUL_MX, cOutMatrix, cInMatrix, aMatrix, aScaleMatrix, bMatrix, bScaleMatrix, cScaleData);
+    return {};
+}
+
+template <
+    AccPhase Phase, typename TileRes, typename TileLeft, typename TileLeftScale, typename TileRight,
+    typename TileRightScale, typename TileAccScale, typename... WaitEvents>
+PTO_INST RecordEvent TMATMUL_MX(
+    TileRes& cOutMatrix, TileRes& cInMatrix, TileLeft& aMatrix, TileLeftScale& aScaleMatrix, TileRight& bMatrix,
+    TileRightScale& bScaleMatrix, TileAccScale& cScaleData, WaitEvents&... events)
+{
+    detail::PtoWaitEvents(events...);
+    MAP_INSTR_IMPL_T(
+        TMATMUL_MX, PTO_TEMPLATE_ARGS(Phase), cOutMatrix, cInMatrix, aMatrix, aScaleMatrix, bMatrix, bScaleMatrix,
+        cScaleData);
+    return {};
+}
+
+template <
+    typename TileRes, typename TileLeft, typename TileLeftScale, typename TileRight, typename TileRightScale,
+    typename TileAccScale, typename... WaitEvents>
+PTO_INST RecordEvent TGEMV_MX(
+    TileRes& cOutMatrix, TileRes& cInMatrix, TileLeft& aMatrix, TileLeftScale& aScaleMatrix, TileRight& bMatrix,
+    TileRightScale& bScaleMatrix, TileAccScale& cScaleData, WaitEvents&... events)
+{
+    detail::PtoWaitEvents(events...);
+    MAP_INSTR_IMPL(TGEMV_MX, cOutMatrix, cInMatrix, aMatrix, aScaleMatrix, bMatrix, bScaleMatrix, cScaleData);
+    return {};
+}
+
+template <
+    AccPhase Phase, typename TileRes, typename TileLeft, typename TileLeftScale, typename TileRight,
+    typename TileRightScale, typename TileAccScale, typename... WaitEvents>
+PTO_INST RecordEvent TGEMV_MX(
+    TileRes& cOutMatrix, TileRes& cInMatrix, TileLeft& aMatrix, TileLeftScale& aScaleMatrix, TileRight& bMatrix,
+    TileRightScale& bScaleMatrix, TileAccScale& cScaleData, WaitEvents&... events)
+{
+    detail::PtoWaitEvents(events...);
+    MAP_INSTR_IMPL_T(
+        TGEMV_MX, PTO_TEMPLATE_ARGS(Phase), cOutMatrix, cInMatrix, aMatrix, aScaleMatrix, bMatrix, bScaleMatrix,
+        cScaleData);
+    return {};
+}
+#endif
+
 template <uint16_t Rounds = 10, typename DstTile, typename... WaitEvents>
 PTO_INST RecordEvent TRANDOM(DstTile& dst, TRandomKey& key, TRandomCounter& counter, WaitEvents&... events)
 {
@@ -2975,6 +3073,33 @@ PTO_INST RecordEvent TPOP(Pipe& pipe, TileCons& tile, int32_t subBlockId, WaitEv
     TPOP_IMPL<Pipe, TileCons, Split>(pipe, tile, subBlockId);
     return {};
 }
+
+#if defined(PTO_NPU_ARCH_A6R2)
+// A6R2 MaxTrack only: TPOP(vecTile, gMaxTile) / TPOP(vecTile, gMaxTile, rMaxTile).
+// TConfig supplies group_num (same FixpipeParams / MaxTrack cfg used by the matching TPUSH).
+// TPOP_IMPL lives in a6r2/TPop.hpp (included only for dav-920r2).
+template <
+    typename Pipe, typename VecTile, typename GMaxTile, typename TConfig, TileSplitAxis Split,
+    std::enable_if_t<is_tile_data_v<VecTile> && is_tile_data_v<GMaxTile>, int> = 0, typename... WaitEvents>
+PTO_INST RecordEvent TPOP(Pipe& pipe, VecTile& vecTile, GMaxTile& gMaxTile, WaitEvents&... events)
+{
+    detail::PtoWaitEvents(events...);
+    TPOP_IMPL<Pipe, VecTile, GMaxTile, TConfig, Split>(pipe, vecTile, gMaxTile);
+    return {};
+}
+
+template <
+    typename Pipe, typename VecTile, typename GMaxTile, typename RMaxTile, typename TConfig, TileSplitAxis Split,
+    bool EndRowMaxCmp = false,
+    std::enable_if_t<is_tile_data_v<VecTile> && is_tile_data_v<GMaxTile> && is_tile_data_v<RMaxTile>, int> = 0,
+    typename... WaitEvents>
+PTO_INST RecordEvent TPOP(Pipe& pipe, VecTile& vecTile, GMaxTile& gMaxTile, RMaxTile& rMaxTile, WaitEvents&... events)
+{
+    detail::PtoWaitEvents(events...);
+    TPOP_IMPL<Pipe, VecTile, GMaxTile, RMaxTile, TConfig, Split, EndRowMaxCmp>(pipe, vecTile, gMaxTile, rMaxTile);
+    return {};
+}
+#endif // PTO_NPU_ARCH_A6R2
 
 template <typename Pipe, TileSplitAxis Split, typename... WaitEvents>
 PTO_INST RecordEvent TFREE(Pipe& pipe, WaitEvents&... events)

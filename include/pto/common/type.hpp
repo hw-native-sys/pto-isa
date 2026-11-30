@@ -40,7 +40,7 @@ See LICENSE in the root of the software repository for the full text of the Lice
 // Goals:
 // - Provide a consistent diagnostic prefix across compile-time and runtime checks.
 // - Always print/encode the violated condition when possible.
-// - Provide a stable “next step” for users: see docs/coding/debug.md.
+// - Provide a stable “next step” for users: see docs/en/coding/debug.md.
 //
 // Note:
 // - `static_assert` diagnostics are compile-time only; we use a macro so we can
@@ -56,13 +56,13 @@ See LICENSE in the root of the software repository for the full text of the Lice
     static_assert(                                \
         (cond), "[PTO][SA] Constraint violated. " \
                 "Condition: " #cond ". "          \
-                "Hint: see docs/coding/debug.md and search for " __FILE__ ":" PTO_DETAIL_STR(__LINE__))
+                "Hint: see docs/en/coding/debug.md and search for " __FILE__ ":" PTO_DETAIL_STR(__LINE__))
 
 #define PTO_STATIC_ASSERT_2(cond, msg)   \
     static_assert(                       \
         (cond), "[PTO][SA] " msg " "     \
                 "Condition: " #cond ". " \
-                "Hint: see docs/coding/debug.md and search for " __FILE__ ":" PTO_DETAIL_STR(__LINE__))
+                "Hint: see docs/en/coding/debug.md and search for " __FILE__ ":" PTO_DETAIL_STR(__LINE__))
 
 #define PTO_DETAIL_GET_MACRO(_1, _2, NAME, ...) NAME
 #define PTO_STATIC_ASSERT(...) PTO_DETAIL_GET_MACRO(__VA_ARGS__, PTO_STATIC_ASSERT_2, PTO_STATIC_ASSERT_1)(__VA_ARGS__)
@@ -71,26 +71,26 @@ See LICENSE in the root of the software repository for the full text of the Lice
 #include <cstdio>
 #include <cstdlib>
 
-#define PTO_CPU_ASSERT_1(cond)                                                                      \
-    do {                                                                                            \
-        if (!(cond)) {                                                                              \
-            std::fprintf(                                                                           \
-                stderr,                                                                             \
-                "[PTO][CA] Constraint violated. Condition: %s. Hint: see docs/coding/debug.md and " \
-                "search for %s:%d\n",                                                               \
-                #cond, __FILE__, __LINE__);                                                         \
-            std::abort();                                                                           \
-        }                                                                                           \
+#define PTO_CPU_ASSERT_1(cond)                                                                         \
+    do {                                                                                               \
+        if (!(cond)) {                                                                                 \
+            std::fprintf(                                                                              \
+                stderr,                                                                                \
+                "[PTO][CA] Constraint violated. Condition: %s. Hint: see docs/en/coding/debug.md and " \
+                "search for %s:%d\n",                                                                  \
+                #cond, __FILE__, __LINE__);                                                            \
+            std::abort();                                                                              \
+        }                                                                                              \
     } while (0)
 
-#define PTO_CPU_ASSERT_2(cond, msg)                                                                                 \
-    do {                                                                                                            \
-        if (!(cond)) {                                                                                              \
-            std::fprintf(                                                                                           \
-                stderr, "[PTO][CA] %s Condition: %s. Hint: see docs/coding/debug.md and search for %s:%d\n", (msg), \
-                #cond, __FILE__, __LINE__);                                                                         \
-            std::abort();                                                                                           \
-        }                                                                                                           \
+#define PTO_CPU_ASSERT_2(cond, msg)                                                                                    \
+    do {                                                                                                               \
+        if (!(cond)) {                                                                                                 \
+            std::fprintf(                                                                                              \
+                stderr, "[PTO][CA] %s Condition: %s. Hint: see docs/en/coding/debug.md and search for %s:%d\n", (msg), \
+                #cond, __FILE__, __LINE__);                                                                            \
+            std::abort();                                                                                              \
+        }                                                                                                              \
     } while (0)
 
 #define PTO_CPU_ASSERT(...) PTO_DETAIL_GET_MACRO(__VA_ARGS__, PTO_CPU_ASSERT_2, PTO_CPU_ASSERT_1)(__VA_ARGS__)
@@ -491,6 +491,20 @@ typedef float float32_t;
 #if defined(__has_include) && __has_include(<stdfloat>) && __cplusplus >= 202302L && defined(__STDCPP_BFLOAT16_T__)
 #include <stdfloat>
 typedef std::bfloat16_t bfloat16_t;
+#if defined(__COSTMODEL)
+#define PTO_COSTMODEL_NATIVE_BFLOAT16 1
+#endif
+#elif defined(__COSTMODEL) && !defined(__CPU_SIM) && !defined(PTO_CPU_SIM_ENABLE_BF16) && defined(__clang__) && \
+    defined(__is_identifier)
+#if !__is_identifier(__bf16)
+// Costmodel routing needs BF16 type identity, not a half placeholder. Clang
+// provides this native extension independently of libstdc++'s C++23 typedef.
+// Keep CPU_SIM's stricter numerical-emulation opt-in contract unchanged.
+typedef __bf16 bfloat16_t;
+#define PTO_COSTMODEL_NATIVE_BFLOAT16 1
+#else
+typedef _Float16 bfloat16_t;
+#endif
 #elif defined(PTO_CPU_SIM_ENABLE_BF16)
 #error "PTO_CPU_SIM_ENABLE_BF16 requires C++23 <stdfloat> with std::bfloat16_t support."
 #else

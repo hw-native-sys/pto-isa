@@ -12,10 +12,65 @@ See LICENSE in the root of the software repository for the full text of the Lice
 #define PTO_COMM_DOMAIN_COMM_DOMAIN_TYPES_HPP
 
 #include <cstdint>
+#include <cstddef>
+#include <string>
 
 namespace pto {
 namespace comm {
 namespace domain {
+
+// All ranks call the exchange in the same order. Receive storage contains one
+// fixed-size record per rank, in rank order. The callback returns after completion.
+struct HostExchange {
+    using AllGather = bool (*)(void*, const void*, size_t, void*);
+    AllGather allGather{nullptr};
+    void* context{nullptr};
+};
+
+struct RdmaConfig {
+    // Empty selects the device's unique IPv4 RoCE address. An explicit IPv4/IPv6
+    // address bypasses discovery; it must belong to the selected local device.
+    std::string localIp;
+    uint32_t qpNum{1};
+    uint16_t basePort{60032};
+};
+
+enum class RdmaInitStatus : uint32_t {
+    Disabled = 0,
+    Ready,
+    Unavailable,
+    InvalidConfig,
+    ExchangeFailed,
+    LinkFailed,
+    CleanupFailed,
+};
+
+struct RdmaInitReport {
+    RdmaInitStatus status{RdmaInitStatus::Disabled};
+    int32_t rank{-1};
+};
+
+inline const char* RdmaInitStatusName(RdmaInitStatus status)
+{
+    switch (status) {
+        case RdmaInitStatus::Disabled:
+            return "disabled";
+        case RdmaInitStatus::Ready:
+            return "ready";
+        case RdmaInitStatus::Unavailable:
+            return "provider-or-device-unavailable";
+        case RdmaInitStatus::InvalidConfig:
+            return "invalid-configuration";
+        case RdmaInitStatus::ExchangeFailed:
+            return "host-exchange-failed";
+        case RdmaInitStatus::LinkFailed:
+            return "link-setup-failed";
+        case RdmaInitStatus::CleanupFailed:
+            return "resource-release-failed";
+        default:
+            return "unknown";
+    }
+}
 
 // ============================================================================
 // CommBackend: capability bitmask for BuildComm (combinable).
@@ -24,7 +79,8 @@ enum CommBackend : uint32_t {
     MTE = 1u << 0,  // Sync TPUT/TGET; Window family; no transport workspace
     SDMA = 1u << 1, // Async; Window family; SDMA workspace
     URMA = 1u << 2, // Async; URMA family; UrmaInfo workspace
-    // CCU = 1u << 3, // reserved
+    RDMA = 1u << 3, // Async; registered remote memory
+    // CCU = 1u << 4, // reserved
 };
 
 // ============================================================================
@@ -33,6 +89,7 @@ enum CommBackend : uint32_t {
 enum class AddrFamily : uint32_t {
     Window = 0, // MTE + SDMA shared
     Urma = 1,   // URMA-owned (windowsIn backfilled)
+    Rdma = 2,   // RDMA remote virtual addresses; access through RDMA operations
 };
 
 // ============================================================================
@@ -73,6 +130,12 @@ struct CommConfig {
     UrmaJettyLayout urmaLayout = UrmaJettyLayout::PerPeer;
     uint32_t urmaAivCount = kUrmaAutoAivCount;
     uint32_t urmaJettiesPerCore = 1;
+
+    // RDMA may be optional alongside another requested engine. Its failure is
+    // reported separately and never substitutes another engine for RDMA calls.
+    bool rdmaOptional = false;
+    RdmaConfig rdma;
+    HostExchange exchange; // Empty: MPI bootstrap, or the supplied HCCL communicator.
 };
 
 // The caller queries these requirements before reserving device storage.
@@ -83,6 +146,9 @@ struct CommWorkspaceSizes {
     uint64_t windowDeviceContext{0};
     uint64_t urmaDeviceContext{0};
     uint64_t urmaSymmetric{0};
+    uint64_t rdma{0};
+    uint64_t rdmaDeviceContext{0};
+    uint64_t rdmaSymmetric{0};
 };
 
 // Each nonzero requirement needs a distinct, aligned external memory region.
@@ -93,6 +159,9 @@ struct CommWorkspaceAddresses {
     void* windowDeviceContext{nullptr};
     void* urmaDeviceContext{nullptr};
     void* urmaSymmetric{nullptr};
+    void* rdma{nullptr};
+    void* rdmaDeviceContext{nullptr};
+    void* rdmaSymmetric{nullptr};
 };
 
 inline constexpr uint32_t kSignalPrefixBytes = 64u * sizeof(int32_t);

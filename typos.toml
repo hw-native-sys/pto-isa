@@ -31,6 +31,7 @@ compatiable = "compatiable"  # external cann-cmake filename version_compatiable.
 rto = "rto"          # Linx round-to-odd hardware rounding mode (LINX_RTO)
 
 [default.extend-identifiers]
+TSD_CAPABILITY_MUTIPLE_HCCP = "TSD_CAPABILITY_MUTIPLE_HCCP"  # CANN tsd_client.h enumerator
 SUBTILE = "SUBTILE"
 SUBTILES = "SUBTILES"
 countr_zero = "countr_zero"  # C++20 count-trailing-zero function

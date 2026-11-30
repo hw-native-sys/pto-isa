@@ -16,7 +16,7 @@ See LICENSE in the root of the software repository for the full text of the Lice
 #include "pto/comm/async/urma/urma_async_intrin.hpp"
 #endif
 #ifdef PTO_RDMA_SUPPORTED
-#include "pto/comm/async/rdma/rdma_async_intrin.hpp"
+#include "pto/comm/async/rdma/rdma_tensor.hpp"
 #endif
 
 namespace pto {
@@ -98,31 +98,6 @@ PTO_INTERNAL AsyncEvent
 TPUT_ASYNC_URMA_IMPL(GlobalDstData& dstGlobalData, GlobalSrcData& srcGlobalData, const AsyncSession& session)
 {
     return TPUT_ASYNC_URMA_IMPL(dstGlobalData, srcGlobalData, session, session.destRankId);
-}
-#endif
-
-#ifdef PTO_RDMA_SUPPORTED
-// RDMA PUT: async remote write. dst is remote, src is local.
-template <typename GlobalDstData, typename GlobalSrcData>
-PTO_INTERNAL AsyncEvent TPUT_ASYNC_RDMA_IMPL(
-    GlobalDstData& dstGlobalData, GlobalSrcData& srcGlobalData, const AsyncSession& session, uint32_t peer)
-{
-    const uint64_t transferSize = TPutAsyncValidatePayload(dstGlobalData, srcGlobalData);
-    if (transferSize == 0) {
-        return AsyncEvent(0, DmaEngine::RDMA);
-    }
-
-    const uint64_t eventHandle = rdma::Write(
-        session, reinterpret_cast<__gm__ uint8_t*>(dstGlobalData.data()),
-        reinterpret_cast<__gm__ uint8_t*>(srcGlobalData.data()), transferSize, peer);
-    return AsyncEvent(eventHandle, DmaEngine::RDMA);
-}
-
-template <typename GlobalDstData, typename GlobalSrcData>
-PTO_INTERNAL AsyncEvent
-TPUT_ASYNC_RDMA_IMPL(GlobalDstData& dstGlobalData, GlobalSrcData& srcGlobalData, const AsyncSession& session)
-{
-    return TPUT_ASYNC_RDMA_IMPL(dstGlobalData, srcGlobalData, session, session.destRankId);
 }
 #endif
 
