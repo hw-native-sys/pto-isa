@@ -43,7 +43,7 @@ AICORE inline void RunTloadHif4Impl(
     constexpr int N = CeilAlign<int>(validN, 16);
     constexpr int K = CeilAlign<int>(validK, 16);
     constexpr int scaleK = validK / HIF4_SCALE_GROUP;
-    constexpr int scaleKCols = scaleK * HIF4_COL_LEN;
+    constexpr int scaleKCols = scaleK * HIF4_SCALE_BYTES;
 
     // L1 MAT tiles (data). SFractalSize = fractalABSize (512) for 1-byte data.
     using TileMatA = Tile<
@@ -65,11 +65,11 @@ AICORE inline void RunTloadHif4Impl(
     using GlobalDataB = GlobalTensor<
         hifloat4x2_t, pto::Shape<1, 1, 1, validK, validN>,
         pto::Stride<validK * validN, validK * validN, validK * validN, validN, 1>>;
-    using MxShapeA = TileShape2D<uint8_t, M, scaleK, Layout::HIF4_A_ZZ>;
-    using MxStrideA = BaseShape2D<uint8_t, M, scaleK, Layout::HIF4_A_ZZ>;
+    using MxShapeA = TileShape2D<uint8_t, M, scaleKCols, Layout::HIF4_A_ZZ>;
+    using MxStrideA = BaseShape2D<uint8_t, M, scaleKCols, Layout::HIF4_A_ZZ>;
     using GlobalScaleA = GlobalTensor<uint8_t, MxShapeA, MxStrideA, Layout::HIF4_A_ZZ>;
-    using MxShapeB = TileShape2D<uint8_t, scaleK, N, Layout::HIF4_B_NN>;
-    using MxStrideB = BaseShape2D<uint8_t, scaleK, N, Layout::HIF4_B_NN>;
+    using MxShapeB = TileShape2D<uint8_t, scaleKCols, N, Layout::HIF4_B_NN>;
+    using MxStrideB = BaseShape2D<uint8_t, scaleKCols, N, Layout::HIF4_B_NN>;
     using GlobalScaleB = GlobalTensor<uint8_t, MxShapeB, MxStrideB, Layout::HIF4_B_NN>;
 
     GlobalDataA aDataGm(aData);

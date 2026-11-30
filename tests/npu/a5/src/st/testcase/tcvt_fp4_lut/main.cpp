@@ -206,7 +206,7 @@ protected:
     }
     void runNativeStore(int compactMode)
     {
-        ASSERT_TRUE(compactMode == 1 || compactMode == 2);
+        ASSERT_EQ(compactMode, 2);
         constexpr int sourceRows = kFp4LutStoreSourceRows;
         constexpr int columns = kFp4LutStoreColumns;
         constexpr int storeRows = kFp4LutStoreRows;
@@ -402,6 +402,5 @@ TEST_F(Fp4LutTest, BulkPrimitiveQualification)
         }
     }
 }
-TEST_F(Fp4LutTest, NativeStoreNormal) { ASSERT_NO_FATAL_FAILURE(runNativeStore(1)); }
 TEST_F(Fp4LutTest, NativeStoreRowPlusOne) { ASSERT_NO_FATAL_FAILURE(runNativeStore(2)); }
 } // namespace

@@ -278,12 +278,12 @@ PTO_INTERNAL void TLoadMxCubeCheckSFractalShape()
                 (GlobalData::staticShape[4] == 2 || GlobalData::staticShape[4] == -1),
             "Fix: GlobalTensor input SFractal is [16,2] when Layout is MX_AZZ or MX_BNN");
     }
-    // HIF4 ZZ2ZZ and NN2NN check SFractal shape: [16,4] (4 bytes per row: interleaved Ea/Eb + Ec)
+    // HIF4 ZZ2ZZ and NN2NN check SFractal shape: [16,2] (2 uint8_t elements per row)
     if constexpr (GlobalData::layout == pto::Layout::HIF4_A_ZZ || GlobalData::layout == pto::Layout::HIF4_B_NN) {
         static_assert(
             (GlobalData::staticShape[3] == 16 || GlobalData::staticShape[3] == -1) &&
-                (GlobalData::staticShape[4] == 4 || GlobalData::staticShape[4] == -1),
-            "Fix: GlobalTensor input SFractal is [16,4] when Layout is HIF4_A_ZZ or HIF4_B_NN");
+                (GlobalData::staticShape[4] == 2 || GlobalData::staticShape[4] == -1),
+            "Fix: GlobalTensor input SFractal is [16,2] when Layout is HIF4_A_ZZ or HIF4_B_NN");
     }
 }
 
@@ -348,7 +348,7 @@ PTO_INTERNAL void TLoadHif4ScaleCheck()
     static_assert(isNd || isDn, "Only HIF4_SCALE_ND and HIF4_SCALE_DN are supported here");
     static_assert(std::is_same_v<typename GlobalData::RawDType, hif4_scale>, "GM dtype must be hif4_scale");
     static_assert(std::is_same_v<typename TileData::DType, uint8_t>, "L1 HIF4 scale dtype must be uint8_t");
-    static_assert(sizeof(hif4_scale) == HIF4_COL_LEN, "One hif4_scale must expand to four uint8_t elements");
+    static_assert(sizeof(hif4_scale) == HIF4_SCALE_BYTES, "One hif4_scale must expand to four uint8_t elements");
     static_assert(
         isNd == (TileData::isRowMajor && TileData::SFractal == SLayout::RowMajor),
         "HIF4_SCALE_ND destination must be uint8_t HIF4_A_ZZ layout");
@@ -373,7 +373,8 @@ PTO_INTERNAL void TLoadHif4ScaleCheck()
         }
         if constexpr (gmCols > 0 && TileData::ValidCol > 0) {
             static_assert(
-                TileData::ValidCol == gmCols * HIF4_COL_LEN, "HIF4 A scale tile cols must be GM hif4_scale cols * 4");
+                TileData::ValidCol == gmCols * HIF4_SCALE_BYTES,
+                "HIF4 A scale tile cols must be GM hif4_scale cols * 4");
         }
     } else {
         static_assert(gmCols == -1 || gmCols % HIF4_ROW_LEN == 0, "HIF4_SCALE_DN cols must be 16-aligned");
@@ -382,7 +383,8 @@ PTO_INTERNAL void TLoadHif4ScaleCheck()
         }
         if constexpr (gmRows > 0 && TileData::ValidRow > 0) {
             static_assert(
-                TileData::ValidRow == gmRows * HIF4_COL_LEN, "HIF4 B scale tile rows must be GM hif4_scale rows * 4");
+                TileData::ValidRow == gmRows * HIF4_SCALE_BYTES,
+                "HIF4 B scale tile rows must be GM hif4_scale rows * 4");
         }
     }
 }

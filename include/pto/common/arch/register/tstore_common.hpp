@@ -403,9 +403,7 @@ PTO_INTERNAL void TStoreVecNZ(
     uint32_t lenBurst = validRow * C0_SIZE_BYTE;
     uint64_t burstDstStride = GetByteSize<typename TileData::DType>(gStride1);
     uint32_t srcPanelRows = TileData::Rows;
-    if constexpr (TileData::Compact == CompactMode::Normal) {
-        srcPanelRows = CeilDivision(validRow, static_cast<uint32_t>(FRACTAL_NZ_ROW)) * FRACTAL_NZ_ROW;
-    } else if constexpr (TileData::Compact == CompactMode::RowPlusOne) {
+    if constexpr (TileData::Compact == CompactMode::RowPlusOne) {
         srcPanelRows = CeilDivision(validRow, static_cast<uint32_t>(FRACTAL_NZ_ROW)) * FRACTAL_NZ_ROW + 1;
     }
     // Compact NZ consumers must use the same validRow as the producer. StorageNumel

@@ -200,7 +200,7 @@ AICORE inline void RunMxHif4BImpl(
     constexpr int K = CeilAlign<int>(validK, 16);
     constexpr int scaleKLeft = validK / MX_SCALE_GROUP;
     constexpr int scaleKRight = validK / HIF4_SCALE_GROUP;
-    constexpr int scaleKColsRight = scaleKRight * HIF4_COL_LEN;
+    constexpr int scaleKColsRight = scaleKRight * HIF4_SCALE_BYTES;
     using TileMatA = Tile<
         TileType::Mat, LeftT, M, K, BLayout::ColMajor, validM, validK, SLayout::RowMajor, TileConfig::fractalABSize>;
     using TileMatB = Tile<
@@ -219,8 +219,8 @@ AICORE inline void RunMxHif4BImpl(
     using MxShapeA = TileShape2D<uint8_t, M, scaleKLeft, Layout::MX_A_ZZ>;
     using MxStrideA = BaseShape2D<uint8_t, M, scaleKLeft, Layout::MX_A_ZZ>;
     using GlobalScaleA = GlobalTensor<uint8_t, MxShapeA, MxStrideA, Layout::MX_A_ZZ>;
-    using MxShapeB = TileShape2D<uint8_t, scaleKRight, N, Layout::HIF4_B_NN>;
-    using MxStrideB = BaseShape2D<uint8_t, scaleKRight, N, Layout::HIF4_B_NN>;
+    using MxShapeB = TileShape2D<uint8_t, scaleKColsRight, N, Layout::HIF4_B_NN>;
+    using MxStrideB = BaseShape2D<uint8_t, scaleKColsRight, N, Layout::HIF4_B_NN>;
     using GlobalScaleB = GlobalTensor<uint8_t, MxShapeB, MxStrideB, Layout::HIF4_B_NN>;
     using GlobalDataOut = GlobalTensor<
         bfloat16_t, pto::Shape<1, 1, 1, validM, validN>,
@@ -255,7 +255,7 @@ AICORE inline void RunMxHif4ABImpl(
     constexpr int N = CeilAlign<int>(validN, 16);
     constexpr int K = CeilAlign<int>(validK, 16);
     constexpr int scaleK = validK / HIF4_SCALE_GROUP;
-    constexpr int scaleKCols = scaleK * HIF4_COL_LEN;
+    constexpr int scaleKCols = scaleK * HIF4_SCALE_BYTES;
     constexpr int tileNRaw = static_cast<int>(L0C_SIZE_BYTES) / (M * 4);
     constexpr int tileNCapped = (tileNRaw < N) ? tileNRaw : N;
     constexpr int tileN = CeilAlign<int>(tileNCapped, 64);
@@ -277,15 +277,15 @@ AICORE inline void RunMxHif4ABImpl(
     using GlobalDataB = GlobalTensor<
         hifloat4x2_t, pto::Shape<1, 1, 1, validK, validN>,
         pto::Stride<validK * validN, validK * validN, validK * validN, validN, 1>>;
-    using MxShapeA = TileShape2D<uint8_t, M, scaleK, Layout::HIF4_A_ZZ>;
-    using MxStrideA = BaseShape2D<uint8_t, M, scaleK, Layout::HIF4_A_ZZ>;
+    using MxShapeA = TileShape2D<uint8_t, M, scaleKCols, Layout::HIF4_A_ZZ>;
+    using MxStrideA = BaseShape2D<uint8_t, M, scaleKCols, Layout::HIF4_A_ZZ>;
     using FractalGlobalScaleA = GlobalTensor<uint8_t, MxShapeA, MxStrideA, Layout::HIF4_A_ZZ>;
     using NdGlobalScaleA = GlobalTensor<
         hif4_scale, pto::Shape<1, 1, 1, M, scaleK>, pto::Stride<M * scaleK, M * scaleK, M * scaleK, scaleK, 1>,
         Layout::HIF4_SCALE_ND>;
     using GlobalScaleA = std::conditional_t<ScaleGmMode == Hif4ScaleGmMode::ND_DN, NdGlobalScaleA, FractalGlobalScaleA>;
-    using MxShapeB = TileShape2D<uint8_t, scaleK, N, Layout::HIF4_B_NN>;
-    using MxStrideB = BaseShape2D<uint8_t, scaleK, N, Layout::HIF4_B_NN>;
+    using MxShapeB = TileShape2D<uint8_t, scaleKCols, N, Layout::HIF4_B_NN>;
+    using MxStrideB = BaseShape2D<uint8_t, scaleKCols, N, Layout::HIF4_B_NN>;
     using FractalGlobalScaleB = GlobalTensor<uint8_t, MxShapeB, MxStrideB, Layout::HIF4_B_NN>;
     using DnGlobalScaleB = GlobalTensor<
         hif4_scale, pto::Shape<1, 1, 1, scaleK, N>, pto::Stride<scaleK * N, scaleK * N, scaleK * N, 1, scaleK>,

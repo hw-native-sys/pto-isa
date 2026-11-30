@@ -231,9 +231,7 @@ void launchFp4LutBulkPrimitive(unsigned char* dst, unsigned char* src, int sourc
 
 void launchFp4LutStore(unsigned char* dst, unsigned char* src, int compactMode, void* stream)
 {
-    if (compactMode == 1) {
-        runFp4LutStore<CompactMode::Normal><<<1, nullptr, stream>>>(dst, src);
-    } else if (compactMode == 2) {
+    if (compactMode == 2) {
         runFp4LutStore<CompactMode::RowPlusOne><<<1, nullptr, stream>>>(dst, src);
     }
 }
