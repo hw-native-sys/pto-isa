@@ -13,7 +13,7 @@ See LICENSE in the root of the software repository for the full text of the Lice
 
 #include <pto/cpu/target_config.hpp>
 
-#if !defined(PTO_NPU_ARCH_LINX) && !defined(PTO_CPU_SIM_TARGET_LINX)
+#if !defined(PTO_CPU_SIM_TARGET_LINX)
 
 #include <type_traits>
 
@@ -2090,7 +2090,7 @@ PTO_CPU_TARGET_NAMESPACE_END
 } // namespace pto
 
 #else
-#include <pto/npu/linx/impl/common/pto_tile.hpp>
-#endif // Linx native type routing
+#include <pto/cpu/linx/pto_tile.hpp>
+#endif // Linx CPU type routing
 
 #endif

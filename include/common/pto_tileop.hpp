@@ -8,11 +8,11 @@ INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A
 See LICENSE in the root of the software repository for the full text of the License.
 */
 
-#ifndef PTO_LINX_NATIVE_TILEOP_API_IMPL_HPP
-#define PTO_LINX_NATIVE_TILEOP_API_IMPL_HPP
-#if defined(PTO_CPU_SIM_TARGET_LINX)
-#include <pto/cpu/linx/native_api.hpp>
-#else
-#include <pto/npu/linx/impl/jcore/template_asm.hpp>
+#ifndef PTO_COMMON_PTO_TILEOP_HPP
+#define PTO_COMMON_PTO_TILEOP_HPP
+#include <pto/cpu/target_config.hpp>
+#if !defined(PTO_CPU_SIM_TARGET_LINX)
+#error "PTO-C requires __CPU_SIM and PTO_CPU_SIM_TARGET_LINX"
 #endif
+#include <pto/cpu/linx/pto_instr.hpp>
 #endif

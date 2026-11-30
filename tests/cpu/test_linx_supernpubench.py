@@ -7,12 +7,10 @@
 # INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
 # See LICENSE in the root of the software repository for the full text of the License.
 
-"""Reproduce the 544-entry one-level-arch portfolio on CPU and native Linx.
+"""Build and execute the one-level-arch manifest on the selected backends.
 
-Use the SuperNPUBench f6359b20 source tree (d34cea27 has identical benchmark
-sources), Linx-TileOP-API 74d7326c and the matching Linx Clang/gfrun toolchain.
-Each result records commands, input hashes, logs and numerical check results.
-The CPU build adapter emits its exact source patch beside its isolated copy.
+Both routes use the benchmark's own main, inputs, golden outputs and tolerances.
+The host source migration, tool invocations and numerical results are recorded.
 """
 
 import argparse
@@ -36,6 +34,7 @@ ROOT = Path(__file__).resolve().parents[2]
 FIXTURES = Path(__file__).with_name("linx_supernpubench")
 sys.path.insert(0, str(FIXTURES))
 from host_adapter import prepare as prepare_host  # noqa: E402
+import benchmark_oracles  # noqa: E402
 
 
 def execute(argv, cwd, log, timeout):
@@ -88,14 +87,19 @@ def provenance(args, bench):
         benchmark_revision=revision(args.benchmark),
         benchmark_source_sha256=digest(bench, {".cpp", ".hpp", ".h", ".c", ".py", ".mk", ".s"}),
         backend_revision=revision(ROOT),
-        backend_headers_sha256=digest(ROOT / "include/pto", {".hpp", ".h"}),
+        backend_headers_sha256=digest(ROOT / "include", {".hpp", ".h"}),
         adapter_sha256=digest(FIXTURES, {".cpp", ".hpp", ".h", ".py", ".s", ".json"}),
         upstream_revision=revision(args.upstream),
         model_revision=revision(args.model),
+        native_compiler_sha256=hashlib.sha256((args.toolchain / "bin/clang").read_bytes()).hexdigest()
+        if args.toolchain
+        else None,
         model_binary_sha256=hashlib.sha256((args.model / "bin/gfrun").read_bytes()).hexdigest() if args.model else None,
         compiler=args.compiler,
         toolchain=str(args.toolchain) if args.toolchain else None,
         sanitized=args.sanitize,
+        device_abi="musl-worker" if args.worker_entry else "hosted",
+        worker_entry_sha256=hashlib.sha256(args.worker_entry.read_bytes()).hexdigest() if args.worker_entry else None,
     )
 
 
@@ -107,21 +111,30 @@ def main():
     parser.add_argument("--upstream", type=Path)
     parser.add_argument("--toolchain", type=Path)
     parser.add_argument("--model", type=Path)
+    parser.add_argument(
+        "--worker-entry",
+        type=Path,
+        help="Use the standalone gfrun worker ABI; supply its matching bare program entry assembly",
+    )
+
     parser.add_argument("--musl-libs", type=Path)
     parser.add_argument("--routes", default="cpu,upstream")
+    parser.add_argument(
+        "--input-dir", type=Path, action="append", default=[], help="Reuse input and golden files from a previous run"
+    )
     parser.add_argument("--ids", default="")
     parser.add_argument("--jobs", type=int, default=8)
     parser.add_argument("--timeout", type=int, default=240)
     parser.add_argument("--sanitize", action="store_true")
     args = parser.parse_args()
-    for name in ("benchmark", "upstream", "toolchain", "model", "musl_libs"):
+    for name in ("benchmark", "upstream", "toolchain", "model", "musl_libs", "worker_entry"):
         if getattr(args, name):
             setattr(args, name, getattr(args, name).resolve())
     routes = args.routes.split(",")
     if any(r not in ("cpu", "upstream") for r in routes):
         parser.error("routes must be cpu and/or upstream")
-    if "upstream" in routes and not all((args.upstream, args.toolchain, args.model, args.musl_libs)):
-        parser.error("upstream requires --upstream, --toolchain, --model and --musl-libs")
+    if "upstream" in routes and not all((args.upstream, args.toolchain, args.model)):
+        parser.error("upstream requires --upstream, --toolchain, --model ")
     if args.jobs < 1 or args.timeout < 1:
         parser.error("jobs and timeout must be positive")
     resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
@@ -148,23 +161,40 @@ def main():
         )
         if record["returncode"]:
             raise RuntimeError(f"guard_io compile failed: {record['log']}")
+    startup_objects = []
     if "upstream" in routes:
-        record = execute(
-            [
-                args.toolchain / "bin/clang++",
-                "-mlxbc",
-                "-c",
-                "-O2",
-                FIXTURES / "group_worker.cpp",
-                "-o",
-                output / "group_worker.o",
-            ],
-            output,
-            output / "group-worker.log",
-            60,
+        # Some benchmark suites define their own link recipe. Supply the same
+        # upstream hosted entry and worker to every native executable.
+        common = bench / "test/common"
+        sources = (
+            common / "ssm_runtime/adapter.c",
+            common / "ssm_runtime/group_worker.c",
+            common / "ssm_main_bridge.s",
         )
-        if record["returncode"]:
-            raise RuntimeError(f"group worker compile failed: {record['log']}")
+        if args.worker_entry:
+            sources = (common / "src/group_worker_runtime.c",)
+        for src in sources:
+            obj = output / (src.stem + ".o")
+            rec = execute(
+                [
+                    args.toolchain / "bin/clang",
+                    "-mlxbc",
+                    "-D__linx",
+                    "-O2",
+                    "-ffreestanding",
+                    "-fno-builtin",
+                    "-c",
+                    src,
+                    "-o",
+                    obj,
+                ],
+                output,
+                output / (src.stem + ".log"),
+                60,
+            )
+            if rec["returncode"]:
+                raise RuntimeError(f"could not compile the benchmark hosted runtime: {rec['log']}")
+            startup_objects.append(str(obj))
     # Generate each input/golden set once, then copy it identically to both routes.
     import numpy as np
 
@@ -178,12 +208,22 @@ def main():
         folder = output / "inputs" / case["id"]
         folder.mkdir(parents=True, exist_ok=True)
         n = case["numeric"]
+        if args.input_dir:
+            source = next((base / case["id"] for base in args.input_dir if (base / case["id"]).is_dir()), None)
+            if source is None:
+                raise FileNotFoundError(f"missing frozen inputs for {case['id']}")
+            shutil.copytree(source, folder, dirs_exist_ok=True)
+            continue
         if "checker" in n:
             record = execute(
                 [sys.executable, bench / n["checker"], "gen", n["name"], folder], output, folder / "prepare.log", 60
             )
             if record["returncode"]:
                 raise RuntimeError(f"{case['id']} input generation failed")
+        elif n.get("oracle") and n["oracle"] != "torch.matmul":
+            golden = benchmark_oracles.prepare(bench, case, folder, module)
+            if golden is not None:
+                np.save(folder / "golden.npy", np.asarray(golden).reshape(-1))
         elif case["id"].startswith("N"):
             oracle_name = "matmul_reuseB" if case["id"] == "N0009" else case["name"]
             ref = next(c for c in base_oracle.CASES if c.name == oracle_name)
@@ -197,15 +237,18 @@ def main():
         folder = output / "results" / case["id"] / route
         folder.mkdir(parents=True, exist_ok=True)
         numeric = case.get("numeric")
+        data = folder / "data"
         if numeric:
-            shutil.copytree(output / "inputs" / case["id"], folder / "data", dirs_exist_ok=True)
-            (folder / "data" / numeric.get("output_name", "out.bin")).unlink(missing_ok=True)
+            if numeric.get("oracle") == "fa_algd":
+                config = dict(a.split("=", 1) for a in case["args"])
+                data = data / f"fa_lowp_algD_Sq{config['Sq']}_Skv{config['Skv']}"
+            shutil.copytree(output / "inputs" / case["id"], data, dirs_exist_ok=True)
+            (data / numeric.get("output_name", "out.bin")).unlink(missing_ok=True)
         settings = [a for a in case["args"] if not a.startswith("res_check=")]
         argv = ["make", "-B", "-j1", *settings, f"OBJ_ROOT={folder}/output", "all"]
         if route == "cpu":
-            flags = (
-                f"-I{FIXTURES}/bridge -I{ROOT}/include -ffp-contract=off -D__CPU_SIM -DPTO_CPU_SIM_TARGET_LINX -pthread"
-            )
+            flags = f"-include {FIXTURES}/bridge/benchmark_ptoc.hpp -I{FIXTURES}/bridge -I{ROOT}/include -ffp-contract=off -D__CPU_SIM -DPTO_CPU_SIM_TARGET_LINX -pthread"
+            cflags = " ".join(a.partition("=")[2] for a in settings if a.startswith("CFLAGS="))
             opt = "-O1 -g1 -fsanitize=address,undefined -fno-omit-frame-pointer" if args.sanitize else "-O2"
             argv += [
                 "PLAT=cpu",
@@ -214,34 +257,43 @@ def main():
                 f"AS={args.compiler}",
                 f"LINK={args.compiler}",
                 "CXX_VER=-std=c++23",
-                f"CC_O=-c {opt}",
+                f"CC_O=-c {opt} {cflags}",
                 f"CC_OPTS={flags}",
                 f"CC_LINK=-I{ROOT}/include -D__CPU_SIM -DPTO_CPU_SIM_TARGET_LINX -std=c++23 {opt} -pthread -ffp-contract=off -DPES={case['pes']} {FIXTURES}/launcher.cpp",
                 "EXTRA_OBJ_FILES=",
             ]
         else:
             flags = f"-I{args.upstream}/include -ffp-contract=off -isystem {args.toolchain}/lib/clang/15.0.4/include/tileop-api"
-            link = f"-static -nostdlib++ -L{args.musl_libs}"
-            if not numeric:
-                link += f" -nostartfiles {FIXTURES}/start.s"
+            link = "-static -nostartfiles -nostdlib++ " + " ".join(startup_objects)
+            if args.worker_entry:
+                link = "-static -nostdlib++ " + (
+                    " ".join(startup_objects) if numeric else f"-nostartfiles {args.worker_entry}"
+                )
+            if args.musl_libs:
+                link += f" -L{args.musl_libs}"
             argv += [
                 "PLAT=linx",
                 f"COMPILER_DIR={args.toolchain}/bin",
                 f"CC_OPTS={flags}",
                 f"CC_LINK={link}",
-                f"EXTRA_OBJ_FILES={output}/group_worker.o" if numeric else "EXTRA_OBJ_FILES=",
+                "EXTRA_OBJ_FILES=",
             ]
-        argv += ["res_check=on", f"CHK_DIR={folder}/data"] if numeric else ["res_check=off"]
+        data_path = data if route == "cpu" or args.worker_entry else "."
+        argv += ["res_check=on", f"CHK_DIR={data_path}"] if numeric else ["res_check=off"]
         if case["suite"].startswith("solution/tileop-test/"):
             defines = "-D__linx -DENABLE_TENSOR_INSTR" if route == "upstream" else "-D__cpu_sim__"
             if numeric:
-                defines += f' -DRES_CHECK -DCHK_DIR=\\"{folder}/data\\"'
+                defines += f' -DRES_CHECK -DCHK_DIR=\\"{data_path}\\"'
             argv += [f"DEFINES={defines}"]
             if route == "cpu":
                 argv += [f"GUARD_IO_OBJ={output}/guard_io.o", f"--old-file={output}/guard_io.o"]
         record = dict(case=case["id"], route=route, pes=case["pes"], numeric=bool(numeric))
         record["input_hashes"] = (
-            {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in sorted((folder / "data").glob("*.bin"))}
+            {
+                p.name: hashlib.sha256(p.read_bytes()).hexdigest()
+                for p in sorted(data.iterdir())
+                if p.suffix in (".bin", ".npy")
+            }
             if numeric
             else {}
         )
@@ -263,12 +315,30 @@ def main():
             argv = (
                 [elf]
                 if route == "cpu"
-                else [args.model / "bin/gfrun", "-f", elf, "-s", f"softcore.multiThreadNum={case['pes']}"]
+                else [
+                    args.model / "bin/gfrun",
+                    "-f",
+                    elf,
+                    "-s",
+                    f"softcore.multiThreadNum={case['pes']}",
+                    *(["--hosted-file-root", folder / "data"] if numeric and not args.worker_entry else []),
+                ]
             )
-            record["run"] = execute(argv, folder if route == "cpu" else args.model, folder / "run.log", args.timeout)
+            host_cwd = folder / "data" if numeric and numeric.get("oracle") == "fa_algd" else folder
+            cwd = host_cwd if route == "cpu" else args.model
+            if route == "upstream" and args.worker_entry and numeric and numeric.get("oracle") == "fa_algd":
+                cwd = host_cwd
+                for item in ("configs", "lib"):
+                    (cwd / item).symlink_to(args.model / item, target_is_directory=True)
+            record["run"] = execute(argv, cwd, folder / "run.log", args.timeout)
             log = (folder / "run.log").read_text(errors="replace")
             bad = re.search(r"\b(ERROR|FATAL|ASSERT|CPU_EXCEPTION)\b", log)
-            ended = route == "cpu" or "Reach the End of Benchmark! R2 = 0" in log
+            termination = (
+                r"Reach the End of Benchmark! R2\s*=\s*0\b"
+                if args.worker_entry
+                else r"formal_End=1\s+formal_Abort=0\s+status=0\b"
+            )
+            ended = route == "cpu" or bool(re.search(termination, log))
             status = (
                 "RUN_TIMEOUT"
                 if record["run"]["timeout"]
@@ -285,24 +355,8 @@ def main():
                         60,
                     )
                     status = "NUMERIC_PASS" if record["check"]["returncode"] == 0 else "NUMERIC_FAIL"
-                elif not (folder / "data" / numeric["output_name"]).exists():
-                    status = "OUTPUT_MISSING"
                 else:
-                    actual = np.fromfile(folder / "data" / numeric["output_name"], dtype=numeric["dtype"])
-                    golden = np.load(folder / "data/golden.npy")
-                    ok = actual.shape == golden.shape and np.allclose(
-                        actual, golden, atol=numeric["atol"], rtol=numeric["rtol"]
-                    )
-                    status = "NUMERIC_PASS" if ok else "NUMERIC_FAIL"
-                    record["compare"] = dict(
-                        actual_elements=actual.size,
-                        golden_elements=golden.size,
-                        atol=numeric["atol"],
-                        rtol=numeric["rtol"],
-                        passed=bool(ok),
-                    )
-                    if actual.shape == golden.shape:
-                        record["compare"]["max_abs"] = float(np.max(np.abs(actual.astype("f8") - golden.astype("f8"))))
+                    status, record["compare"] = benchmark_oracles.check(case, data)
         record["status"] = status
         (folder / "result.json").write_text(json.dumps(record, indent=2) + "\n")
         print(case["id"], route, status, flush=True)

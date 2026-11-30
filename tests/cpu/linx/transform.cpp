@@ -23,7 +23,8 @@ void imageND(float* input, float* output)
     CubeTileM16<float, 16, 8> d;
     Mem<float, 16, 3> src(input);
     Mem<float, 16, 8> out(output);
-    TIMG2COL(d, src, imageParams(4, 4, 3));
+    auto p = imageParams(4, 4, 3);
+    TIMG2COL(d, src, p.param0, p.param1, p.param2);
     if (get_thread_idx() == 0)
         TSTORE(out, d);
 }
@@ -34,8 +35,8 @@ void imageDN(float* input, float* output)
     S local;
     Mem<float, 3, 16> src(input);
     Mem<float, 16, 8> out(output);
-    TIMG2COL_SPART<DN2ND>(shared, src, imageParams(4, 4, 3), 8);
-    TMOV_S2L_EXTRACT(local, shared);
+    TIMG2COL<DN2ND, 8>(shared, src, imageParams(4, 4, 3));
+    TMOV(local, shared);
     TSTORE(out, local);
 }
 void weights(float* input, float* output)
@@ -46,24 +47,22 @@ void weights(float* input, float* output)
     Mem<float, 8, 3> src(input);
     Mem<float, 8, 8> out(output);
     TLOAD<OHWI2NK, 8>(shared, src, make_weight_tload_params(3, 8, 1, 1));
-    TMOV_S2L_EXTRACT(local, shared);
+    TMOV(local, shared);
     TSTORE(out, local);
 }
 void slots(float* image, float* weight, float* output)
 {
     using A = SharedMatrixLeft<float, 64, 8>;
     using B = SharedMatrixRight<float, 8, 8>;
-    using SA = SharedTileSlot<0, A>;
-    using SB = SharedTileSlot<1, B>;
     using D = CubeAccumulatorM16<float, 16, 8>;
     Mem<float, 64, 3> src(image);
     Mem<float, 8, 3> w(weight);
     D dst;
-    if (get_thread_idx() == 0) {
-        TIMG2COL_SPART_SLOT<NORM, 0, 8, A>(src, imageParams(8, 8, 3));
-        TLOAD_SLOT<OIHW2NK, 1, 8, B>(w, make_weight_tload_params(3, 8, 1, 1));
-    }
-    TMATMUL_SLOT<D, 0, SA, 1, SB>(dst);
+    SharedTile<A> a;
+    SharedTile<B> b;
+    TIMG2COL<NORM, 8>(a, src, imageParams(8, 8, 3));
+    TLOAD<OIHW2NK, 8>(b, w, make_weight_tload_params(3, 8, 1, 1));
+    TMATMUL(dst, a, b);
     Mem<float, 16, 8> out(output + get_thread_idx() * 128);
     TSTORE(out, dst);
 }
@@ -96,6 +95,31 @@ int main()
     for (unsigned r = 0; r < 16; ++r)
         for (unsigned c = 0; c < 8; ++c)
             check(out[r * 8 + c] == (c < 3 ? image[r * 3 + c] : 0), "TIMG2COL NCHW Shared SPART");
+    using Parent = Tile<Location::Vec, __half, 32, 16, BLayout::RowMajor, 20, 16>;
+    using Part = Tile<Location::Vec, __half, 16, 16>;
+    std::array<__half, 320> frame{}, restored{};
+    for (unsigned i = 0; i < frame.size(); ++i)
+        frame[i] = static_cast<__half>(i);
+    linx_cpu::runCore([&] {
+        global_tensor<const __half, RowMajor<20, 16>> source(frame.data());
+        TileWriter<SharedTile<Parent>> writer;
+        auto pe = get_thread_idx();
+        auto params = imageParams(4, 5, 16);
+        if (pe == 0)
+            TIMG2COL(writer.first<Part>(0), source, params);
+        else if (pe == 3)
+            TIMG2COL(writer.last<Part>(0), source, params);
+        else
+            TIMG2COL(writer.middle<Part>(0), source, params);
+        auto shared = writer.finish();
+        if (pe == 0) {
+            Parent local;
+            TMOV(local, shared);
+            global_tensor<__half, RowMajor<20, 16>> dst(restored.data());
+            TSTORE(dst, local);
+        }
+    });
+    check(restored == frame, "four-PE TIMG2COL partial final stripe");
     weights(weight.data(), out.data());
     for (unsigned r = 0; r < 8; ++r)
         for (unsigned c = 0; c < 8; ++c)

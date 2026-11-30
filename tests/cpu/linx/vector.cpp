@@ -407,13 +407,12 @@ void k_regions(int32_t* x, int32_t* y, int32_t* z)
     M<int32_t, 32, 1> my(y);
     TLOAD(parent, mx);
     TLOAD(rhs, my);
-    auto views = TPARTVIEW<F, 1, 8>(parent);
-    TileArray<F, 1, 8> result;
-    for (unsigned i = 0; i < 8; ++i) {
-        auto view = views[0][i];
-        TADD(result[0][i], view, rhs);
-    }
-    auto out = TASSEMBLY<P>(std::move(result));
+    TileReader views(parent);
+    TileWriter<P> result;
+    unsigned cell = 0;
+    for (auto&& slot : result.fragments<F>(8))
+        TADD(slot, views.read<F>(cell++), rhs);
+    auto out = result.finish();
     TSTORE(mz, out);
 }
 void k_broadcast_ops(unsigned operation, bool column, float* x, float* values, float* output)
@@ -488,14 +487,14 @@ void k_broadcast_ops(unsigned operation, bool column, float* x, float* values, f
 void k_compare_move(float* x, float* y, float* output)
 {
     V<float> a, b, d;
-    V<float> predicate;
+    PredicateTile<V<float>> predicate;
     M<float> mx(x), my(y), out(output);
     TPREFETCH(mx, 32, 4);
     TLOAD(a, mx);
     TLOAD(b, my);
     TMOV(d, a);
     TCMP<CmpMode::GE>(predicate, a, b);
-    TSEL(d, predicate, b);
+    TSEL(d, predicate, b, d);
     TSTORE(out, d);
 }
 
@@ -592,7 +591,7 @@ int main()
     k_TRSQRT(x.data(), z.data());
     for (int i = 0; i < 128; ++i) {
         float a = x[i];
-        check(z[i] == 1.f / std::sqrt(a), "TRSQRT rounds sqrt before division");
+        check(z[i] == float(1.L / std::sqrt((long double)a)), "TRSQRT rounds the reciprocal square root once");
     }
     k_TRELU(x.data(), z.data());
     for (int i = 0; i < 128; ++i) {

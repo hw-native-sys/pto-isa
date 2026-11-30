@@ -11,6 +11,7 @@ See LICENSE in the root of the software repository for the full text of the Lice
 #ifndef PTO_CPU_LINX_NUMERIC_HPP
 #define PTO_CPU_LINX_NUMERIC_HPP
 
+#include <cfenv>
 #include <algorithm>
 #include <bit>
 #include <cmath>
@@ -19,7 +20,7 @@ See LICENSE in the root of the software repository for the full text of the Lice
 #include <limits>
 #include <string_view>
 #include <stdexcept>
-#include <pto/npu/linx/impl/common/pto_tile.hpp>
+#include <pto/cpu/linx/pto_tile.hpp>
 
 namespace pto::linx_cpu {
 template <typename T>
@@ -260,6 +261,15 @@ inline uint64_t encodeNumber(int type, long double value, int mode = 0, bool sat
             return saturate ? 0 : 255;
         if (value == 0 && type != 15 && type != 21)
             return neg && type != 6 ? count / 2 : 0;
+        // Within its finite range E4M3 has uniform three-bit significand
+        // spacing in each exponent bin. Round directly on the RNE path.
+        if (type == 7 && (mode == 0 || mode == 1)) {
+            int exponent;
+            std::frexp(magnitude, &exponent);
+            exponent = std::max(-6, exponent - 1);
+            const auto significand = roundMagnitude(std::ldexp(magnitude, 3 - exponent), mode, neg);
+            return (neg ? 128u : 0u) + unsigned(8 * (exponent + 6)) + unsigned(significand);
+        }
         long double best = 0, distance = std::numeric_limits<long double>::infinity();
         uint64_t bestCode = 0;
         bool found = false;
@@ -365,11 +375,43 @@ inline uint64_t convertRaw(int dst, int src, uint64_t value, int mode, bool satu
         return value;
     }
     auto n = decodeNumber(src, value);
+    if (integerCode(dst) && !integerCode(src)) {
+        const unsigned width = numericBits(dst);
+        const bool signedDst = dst < 24;
+        const long double limit = std::ldexp(1.L, width - signedDst);
+        const auto rounded = roundIntegral(n, mode == 0 ? 2 : mode);
+        if (!std::isfinite(rounded) || rounded < (signedDst ? -limit : 0.L) || rounded >= limit) {
+            std::feraiseexcept(FE_INVALID);
+            if (!saturate)
+                return signedDst ? uint64_t{1} << (width - 1) : UINT64_MAX >> (64 - width);
+            return encodeNumber(dst, n, mode, true);
+        }
+        if (rounded != n)
+            std::feraiseexcept(FE_INEXACT);
+        return encodeNumber(dst, rounded, mode, saturate);
+    }
     if (std::isinf(n) && !integerCode(dst) && (dst <= 5 || dst == 8))
         return encodeNumber(dst, n, mode, false);
-    if (dst == src && mode != 0 && (src == 0 || src == 1 || src == 4 || src == 5))
-        n = roundIntegral(n, mode);
-    return encodeNumber(dst, n, mode, saturate);
+    if (dst == src && mode != 0 && (src == 0 || src == 1 || src == 4 || src == 5)) {
+        const auto rounded = roundIntegral(n, mode);
+        if (std::isfinite(n) && n != rounded)
+            std::feraiseexcept(FE_INEXACT);
+        n = rounded;
+    }
+    if ((dst == 13 && !(n > 0)) || ((dst == 15 || dst == 21) && n < 0))
+        std::feraiseexcept(FE_INVALID);
+    const auto raw = encodeNumber(dst, n, mode, saturate);
+    if (!integerCode(dst) && std::isfinite(n)) {
+        const auto output = decodeNumber(dst, raw);
+        if (!std::isnan(output) && n != output) {
+            std::feraiseexcept(FE_INEXACT);
+            if (std::isinf(output))
+                std::feraiseexcept(FE_OVERFLOW);
+            if (output == 0 && n != 0)
+                std::feraiseexcept(FE_UNDERFLOW);
+        }
+    }
+    return raw;
 }
 inline uint64_t minMax(int type, uint64_t left, uint64_t right, bool maximum)
 {

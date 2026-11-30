@@ -109,7 +109,7 @@ static void slotGenerations()
                     x = float(generation + 1);
                 global_tensor<float, RowMajor<4, 8>> gm(input);
                 SharedTile<Plane> tile;
-                TLOAD<Plane, 8>(tile, gm);
+                TLOAD<8>(tile, gm);
                 linx_cpu::publishSlot<3, 8>(tile);
             }
         } else {
@@ -120,7 +120,7 @@ static void slotGenerations()
             linx_cpu::acquireSlot<3>(tile);
             auto alias = tile;
             Plane result;
-            TMOV_S2L_BROADCAST(result, alias);
+            TMOV(result, alias);
             for (unsigned r = 0; r < 4; ++r)
                 for (unsigned c = 0; c < 8; ++c)
                     check(linx_cpu::read(result, r, c) == float(generation + 1), "Shared slot generation lost");
@@ -143,7 +143,7 @@ static void viewsAndGpr()
     using Fragment = VecTileM32<float, 32, 1, -1, 1>;
     Parent parent(17);
     TEXPANDS(parent, 2.0f);
-    auto prefix = TREDUCEPREFIXVIEW<Fragment>(parent);
+    auto prefix = TileReader(parent).read<Fragment>(0, 17, 1);
     Fragment zero(17), out(17);
     TEXPANDS(zero, 0.0f);
     TADD(out, zero, prefix);
@@ -178,22 +178,14 @@ static void tileArrayAndScalars()
 {
     using Fragment = Tile<Location::Vec, float, 4, 8>;
     using Parent = Tile<Location::Vec, float, 8, 16>;
-    region::TileArray<Fragment, 2, 2> array;
-    for (int i = 0; i < 2; ++i)
-        for (int j = 0; j < 2; ++j) {
-            Fragment input;
-            linx_cpu::produce(input, 8, 4, [&](auto r, auto c) {
-                return linx_cpu::scalarBits(float((i * 2 + j) * 100 + r * 10 + c));
-            });
-            auto slot = array[i][j];
-            TCVT(slot, input);
-        }
-    auto result = TASSEMBLY<Parent>(std::move(array));
+    TileWriter<Parent> writer;
+    unsigned i = 0;
+    for (auto&& slot : writer.fragments<Fragment>(4))
+        TEXPANDS(slot, float(++i));
+    auto result = writer.finish();
     for (unsigned r = 0; r < 8; ++r)
         for (unsigned c = 0; c < 16; ++c)
-            check(
-                linx_cpu::read(result, r, c) == float((r / 4 * 2 + c / 8) * 100 + r % 4 * 10 + c % 8),
-                "TileArray rectangular assembly");
+            check(linx_cpu::read(result, r, c) == float(1 + (r * 16 + c) / 32), "contiguous CELL assembly");
     check(__bf16(1.00390625f).data == 0x3f80, "BF16 ties to even low");
     check(__bf16(1.01171875f).data == 0x3f82, "BF16 ties to even high");
     check(__bf16(-0.0f).data == 0x8000, "BF16 signed zero");

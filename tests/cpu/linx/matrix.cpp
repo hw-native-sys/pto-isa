@@ -77,7 +77,8 @@ void matrixAccScale(float* left, float* right, float* output)
     TLOAD(b, mb);
     TEXPANDS(d, 8.f);
     TEXPANDS(scale, uint8_t(2));
-    TMATMUL_ACC(d, d, a, b, fixp::keep_acc().cscale(scale));
+    auto previous = d;
+    TMATMUL_ACC(d, previous, a, b, fixp::keep_acc().cscale(scale));
     TSTORE(md, d);
 }
 void matrixShared(float* left, float* right, float* output)
@@ -205,8 +206,7 @@ int main()
         for (unsigned n = 0; n < 8; ++n) {
             float expected = 0;
             for (unsigned k = 0; k < 8; ++k) {
-                float product = a[r * 8 + k] * b[n * 8 + k];
-                expected += product;
+                expected = std::fma(a[r * 8 + k], b[n * 8 + k], expected);
             }
             check(out[r * 8 + n] == expected, "Shared B NK storage and cooperative M shards");
         }

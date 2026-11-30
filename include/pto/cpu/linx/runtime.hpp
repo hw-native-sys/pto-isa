@@ -53,6 +53,9 @@ struct CoreContext {
     struct SharedExchange {
         std::array<std::vector<std::byte>, 4> sources;
         std::vector<std::byte> result;
+        std::vector<bool> cells;
+        bool init = false, last = false;
+        unsigned closed = 0;
         unsigned arrived = 0;
         bool ready = false;
     };
@@ -68,7 +71,7 @@ struct CoreContext {
     unsigned slotWaiters = 0;
 };
 inline thread_local CoreContext* currentCore = nullptr;
-inline std::byte* globalAddress(const void* pointer, std::size_t offset, std::size_t length)
+inline std::byte* globalAddress(const volatile void* pointer, std::size_t offset, std::size_t length)
 {
     const auto base = reinterpret_cast<uintptr_t>(pointer);
     if (offset > std::numeric_limits<uintptr_t>::max() - base)
@@ -170,6 +173,9 @@ void runCore(Function fn, CoreConfig config = {})
         workers[pe].join();
     if (core.error)
         std::rethrow_exception(core.error);
+    for (const auto& [key, exchange] : core.sharedExchanges)
+        if (!exchange.cells.empty() && !exchange.ready)
+            throw std::invalid_argument("incomplete Shared writer generation at Core exit");
 }
 } // namespace pto::linx_cpu
 #endif

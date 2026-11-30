@@ -32,7 +32,8 @@ void indexedRows(float* input, uint16_t* indices, float* output)
 void selectAndBits(uint32_t* input, uint32_t* output)
 {
     using T = Tile<Location::Vec, uint32_t, 4, 32>;
-    T a, b, p;
+    T a, b;
+    PredicateTile<T> p;
     Mem<uint32_t, 4, 32> src(input), out(output);
     TLOAD(a, src);
     TCMPS<CmpMode::GE>(p, a, 64u);
@@ -55,14 +56,14 @@ void generators(int32_t* output)
     T a;
     Mem<int32_t, 4, 32> out(output);
     Tile<Location::Vec, int32_t, 1, 32> seq;
-    TCI<decltype(seq), int32_t, 1>(seq, 100);
+    TCI<decltype(seq)&, int32_t, 1>(seq, 100);
     Mem<int32_t, 1, 32> seqOut(output);
     TSTORE(seqOut, seq);
     TTRI(a);
     Mem<int32_t, 4, 32> triangle(output + 128);
     TSTORE(triangle, a);
     CubeTileM32<int32_t, 32, 4> cube;
-    TCI_2D<decltype(cube), int32_t, -1, 1>(cube, 7);
+    TCI_2D<decltype(cube)&, int32_t, -1, 1>(cube, 7);
     Mem<int32_t, 32, 4> grid(output + 256);
     TSTORE(grid, cube);
 }
@@ -206,15 +207,12 @@ int main()
     TEXPANDS(offsets, 1);
     rejects([&] { MGATHER_ADD(d, reinterpret_cast<uint64_t>(u.data()), offsets, a, 32, 4); }, "atomic alignment");
     SharedTile<T> shared;
-    rejects([&] { TMOV_S2L_BROADCAST(d, shared); }, "missing Shared producer");
+    rejects([&] { TMOV(d, shared); }, "missing Shared producer");
     using Parent = Tile<Location::Vec, float, 64, 4>;
-    SharedTile<Parent> parent;
-    VecTileM32<float, 32, 4> writer;
-    TEXPANDS(writer, 1.f);
-    auto first = range::assemble<4, 0>(parent);
-    TMOV_CUBE_TO_SHARED_ND(first, writer);
-    auto overlap = range::assemble_last<4, 0>(parent);
-    rejects([&] { TMOV_CUBE_TO_SHARED_ND(overlap, writer); }, "overlapping Shared writer");
+    TileWriter<Parent> assembly;
+    using Part = Tile<Location::Vec, float, 32, 4>;
+    TEXPANDS(assembly.first<Part>(0), 1.f);
+    rejects([&] { TEXPANDS(assembly.last<Part>(0), 2.f); }, "overlapping fragments");
     std::cout << "Linx boundary, alias, shape, and protocol checks passed\n";
 }
 #endif

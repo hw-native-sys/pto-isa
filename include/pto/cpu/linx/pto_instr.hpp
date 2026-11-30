@@ -10,5 +10,9 @@ See LICENSE in the root of the software repository for the full text of the Lice
 
 #ifndef PTO_CPU_LINX_INSTR_HPP
 #define PTO_CPU_LINX_INSTR_HPP
-#include <pto/npu/linx/impl/common/pto_tileop.hpp>
+#include <pto/cpu/linx/vector.hpp>
+#include <pto/cpu/linx/memory.hpp>
+#include <pto/cpu/linx/matrix.hpp>
+#include <pto/cpu/linx/tile_tensor_impl.hpp>
+#include <pto/cpu/linx/global_iterator.hpp>
 #endif

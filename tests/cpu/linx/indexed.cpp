@@ -220,11 +220,14 @@ void predicateAtomic(uint32_t* memory, int64_t* index, uint32_t* operand, uint32
     I offsets;
     TLOAD(v, mv);
     TLOAD(offsets, mi);
-    auto low = predicate::compare_scalar<CmpMode::GE>(v, 32u);
-    auto high = predicate::compare_scalar<CmpMode::LT>(v, 96u);
-    auto middle = predicate::logical<6>(low, high);
-    predicate::atomic_add(gm, offsets, v, middle, IndexedByteRange{0, 508});
-    predicate::select_scalar(result, middle, v, 99u);
+    PredicateTile<C> low, high;
+    using P = PredicateTile<VecTileM32<uint8_t, 32, 4>>;
+    P middle;
+    TCMPS<CmpMode::GE>(low, v, 32u);
+    TCMPS<CmpMode::LT>(high, v, 96u);
+    TAND(middle, low, high);
+    TSTORE_ATOMIC_ADD(gm, v, middle);
+    TSELS(result, middle, 99u, v);
     TSTORE(out, result);
 }
 // Predicate storage consists of complete U8 CELL columns, independently of
@@ -235,13 +238,18 @@ void predicateRegions(uint32_t* input, uint32_t* output)
     T a, d;
     global_tensor<uint32_t, RowMajor<32, 8>> src(input), out(output);
     TLOAD(a, src);
-    auto active = predicate::compare_scalar<CmpMode::GE>(a, 128u);
-    auto left = predicate::subview<0, 4>(active);
-    auto right = predicate::subview<1, 4>(active);
-    auto leftLogical = predicate::logical_or(left, left);
-    auto rightLogical = predicate::logical_and(right, right);
-    auto rebuilt = predicate::concatenate(leftLogical, rightLogical);
-    predicate::select_scalar(d, rebuilt, a, 999u);
+    using Part = PredicateTile<VecTileM32<uint32_t, 32, 4>>;
+    using BytePart = PredicateTile<VecTileM32<uint8_t, 32, 4>>;
+    PredicateTile<T> active;
+    TCMPS<CmpMode::GE>(active, a, 128u);
+    auto reader = TileReader(active);
+    TileWriter<PredicateTile<VecTileM32<uint8_t, 32, 8>>> writer;
+    auto first = reader.read<Part>(0);
+    TOR(writer.first<BytePart>(0), first, first);
+    auto last = reader.read<Part>(1);
+    TAND(writer.last<BytePart>(1), last, last);
+    auto rebuilt = writer.finish();
+    TSELS(d, rebuilt, 999u, a);
     TSTORE(out, d);
 }
 #if defined(__CPU_SIM) && !defined(LINX_TEST_KERNEL_ONLY)

@@ -8,8 +8,8 @@ INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A
 See LICENSE in the root of the software repository for the full text of the License.
 */
 
-#ifndef PTO_LINX_NATIVE_PTO_INDEXED_RANGE_HPP
-#define PTO_LINX_NATIVE_PTO_INDEXED_RANGE_HPP
+#ifndef PTO_CPU_LINX_PTO_INDEXED_RANGE_HPP
+#define PTO_CPU_LINX_PTO_INDEXED_RANGE_HPP
 
 #include <cstdint>
 
@@ -19,8 +19,8 @@ namespace pto {
 // Software certifies coverage and a nonwrapping address envelope. This is
 // not an element count, row stride, or runtime bounds check.
 struct IndexedByteRange {
-  int64_t min;
-  int64_t max;
+    int64_t min;
+    int64_t max;
 };
 } // namespace pto
 

@@ -21,16 +21,15 @@ See LICENSE in the root of the software repository for the full text of the Lice
 #include <cstring>
 #include <limits>
 #include <mutex>
-#include <pto/npu/linx/impl/common/pto_local_cube_assembly.hpp>
 #include <stdexcept>
 #include <string>
 #include <vector>
 #include <unordered_map>
-#include <pto/npu/linx/impl/common/pto_indexed_range.hpp>
-#include <pto/npu/linx/impl/common/pto_tile.hpp>
-#include <pto/npu/linx/impl/common/pto_tile_region.hpp>
+#include <pto/cpu/linx/pto_indexed_range.hpp>
+#include <pto/cpu/linx/pto_tile.hpp>
 
 namespace pto::linx_cpu {
+
 template <typename T>
 struct AddressSpace6 {
     T data;
@@ -44,7 +43,7 @@ inline void require(bool condition, const char* message)
 template <typename T>
 using plain_t = std::remove_cvref_t<T>;
 template <typename T>
-using dtype_t = typename plain_t<T>::DType;
+using dtype_t = std::remove_cv_t<typename plain_t<T>::DType>;
 
 template <typename T>
 int validRows(const T& tile)
@@ -102,7 +101,8 @@ inline void resolveShared(SharedStorage& storage)
     auto& exchange = *storage.pending;
     std::unique_lock lock(core.mutex);
     core.changed.wait(lock, [&] {
-        return exchange.ready || core.error || (core.finished & storage.participants & ~exchange.arrived);
+        return exchange.ready || core.error || (core.finished & storage.participants & ~exchange.arrived) ||
+               ((exchange.closed | core.finished) & storage.participants) == storage.participants;
     });
     if (core.error)
         std::rethrow_exception(core.error);
@@ -117,8 +117,6 @@ void prepareDestination(D& dst, bool associated = false, bool active = true)
 {
     if constexpr (D::Loc == Location::Shared) {
         bool allocate = !associated;
-        if constexpr (is_assemble_v<D>)
-            allocate = D::INIT;
         if (allocate || (!active && !sharedStorage.contains(dst.handle()))) {
             dst.handle_ref() = nextSharedHandle++;
             sharedStorage[dst.handle()].payload.resize(capacity<D>());
@@ -128,20 +126,6 @@ void prepareDestination(D& dst, bool associated = false, bool active = true)
         if (!active)
             return;
         resolveShared(record);
-        if constexpr (is_assemble_v<D>) {
-            if constexpr (D::INIT)
-                record.assemblyOpen = true;
-            else
-                require(record.assemblyOpen, "Shared assembly is already closed");
-            constexpr unsigned code = D::WriterSizeCode ? D::WriterSizeCode : D::TilesizeCode;
-            const auto first = viewOffset(dst), last = first + (128u << (code - 1));
-            require(last <= record.payload.size(), "Shared assembly writer exceeds its parent");
-            for (auto [begin, end] : record.writers)
-                require(last <= begin || first >= end, "Shared assembly writers overlap");
-            record.writers.emplace_back(first, last);
-            if constexpr (D::LAST)
-                record.assemblyOpen = false;
-        }
         record.published = false;
     }
 }
@@ -196,19 +180,16 @@ void checkAccess(const T& tile, std::size_t offset, std::size_t length)
     else
         total = sizeof(const_cast<plain_t<T>&>(tile).data());
     const auto base = viewOffset(tile);
+    require(offset <= capacity<T>() && length <= capacity<T>() - offset, "access exceeds fragment");
     require(
         base <= total && offset <= total - base && length <= total - base - offset,
         "Linx Tile access exceeds its parent allocation");
     if constexpr (requires { T::SubviewSizeCode; })
         require(offset + length <= (128u << (T::SubviewSizeCode - 1)), "Linx source exceeds its subview");
-    if constexpr (is_assemble_v<T>) {
-        constexpr unsigned writer = T::WriterSizeCode ? T::WriterSizeCode : T::TilesizeCode;
-        require(offset + length <= (128u << (writer - 1)), "Linx writer exceeds its assembly fragment");
-    }
 }
 
 template <typename T>
-std::size_t elementIndex(std::size_t row, std::size_t col)
+std::size_t elementIndex(std::size_t row, std::size_t col, size_t pitch = T::Cols)
 {
     using E = dtype_t<T>;
     constexpr int width = bits<E>;
@@ -238,10 +219,11 @@ std::size_t elementIndex(std::size_t row, std::size_t col)
         auto inner = T::SFractal == SLayout::RowMajor ? row % ir * ic + col % ic : col % ic * ir + row % ir;
         return outer * ir * ic + inner;
     } else
-        return T::BFractal == BLayout::RowMajor ? row * T::Cols + col : col * T::Rows + row;
+        return T::BFractal == BLayout::RowMajor ? row * ((pitch * width + 7) / 8 * 8 / width) + col :
+                                                  col * T::Rows + row;
 }
 template <typename T>
-uint64_t readBits(const T& tile, std::size_t row, std::size_t col)
+uint64_t readBits(const T& tile, std::size_t row, std::size_t col, size_t pitch = T::Cols)
 {
     using E = dtype_t<T>;
     const auto* ptr = bytes(tile);
@@ -253,7 +235,7 @@ uint64_t readBits(const T& tile, std::size_t row, std::size_t col)
         std::memcpy(&high, ptr + col * 256 + 128 + row * 4, 4);
         return uint64_t(high) << 32 | low;
     } else {
-        const auto index = elementIndex<T>(row, col);
+        const auto index = elementIndex<T>(row, col, pitch);
         checkAccess(tile, index * bits<E> / 8, (bits<E> + 7) / 8);
         if constexpr (bits<E> == 4)
             return (std::to_integer<unsigned>(ptr[index / 2]) >> ((index & 1) * 4)) & 15;
@@ -264,7 +246,7 @@ uint64_t readBits(const T& tile, std::size_t row, std::size_t col)
     }
 }
 template <typename T>
-void writeBits(T& tile, std::size_t row, std::size_t col, uint64_t raw)
+void writeBits(T& tile, std::size_t row, std::size_t col, uint64_t raw, size_t pitch = T::Cols)
 {
     using E = dtype_t<T>;
     auto* ptr = bytes(tile);
@@ -274,7 +256,7 @@ void writeBits(T& tile, std::size_t row, std::size_t col, uint64_t raw)
         std::memcpy(ptr + col * 256 + row * 4, &low, 4);
         std::memcpy(ptr + col * 256 + 128 + row * 4, &high, 4);
     } else {
-        const auto index = elementIndex<T>(row, col);
+        const auto index = elementIndex<T>(row, col, pitch);
         checkAccess(tile, index * bits<E> / 8, (bits<E> + 7) / 8);
         if constexpr (bits<E> == 4) {
             const auto shift = (index & 1) * 4;
@@ -310,7 +292,7 @@ bool skipSharedProducer(D& dst, unsigned mask, bool publish = true, bool associa
 template <typename T, typename F>
 void produce(
     T& dst, std::size_t columns, std::size_t rows, F fn, unsigned peMask = 15, bool publish = true,
-    bool associated = false)
+    bool associated = false, size_t pitch = T::Cols)
 {
     if (peMask == 0)
         return;
@@ -326,8 +308,6 @@ void produce(
                 if (currentCore) {
                     if (std::popcount(peMask) == 1)
                         selected = (peMask & (8u >> threadIndex())) != 0;
-                    else if constexpr (is_assemble_v<T>)
-                        selected = threadIndex() == (viewOffset(dst) / (128u << (T::WriterSizeCode - 1))) % 4;
                     else
                         selected = (peMask & (8u >> threadIndex())) &&
                                    (elementIndex<T>(r, c) * bits<dtype_t<T>> / 8 * 4 / capacity<T>() == threadIndex());
@@ -339,7 +319,7 @@ void produce(
     prepareDestination(dst, associated);
     for (std::size_t r = 0; r < rows; ++r)
         for (std::size_t c = 0; c < columns; ++c)
-            writeBits(dst, r, c, result[r * columns + c]);
+            writeBits(dst, r, c, result[r * columns + c], pitch);
     if constexpr (T::Loc == Location::Shared)
         publishShared(dst, peMask, publish);
 }
@@ -410,26 +390,37 @@ T calculate(T a, T b)
     if constexpr (Op == 29) {
         // TEXPDIF is a typed SUB followed by EXP, not a fused exp(a-b).
         const auto difference = encode<T>(x - y);
-        return encode<T>(std::exp(static_cast<float>(number(difference))));
+        return encode<T>(std::exp(number(difference)));
     }
     throw std::invalid_argument("Linx binary operation does not support this dtype");
 }
 template <int Op, typename D, typename A, typename B>
-void binary(D& dst, A& a, B& b, unsigned columns = 0, unsigned rows = 0)
+void binary(D& dst, A& a, B& b, unsigned columns = 0, unsigned rows = 0, unsigned pitch = 0)
 {
     shape(a);
     shape(b);
     columns = columns ? columns : validCols(a);
     rows = rows ? rows : validRows(a);
-    produce(dst, columns, rows, [&](auto r, auto c) {
-        if constexpr (Op == 29) {
-            // Widening forms subtract in FP32; same-type forms round the
-            // intermediate subtraction in FP16/BF16/FP32 before EXP.
-            const auto difference = encode<dtype_t<D>>(number(read(a, r, c)) - number(read(b, r, c)));
-            return scalarBits(encode<dtype_t<D>>(std::exp(static_cast<float>(number(difference)))));
-        } else
-            return scalarBits(calculate<Op>(read(a, r, c), fromBits<dtype_t<A>>(readBits(b, r, c))));
-    });
+    require(
+        columns && rows && columns <= unsigned(validCols(a)) && rows <= unsigned(validRows(a)) &&
+            columns <= unsigned(validCols(b)) && rows <= unsigned(validRows(b)),
+        "elementwise input does not cover active rectangle");
+    produce(
+        dst, columns, rows,
+        [&](auto r, auto c) {
+            if constexpr (Op == 29) {
+                // Widening forms subtract in FP32; same-type forms round the
+                // intermediate subtraction in FP16/BF16/FP32 before EXP.
+                const auto difference = encode<dtype_t<D>>(
+                    decodeNumber(code<dtype_t<A>>, readBits(a, r, c, pitch ? pitch : A::Cols)) -
+                    decodeNumber(code<dtype_t<B>>, readBits(b, r, c, pitch ? pitch : B::Cols)));
+                return scalarBits(encode<dtype_t<D>>(std::exp(number(difference))));
+            } else
+                return scalarBits(calculate<Op>(
+                    fromBits<dtype_t<A>>(readBits(a, r, c, pitch ? pitch : A::Cols)),
+                    fromBits<dtype_t<A>>(readBits(b, r, c, pitch ? pitch : B::Cols))));
+        },
+        15, true, false, pitch ? pitch : D::Cols);
 }
 template <int Op, typename D, typename S>
 void unary(D& dst, S& src)
@@ -470,13 +461,7 @@ void unary(D& dst, S& src)
         else if constexpr (Op == 21)
             value = std::sqrt(x);
         else if constexpr (Op == 22) {
-            // Pinned Linx model contract: typed SQRT followed by typed DIV,
-            // including FP16/BF16. This differs from the pinned specification's
-            // single-round reference; see the backend's simulation contract.
-            if constexpr (!integral<dtype_t<S>> && code<dtype_t<S>> <= 5)
-                value = number(calculate<3>(encode<dtype_t<S>>(1), encode<dtype_t<S>>(std::sqrt(x))));
-            else
-                value = 1 / std::sqrt(x);
+            value = 1 / std::sqrt(x);
         } else if constexpr (Op == 23)
             value = std::isnan(x) ? x : x > 0 ? x : 0.L;
         return scalarBits(encode<dtype_t<D>>(value));
@@ -504,26 +489,61 @@ void copy(D& dst, const S& src, unsigned mask = 15, bool publish = true)
     if (skipSharedProducer(dst, mask, publish))
         return;
     shape(src);
-    produce(dst, validCols(src), validRows(src), [&](auto r, auto c) { return readBits(src, r, c); }, mask, publish);
+    produce(
+        dst, validCols(src), validRows(src), [&](auto r, auto c) { return readBits(src, r, c); }, mask, publish);
+}
+template <class G>
+void checkTransferShape(const G& gm, size_t rows, size_t cols)
+{
+    if constexpr (requires {
+                      gm.GetShape(3);
+                      gm.GetShape(4);
+                  })
+        if (rows > size_t(gm.GetShape(3)) || cols > size_t(gm.GetShape(4)))
+            throw std::invalid_argument(
+                "transfer " + std::to_string(rows) + "x" + std::to_string(cols) + " exceeds GM view " +
+                std::to_string(gm.GetShape(3)) + "x" + std::to_string(gm.GetShape(4)));
+}
+template <class G>
+auto gmElement(const G& gm, size_t row, size_t col)
+{
+    constexpr unsigned width = bits<std::remove_cv_t<dtype_t<G>>>;
+    const size_t rowBytes = gm.GetStrideBytes(3);
+    if constexpr (requires { G::isRowMajor; }) {
+        if constexpr (!G::isRowMajor) {
+            auto address = globalAddress(gm.data(), col * gm.GetStrideBytes(4) + (row * width) / 8, (width + 7) / 8);
+            return std::pair{address, unsigned((row * width) % 8)};
+        }
+    }
+    const size_t colBytes = width == 4 ? col / 2 : col * gm.GetStrideBytes(4);
+    require(!row || rowBytes <= (SIZE_MAX - colBytes) / row, "GM element offset overflow");
+    return std::pair{
+        globalAddress(gm.data(), row * rowBytes + colBytes, (width + 7) / 8), unsigned(width == 4 ? 4 * (col % 2) : 0)};
+}
+template <class G>
+uint64_t readGlobal(const G& src, size_t r, size_t c)
+{
+    using E = std::remove_cv_t<dtype_t<G>>;
+    const auto [address, shift] = gmElement(src, r, c);
+    if constexpr (bits<E> == 4)
+        return (std::to_integer<unsigned>(*address) >> shift) & 15u;
+    else {
+        uint64_t raw = 0;
+        std::memcpy(&raw, address, sizeof(E));
+        return raw;
+    }
 }
 template <int Mask = 15, int Pad = 0, bool Associated = false, typename D, typename G>
 void load(D& dst, const G& src)
 {
+    static_assert(std::is_same_v<std::remove_cv_t<dtype_t<G>>, dtype_t<D>>);
     if (skipSharedProducer(dst, Mask, true, Associated))
         return;
     shape(dst);
+    checkTransferShape(src, validRows(dst), validCols(dst));
     produce(
-        dst, validCols(dst), validRows(dst),
-        [&](auto r, auto c) {
-            uint64_t value = 0;
-            auto* p = globalAddress(src.data(), r * src.GetStrideBytes(3), (validCols(dst) * bits<dtype_t<G>> + 7) / 8);
-            if constexpr (bits<dtype_t<G>> == 4)
-                value = (std::to_integer<unsigned>(p[c / 2]) >> ((c % 2) * 4)) & 15;
-            else
-                std::memcpy(&value, p + c * sizeof(dtype_t<G>), sizeof(dtype_t<G>));
-            return value;
-        },
-        Mask, true, Associated);
+        dst, validCols(dst), validRows(dst), [&](auto r, auto c) { return readGlobal(src, r, c); }, Mask, true,
+        Associated);
     // Null leaves the physical tail untouched; the other encodings initialize
     // only the cells belonging to the persistent CUBE rectangle.
     if constexpr (D::IsCubeLayout && Pad != 3) {
@@ -554,19 +574,22 @@ void load(D& dst, const G& src)
 template <int Mask = 15, typename G, typename S>
 void store(G& dst, const S& src)
 {
+    static_assert((!std::is_const_v<typename G::DType> && std::is_same_v<dtype_t<G>, dtype_t<S>>));
     if (!(Mask & (8u >> threadIndex())))
         return;
     shape(src);
-    for (int r = 0; r < validRows(src); ++r)
+    checkTransferShape(dst, validRows(src), validCols(src));
+    for (int r = 0; r < validRows(src); ++r) {
         for (int c = 0; c < validCols(src); ++c) {
             auto value = readBits(src, r, c);
-            auto* p = globalAddress(dst.data(), r * dst.GetStrideBytes(3), (validCols(src) * bits<dtype_t<S>> + 7) / 8);
-            if constexpr (bits<dtype_t<S>> == 4) {
-                unsigned shift = (c % 2) * 4;
-                p[c / 2] = std::byte((std::to_integer<unsigned>(p[c / 2]) & ~(15u << shift)) | ((value & 15) << shift));
-            } else
-                std::memcpy(p + c * sizeof(dtype_t<S>), &value, sizeof(dtype_t<S>));
+            auto [address, shift] = gmElement(dst, r, c);
+            if constexpr (bits<dtype_t<S>> == 4)
+                *address =
+                    std::byte((std::to_integer<unsigned>(*address) & ~(15u << shift)) | ((value & 15u) << shift));
+            else
+                std::memcpy(address, &value, sizeof(dtype_t<S>));
         }
+    }
 }
 template <int RMode, typename D, typename S>
 void convert(D& dst, const S& src)
@@ -688,20 +711,18 @@ bool maskBit(const M& mask, std::size_t r, std::size_t c)
     const auto* p = bytes(mask);
     if constexpr (Basis::BFractal == BLayout::RowMajor) {
         const auto i = r * Basis::Cols + c;
+        checkAccess(mask, i / 8, 1);
         return (std::to_integer<unsigned>(p[i / 8]) >> (i % 8)) & 1;
-    } else
-        return std::to_integer<unsigned>(p[predicateIndex<Basis>(r, c)]) != 0;
+    } else {
+        const auto index = predicateIndex<Basis>(r, c);
+        checkAccess(mask, index, 1);
+        return std::to_integer<unsigned>(p[index]) != 0;
+    }
 }
 template <typename Basis, typename D, typename Fn>
 void predicate(D& dst, const Basis& src, Fn fn)
 {
-    const std::size_t extent = [] {
-        if constexpr (is_assemble_v<D>) {
-            constexpr unsigned writer = D::WriterSizeCode ? D::WriterSizeCode : D::TilesizeCode;
-            return std::size_t(128) << (writer - 1);
-        } else
-            return capacity<D>();
-    }();
+    const auto extent = capacity<D>();
     std::vector<std::byte> result(extent);
     for (int r = 0; r < validRows(src); ++r)
         for (int c = 0; c < validCols(src); ++c) {
@@ -750,20 +771,29 @@ void assignCompareGpr(uint64_t& result, S& src, V value)
 template <typename D, typename M, typename A, typename B>
 void select(D& dst, M& mask, A& a, B& b)
 {
-    produce(dst, validCols(dst), validRows(dst), [&](auto r, auto c) {
-        return maskBit<D>(mask, r, c) ? readBits(a, r, c) : readBits(b, r, c);
+    produce(dst, validCols(a), validRows(a), [&](auto r, auto c) {
+        return maskBit<M>(mask, r, c) ? readBits(a, r, c) : readBits(b, r, c);
     });
 }
 template <typename D, typename M, typename A, typename V>
 void selectScalar(D& dst, M& mask, A& a, V value)
 {
-    produce(dst, validCols(dst), validRows(dst), [&](auto r, auto c) {
-        return maskBit<D>(mask, r, c) ? readBits(a, r, c) : scalarBits(value);
+    produce(dst, validCols(a), validRows(a), [&](auto r, auto c) {
+        return maskBit<M>(mask, r, c) ? readBits(a, r, c) : scalarBits(value);
     });
 }
 template <typename G>
-void prefetch(const G&, unsigned, unsigned)
-{}
+void prefetch(const G& src, unsigned cols, unsigned rows)
+{
+    static_assert(bits<dtype_t<G>> >= 8);
+    const size_t physicalCols = src.GetShape(4);
+    require(
+        std::has_single_bit(physicalCols) && cols && rows && cols <= physicalCols && rows <= size_t(src.GetShape(3)),
+        "invalid prefetch rectangle");
+    require(src.GetStrideBytes(3) >= cols * sizeof(dtype_t<G>), "invalid prefetch stride");
+    for (unsigned r = 0; r < rows; ++r)
+        (void)globalAddress(src.data(), r * src.GetStrideBytes(3), cols * sizeof(dtype_t<G>));
+}
 
 template <typename D, typename S, typename I>
 void gather(D& dst, S& src, I& off)
@@ -976,7 +1006,7 @@ long double matrixScale(const S& scale, std::size_t row, std::size_t group)
     return number(read(scale, row, group));
 }
 // Matrix bundles snapshot all operands and all auxiliary outputs before any
-// publication. This also permits the native ACC in-place D == C contract.
+// publication.
 template <
     FixpAttr Attr, bool Accumulate, bool Bias, int ScaleMask, int SrcMask, int OutMask, typename D, typename A,
     typename B, typename C, typename SA, typename SB, typename CS, typename RI, typename Q, typename P, typename RO,
@@ -995,7 +1025,7 @@ void matrix(
     require(N <= std::size_t(validCols(dst)), "matrix N exceeds destination valid columns");
     std::vector<uint64_t> intermediates(rows * N), output(rows * N), rowResults(rows), groupResults;
     constexpr unsigned groupN = Attr.GroupNCode == 0 ? 0 : Attr.GroupNCode == 1 ? 8 : (Attr.GroupNCode - 1) * 16;
-    constexpr int groups = Attr.GroupMaxEn ? (D::ValidCol + groupN - 1) / groupN : 0;
+    const size_t groups = Attr.GroupMaxEn ? (N + groupN - 1) / groupN : 0;
     if constexpr (OutMask & 2)
         groupResults.resize(rows * groups);
     for (std::size_t r = 0; r < rows; ++r)
@@ -1050,9 +1080,7 @@ void matrix(
                         }();
                         y *= scale;
                     }
-                    auto product = encodeNumber(__type_fp32, x * y, 1);
-                    acc = encodeNumber(
-                        __type_fp32, decodeNumber(__type_fp32, acc) + decodeNumber(__type_fp32, product), 1);
+                    acc = scalarBits(std::fma(float(x), float(y), fromBits<float>(acc)));
                 } else {
                     auto x = static_cast<int64_t>(number(av)), y = static_cast<int64_t>(number(bv));
                     acc = uint32_t(acc + uint64_t(x) * uint64_t(y));
@@ -1256,8 +1284,21 @@ void memoryAtomic(
     IndexedByteRange range, const E& expected = noOperand)
 {
     using Value = dtype_t<V>;
-    columns = I::ValidCol > 0 ? I::ValidCol : columns;
-    rows = I::ValidRow > 0 ? I::ValidRow : rows;
+    require(
+        columns && rows && columns <= unsigned(validCols(operand)) && rows <= unsigned(validRows(operand)),
+        "atomic operand does not cover the requested rectangle");
+    if constexpr (!std::is_same_v<plain_t<E>, NoOperand>) {
+        static_assert(std::is_same_v<Value, dtype_t<E>>);
+        require(
+            columns <= unsigned(validCols(expected)) && rows <= unsigned(validRows(expected)), "CAS expected shape");
+    }
+    if constexpr (!std::is_same_v<plain_t<D>, NoOperand>) {
+        static_assert(std::is_same_v<Value, dtype_t<D>>);
+        require(columns <= physicalCols<D>() && rows <= physicalRows<D>(), "observed atomic output too small");
+    }
+    require(
+        columns <= unsigned(validCols(indices)) && rows <= unsigned(validRows(indices)),
+        "atomic dimensions exceed index");
     require(columns <= I::Cols && rows <= I::Rows, "atomic operation exceeds index shape");
     struct Update {
         uintptr_t address;
@@ -1292,8 +1333,9 @@ void memoryAtomic(
 template <typename I>
 void memoryPopcount(uint64_t base, const I& indices, unsigned columns, unsigned rows, IndexedByteRange range)
 {
-    columns = I::ValidCol > 0 ? I::ValidCol : columns;
-    rows = I::ValidRow > 0 ? I::ValidRow : rows;
+    require(
+        columns <= unsigned(validCols(indices)) && rows <= unsigned(validRows(indices)),
+        "atomic dimensions exceed index");
     std::vector<uintptr_t> addresses;
     for (unsigned r = 0; r < rows; ++r)
         for (unsigned c = 0; c < columns; ++c) {
@@ -1315,14 +1357,20 @@ void atomicStore(G& dst, const S& src, const M& mask = noOperand)
 {
     if (!(Mask & (8u >> threadIndex())))
         return;
+    static_assert(
+        Mask == 0 || Mask == 1 || Mask == 2 || Mask == 4 || Mask == 8 || Mask == 12 || Mask == 14 || Mask == 15);
+    static_assert((!std::is_const_v<typename G::DType> && std::is_same_v<dtype_t<G>, dtype_t<S>>));
+    if constexpr (!std::is_same_v<M, NoOperand>) {
+        static_assert(S::IsCubeLayout && M::BFractal == S::BFractal);
+        require(validRows(mask) == validRows(src) && validCols(mask) == validCols(src), "atomic predicate shape");
+    }
     constexpr std::string_view names[] = {"ADD", "MIN", "MAX", "AND", "OR", "XOR", "INC", "DEC"};
     using E = dtype_t<S>;
     std::vector<std::pair<void*, uint64_t>> writes;
     for (int r = 0; r < validRows(src); ++r)
         for (int c = 0; c < validCols(src); ++c) {
             if constexpr (!std::is_same_v<M, NoOperand>) {
-                const auto* p = reinterpret_cast<const std::byte*>(&mask);
-                if ((std::to_integer<unsigned>(p[predicateIndex<S>(r, c)]) != 0) == Invert)
+                if (maskBit<M>(mask, r, c) == Invert)
                     continue;
             }
             auto* address = globalAddress(dst.data(), r * dst.GetStrideBytes(3) + c * sizeof(E), sizeof(E));
@@ -1337,55 +1385,6 @@ void atomicStore(G& dst, const S& src, const M& mask = noOperand)
         std::memcpy(address, &next, sizeof(E));
     }
 }
-template <typename G, typename S>
-void storeCount(G& dst, const S& src, unsigned count)
-{
-    for (unsigned i = 0; i < count; ++i) {
-        const auto r = i / validCols(src), c = i % validCols(src);
-        auto v = readBits(src, r, c);
-        std::memcpy(
-            globalAddress(dst.data(), r * dst.GetStrideBytes(3) + c * sizeof(dtype_t<S>), sizeof(dtype_t<S>)), &v,
-            sizeof(dtype_t<S>));
-    }
-}
-// A metadata-only adapter: constructing a view must not allocate a second Tile.
-template <typename Descriptor, typename Carrier>
-struct CarrierTile {
-    using DType = typename Descriptor::DType;
-    static constexpr auto Loc = Descriptor::Loc;
-    static constexpr auto BFractal = Descriptor::BFractal;
-    static constexpr auto SFractal = Descriptor::SFractal;
-    static constexpr bool IsCubeLayout = Descriptor::IsCubeLayout;
-    static constexpr int Rows = Descriptor::Rows, Cols = Descriptor::Cols;
-    static constexpr int PhysicalRows = physicalRows<Descriptor>(), PhysicalCols = physicalCols<Descriptor>();
-    static constexpr int InnerRows = Descriptor::InnerRows, InnerCols = Descriptor::InnerCols;
-    static constexpr int LogicalTileBytes = Descriptor::LogicalTileBytes;
-    static constexpr int ValidRow = Descriptor::ValidRow, ValidCol = Descriptor::ValidCol;
-    Carrier& storage;
-    std::size_t offset;
-    CarrierTile(Carrier& carrier, std::size_t base = 0) : storage(carrier), offset(base) {}
-    int GetValidRow() const { return ValidRow; }
-    int GetValidCol() const { return ValidCol; }
-    auto& data() { return storage; }
-    const auto& data() const { return storage; }
-    auto GetRangeBase() const { return offset; }
-};
-template <typename D, typename G>
-void loadLocalAssembly(D& dst, const G& src)
-{
-    using W = typename D::Writer;
-    auto& parent = detail::LocalCubeAssemblyAccess::parent_data(dst);
-    CarrierTile<W, std::remove_reference_t<decltype(parent)>> view(parent, D::OffsetCells);
-    load(view, src);
-}
-template <typename P, int C, int VR, int VC, typename G>
-void store(G& dst, const LocalCubeAssemblyResult<P, C, VR, VC>& src)
-{
-    using Desc = Tile<P::Loc, typename P::DType, 32, C, BLayout::CubeM32, VR, VC>;
-    CarrierTile<Desc, const std::remove_reference_t<decltype(src.data())>> view(src.data());
-    store(dst, view);
-}
-
 template <typename E>
 uint64_t globalElement(const void* base, std::size_t index)
 {
@@ -1475,13 +1474,6 @@ void acquireSlot(SharedTile<T>& dst)
     if (consumed)
         core.sharedSlots.erase(key);
 }
-template <WeightLayoutEnum Layout, unsigned Slot, int Mask, typename T, typename G>
-void weightLoadSlot(const G& src, WeightTLOADParams params)
-{
-    SharedTile<T> dst;
-    weightLoad<Layout, Mask>(dst, src, params);
-    publishSlot<Slot, Mask>(dst);
-}
 template <unsigned SlotA, typename A, unsigned SlotB, typename B, FixpAttr Attr, typename D>
 void matrixSlot(D& dst)
 {
@@ -1492,7 +1484,8 @@ void matrixSlot(D& dst)
     matrixBasic<Attr>(dst, a, b, A::ValidRow, Attr.TransB ? B::ValidCol : B::ValidRow, A::ValidCol);
 }
 template <LayoutCvtEnum Order = NORM, typename D, typename G>
-void imageToColumn(D& dst, const G& src, TIMG2COLParams params, std::size_t groupRows = 0, unsigned mask = 15)
+void imageToColumn(
+    D& dst, const G& src, TIMG2COLParams params, std::size_t groupRows = 0, unsigned mask = 15, bool partition = true)
 {
     if (skipSharedProducer(dst, mask))
         return;
@@ -1508,10 +1501,11 @@ void imageToColumn(D& dst, const G& src, TIMG2COLParams params, std::size_t grou
     const unsigned shardRows = D::BFractal == BLayout::CubeM16 ? 16 : 32;
     std::size_t offset = 0, rows = validRows(dst);
     const auto total = groupRows ? groupRows : rows;
-    if constexpr (D::Loc != Location::Shared) {
-        offset = threadIndex() * shardRows;
-        rows = offset < total ? std::min<std::size_t>(shardRows, total - offset) : 0;
-    }
+    if constexpr (D::Loc != Location::Shared)
+        if (partition) {
+            offset = threadIndex() * shardRows;
+            rows = offset < total ? std::min<std::size_t>(shardRows, total - offset) : 0;
+        }
     require(
         p.row_start + total <= uint64_t(hout) * wout &&
             p.col_start + validCols(dst) <= p.kernel_h * p.kernel_w * channels,
@@ -1531,49 +1525,6 @@ void imageToColumn(D& dst, const G& src, TIMG2COLParams params, std::size_t grou
             return globalElement<dtype_t<G>>(src.data(), idx);
         },
         mask);
-}
-template <LayoutCvtEnum Order, unsigned Slot, int Mask, typename T, typename G>
-void imageToColumnSlot(const G& src, TIMG2COLParams params)
-{
-    SharedTile<T> dst;
-    imageToColumn<Order>(dst, src, params, 0, Mask);
-    publishSlot<Slot, Mask>(dst);
-}
-template <bool Columns, typename G, typename... D>
-void loadMultiple(const G& src, D&... destinations)
-{
-    std::size_t offset = 0;
-    auto one = [&](auto& dst) {
-        produce(dst, validCols(dst), validRows(dst), [&](auto r, auto c) {
-            auto rr = r + (Columns ? 0 : offset), cc = c + (Columns ? offset : 0);
-            uint64_t v = 0;
-            std::memcpy(
-                &v,
-                globalAddress(src.data(), rr * src.GetStrideBytes(3) + cc * src.GetStrideBytes(4), sizeof(dtype_t<G>)),
-                sizeof(dtype_t<G>));
-            return convertRaw(code<dtype_t<plain_t<decltype(dst)>>>, code<dtype_t<G>>, v, 0, false);
-        });
-        offset += Columns ? validCols(dst) : validRows(dst);
-    };
-    (one(destinations), ...);
-}
-template <typename G, typename... S>
-void storeMultiple(G& dst, const S&... sources)
-{
-    std::size_t offset = 0;
-    auto one = [&](const auto& src) {
-        for (unsigned r = 0; r < unsigned(validRows(src)); ++r)
-            for (unsigned c = 0; c < unsigned(validCols(src)); ++c) {
-                auto v = readBits(src, r, c);
-                std::memcpy(
-                    globalAddress(
-                        dst.data(), (r + offset) * dst.GetStrideBytes(3) + c * dst.GetStrideBytes(4),
-                        sizeof(dtype_t<G>)),
-                    &v, sizeof(dtype_t<G>));
-            }
-        offset += validRows(src);
-    };
-    (one(sources), ...);
 }
 
 template <int Mask, typename D, typename S>
@@ -1623,60 +1574,6 @@ void groupMove(D& dst, uint64_t peer, const S& src)
     }
 }
 
-template <int ParentSize, typename Sub>
-auto outputView(region::TileArrayOutputRef<Sub>& dst)
-{
-    auto& carrier = dst.template parent_data<ParentSize>();
-    return CarrierTile<Sub, std::remove_reference_t<decltype(carrier)>>(carrier, dst.range_base_units());
-}
-template <int Op, typename D, typename S>
-void regionUnary(D& dst, S& src)
-{
-    if constexpr (Op >= 64)
-        reduce<Op>(dst, src);
-    else
-        unary<Op>(dst, src);
-}
-template <bool First, int Op, typename D, typename V, typename T>
-void mixedBinary(D& dst, V& view, T& tile)
-{
-    if constexpr (First)
-        binary<Op>(dst, view, tile);
-    else
-        binary<Op>(dst, tile, view);
-}
-template <typename Basis, typename Carrier>
-auto predicateView(Carrier& carrier)
-{
-    constexpr int rows = Basis::BFractal == BLayout::CubeM16 ? 16 : 32;
-    constexpr int columns = Basis::Cols < 128 / rows ? 128 / rows : Basis::Cols;
-    using Descriptor = Tile<Location::Vec, uint8_t, rows, columns, Basis::BFractal, Basis::ValidRow, Basis::ValidCol>;
-    return CarrierTile<Descriptor, Carrier>(carrier);
-}
-template <bool Atomic, bool Invert, typename G, typename I, typename V, typename M>
-void predicateScatter(G& dst, const I& indices, const V& values, const M& active, IndexedByteRange range)
-{
-    std::vector<std::pair<uintptr_t, uint64_t>> writes;
-    for (int r = 0; r < validRows(values); ++r)
-        for (int c = 0; c < validCols(values); ++c) {
-            if (maskBit<V>(active, r, c) == Invert)
-                continue;
-            auto address = indexedAddress(dst.data(), int64_t(number(read(indices, r, c))), range, sizeof(dtype_t<V>));
-            if constexpr (Atomic)
-                require(address % sizeof(dtype_t<V>) == 0, "masked atomic address is misaligned");
-            writes.emplace_back(address, readBits(values, r, c));
-        }
-    std::lock_guard lock(memoryAtomicMutex);
-    for (auto [address, v] : writes) {
-        if constexpr (Atomic) {
-            uint64_t old = 0;
-            std::memcpy(&old, reinterpret_cast<const void*>(address), sizeof(dtype_t<V>));
-            v = atomicValue("ADD", code<dtype_t<V>>, old, v);
-        }
-        std::memcpy(reinterpret_cast<void*>(address), &v, sizeof(dtype_t<V>));
-    }
-}
-
 template <typename D, typename S>
 void sharedNDtoCube(D& dst, const S& src, unsigned rows, unsigned columns)
 {
@@ -1719,12 +1616,7 @@ void publishShared(D& dst, unsigned mask, bool publish)
             const bool singleton = std::popcount(mask) == 1;
             unsigned issuer = std::countr_zero(participants);
             auto result = exchange.sources[issuer];
-            if constexpr (is_assemble_v<D>) {
-                if (!singleton)
-                    issuer = viewOffset(dst) / (128u << (D::WriterSizeCode - 1)) % 4;
-                if (participants & (1u << issuer))
-                    result = exchange.sources[issuer];
-            } else if (singleton)
+            if (singleton)
                 result = exchange.sources[issuer];
             else
                 for (unsigned worker = 0; worker < 4; ++worker)
@@ -1757,10 +1649,7 @@ void publishShared(D& dst, unsigned mask, bool publish)
             storage.participants = participants;
         }
     }
-    if constexpr (is_assemble_v<D>)
-        storage.published = D::LAST && publish;
-    else
-        storage.published = publish;
+    storage.published = publish;
 }
 } // namespace pto::linx_cpu
 #endif
