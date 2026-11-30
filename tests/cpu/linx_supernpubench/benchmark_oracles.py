@@ -108,9 +108,10 @@ def prepare(bench, case, folder, module):
     ref = module(suite / "src" / (name + ".py"), kind)
     ref.COMPARE_ROOT = folder.parent
     cfg = dict(Sq=sq, Skv=skv, QD=qd, VD=vd, Cube=settings["FA_MODE"].split("_")[0], name=folder.name)
-    _, golden = ref.prepare_case(
-        cfg, SimpleNamespace(seed=123, input_scale=0.1, compare_root=folder.parent, unscaled_qk=False)
-    )
+    # Algorithm C feeds the unscaled QK product directly into the row and group maxima.
+    unscaled_qk = settings["TESTCASE"] == "fa_lowp_algC_final"
+    options = SimpleNamespace(seed=123, input_scale=0.1, compare_root=folder.parent, unscaled_qk=unscaled_qk)
+    _, golden = ref.prepare_case(cfg, options)
     return golden
 
 
