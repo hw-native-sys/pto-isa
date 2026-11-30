@@ -55,7 +55,7 @@ python3 tests/run_cpu.py --testcase linx_native --cxx g++-15 --cc gcc-15
 python3 tests/cpu/test_linx_spec.py --spec /path/to/PTO-C --compiler g++-15
 ```
 
-SuperNPUBench 对照需要 NumPy、CPU 版 PyTorch、Linx 交叉工具链与可运行的 `bin/gfrun`。以下命令构建同一清单上的原生 ELF 和 CPU 程序，使用同一组输入与参考输出。
+SuperNPUBench 对照需要 NumPy、CPU 版 PyTorch、`ml_dtypes`、Linx 交叉工具链与可运行的 `bin/gfrun`。以下命令构建同一清单上的原生 ELF 和 CPU 程序，使用同一组输入与参考输出。QLI 和稀疏 MLA 的输入张量由运行器生成并嵌入两端程序，输出按基准设定的 GM 地址读取。
 
 ```sh
 python3 tests/cpu/test_linx_supernpubench.py \

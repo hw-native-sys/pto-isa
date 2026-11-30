@@ -237,6 +237,8 @@ def main():
         folder = output / "results" / case["id"] / route
         folder.mkdir(parents=True, exist_ok=True)
         numeric = case.get("numeric")
+        dump_bytes = numeric.get("memory_dump_bytes", 0) if numeric else 0
+        file_io = numeric and not dump_bytes
         data = folder / "data"
         if numeric:
             if numeric.get("oracle") == "fa_algd":
@@ -246,6 +248,11 @@ def main():
             (data / numeric.get("output_name", "out.bin")).unlink(missing_ok=True)
         settings = [a for a in case["args"] if not a.startswith("res_check=")]
         argv = ["make", "-B", "-j1", *settings, f"OBJ_ROOT={folder}/output", "all"]
+        extra_objects = ""
+        if dump_bytes:
+            asm = folder / "embedded.s"
+            asm.write_text(benchmark_oracles.embedded_assembly(bench, case, data))
+            extra_objects = str(asm)
         if route == "cpu":
             flags = f"-include {FIXTURES}/bridge/benchmark_ptoc.hpp -I{FIXTURES}/bridge -I{ROOT}/include -ffp-contract=off -D__CPU_SIM -DPTO_CPU_SIM_TARGET_LINX -pthread"
             cflags = " ".join(a.partition("=")[2] for a in settings if a.startswith("CFLAGS="))
@@ -259,27 +266,21 @@ def main():
                 "CXX_VER=-std=c++23",
                 f"CC_O=-c {opt} {cflags}",
                 f"CC_OPTS={flags}",
-                f"CC_LINK=-I{ROOT}/include -D__CPU_SIM -DPTO_CPU_SIM_TARGET_LINX -std=c++23 {opt} -pthread -ffp-contract=off -DPES={case['pes']} {FIXTURES}/launcher.cpp",
-                "EXTRA_OBJ_FILES=",
+                f"CC_LINK=-I{ROOT}/include -D__CPU_SIM -DPTO_CPU_SIM_TARGET_LINX -std=c++23 {opt} -pthread -ffp-contract=off -DPES={case['pes']} -DLINX_BENCH_DUMP_BYTES={dump_bytes} {FIXTURES}/launcher.cpp",
             ]
         else:
             flags = f"-I{args.upstream}/include -ffp-contract=off -isystem {args.toolchain}/lib/clang/15.0.4/include/tileop-api"
             link = "-static -nostartfiles -nostdlib++ " + " ".join(startup_objects)
             if args.worker_entry:
                 link = "-static -nostdlib++ " + (
-                    " ".join(startup_objects) if numeric else f"-nostartfiles {args.worker_entry}"
+                    " ".join(startup_objects) if file_io else f"-nostartfiles {args.worker_entry}"
                 )
             if args.musl_libs:
                 link += f" -L{args.musl_libs}"
-            argv += [
-                "PLAT=linx",
-                f"COMPILER_DIR={args.toolchain}/bin",
-                f"CC_OPTS={flags}",
-                f"CC_LINK={link}",
-                "EXTRA_OBJ_FILES=",
-            ]
+            argv += ["PLAT=linx", f"COMPILER_DIR={args.toolchain}/bin", f"CC_OPTS={flags}", f"CC_LINK={link}"]
+        argv.append(f"EXTRA_OBJ_FILES={extra_objects}")
         data_path = data if route == "cpu" or args.worker_entry else "."
-        argv += ["res_check=on", f"CHK_DIR={data_path}"] if numeric else ["res_check=off"]
+        argv += ["res_check=on", f"CHK_DIR={data_path}"] if file_io else ["res_check=off"]
         if case["suite"].startswith("solution/tileop-test/"):
             defines = "-D__linx -DENABLE_TENSOR_INSTR" if route == "upstream" else "-D__cpu_sim__"
             if numeric:
@@ -321,7 +322,8 @@ def main():
                     elf,
                     "-s",
                     f"softcore.multiThreadNum={case['pes']}",
-                    *(["--hosted-file-root", folder / "data"] if numeric and not args.worker_entry else []),
+                    *(["--hosted-file-root", folder / "data"] if file_io and not args.worker_entry else []),
+                    *(["--dump-memory", f"0x4000802000:{dump_bytes}:{data / 'dump.bin'}"] if dump_bytes else []),
                 ]
             )
             host_cwd = folder / "data" if numeric and numeric.get("oracle") == "fa_algd" else folder

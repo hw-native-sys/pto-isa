@@ -108,5 +108,16 @@ auto slot(W& w, int index)
     else
         return w.template middle<Part>(offset);
 }
+template <class E, class Parent>
+void storeLogical32(E* output, const Parent& snapshot, int count)
+{
+    using Leaf = pto::ElementTile<E, 32>;
+    pto::TileReader reader(snapshot);
+    for (int first = 0; first < count; first += 32) {
+        const int valid = std::min(32, count - first);
+        pto::global_tensor<E, pto::RowMajor<pto::DYNAMIC, 1>> dst(output + first, valid, 1, 1);
+        pto::TSTORE(dst, reader.template read<Leaf>(first / 32, valid, 1));
+    }
+}
 } // namespace bench_ptoc
 using namespace pto;

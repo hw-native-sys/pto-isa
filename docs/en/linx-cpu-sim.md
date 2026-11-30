@@ -55,7 +55,7 @@ python3 tests/run_cpu.py --testcase linx_native --cxx g++-15 --cc gcc-15
 python3 tests/cpu/test_linx_spec.py --spec /path/to/PTO-C --compiler g++-15
 ```
 
-The SuperNPUBench comparison requires NumPy, CPU PyTorch, a Linx cross toolchain and a working `bin/gfrun`. This command builds native ELFs and host programs from the same manifest and supplies identical input and reference files.
+The SuperNPUBench comparison requires NumPy, CPU PyTorch, `ml_dtypes`, a Linx cross toolchain and a working `bin/gfrun`. This command builds native ELFs and host programs from the same manifest and supplies identical input and reference files. For QLI and sparse MLA, the runner embeds the generated tensors in each executable and reads the output from the benchmark's GM address.
 
 ```sh
 python3 tests/cpu/test_linx_supernpubench.py \

@@ -33,5 +33,16 @@ int main()
         std::fprintf(stderr, "CPU_EXCEPTION: %s\n", e.what());
         return 90;
     }
+#if LINX_BENCH_DUMP_BYTES
+    constexpr size_t bytes = LINX_BENCH_DUMP_BYTES;
+    if (bytes > high.size() - 0x2000)
+        return 91;
+    auto* file = std::fopen("data/dump.bin", "wb");
+    if (!file)
+        return 91;
+    const auto written = std::fwrite(high.data() + 0x2000, 1, bytes, file);
+    if (std::fclose(file) != 0 || written != bytes)
+        return 91;
+#endif
     return status.load();
 }

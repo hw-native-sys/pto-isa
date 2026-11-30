@@ -10,6 +10,10 @@
 """Numerical inputs and independent checks for the one-level-arch test drivers."""
 
 import numpy as np
+from pathlib import Path
+import shutil
+import subprocess
+import sys
 from types import SimpleNamespace
 
 
@@ -19,6 +23,61 @@ def prepare(bench, case, folder, module):
     settings = dict(a.split("=", 1) for a in case["args"])
     suite = bench / "test" / case["suite"]
     rng = np.random.default_rng(298)
+    if kind == "transpose_simt":
+        shape = numeric["shape"]
+        return np.arange(np.prod(shape), dtype="<i4").reshape(shape).transpose(numeric["perm"])
+    if kind == "qli":
+        subprocess.run(
+            [
+                sys.executable,
+                suite / "src/gen_qli_golden.py",
+                "--mode",
+                "gen",
+                "--outdir",
+                folder,
+                "--sq",
+                settings["Sq"],
+                "--skv",
+                settings["Skv"],
+                "--topk",
+                settings["topk"],
+            ],
+            check=True,
+        )
+        return None
+    if kind == "qsmla":
+        impl = settings["IMPL"]
+        variant = ("csa" if impl == "csa_v3_3_3_4pe" else impl.removesuffix("_tadd_4pe")) + "_small"
+        subprocess.run(
+            [sys.executable, suite / "qsmla_cases.py", "--case", variant, "--dtype", "HIF8", "--output-root", folder],
+            check=True,
+        )
+        files = folder / variant
+        if impl == "csa_v3_3_3_4pe":
+            subprocess.run(
+                [
+                    sys.executable,
+                    suite / "gen_pa_bbnd_data.py",
+                    "--data-dir",
+                    files,
+                    "--b",
+                    settings["B"],
+                    "--s2",
+                    settings["s2"],
+                    "--cmp-s2",
+                    settings["cmp_s2"],
+                    "--n2",
+                    settings["N2"],
+                    "--d",
+                    settings["D"],
+                    "--ext",
+                    "hif8",
+                ],
+                check=True,
+            )
+        for path in files.glob("*.bin"):
+            shutil.move(path, folder / path.name)
+        return np.fromfile(folder / "golden.fp32.bin", dtype="<f4")
     if kind == "transpose_u16":
         shape = numeric.get("shape", [64, 64])
         axes = numeric.get("perm", [1, 0])
@@ -115,12 +174,53 @@ def prepare(bench, case, folder, module):
     return golden
 
 
+def embedded_assembly(bench, case, data):
+    if case["numeric"]["oracle"] == "qli":
+        source = bench / "test/solution/qli/src/qli_check_data.s"
+        return source.read_text().replace('"compare/current/', '"' + str(data) + "/")
+    # Match the target's QSMLA input section, exported symbol names and page alignment.
+    pieces = ['.section .qsmla_input,"a",@progbits']
+    for path in sorted(Path(data).glob("*.bin")):
+        if path.name.startswith(("golden", "dump")):
+            continue
+        symbol = "_binary_" + path.stem.replace(".", "_")
+        pieces.extend(
+            [
+                ".balign 4096",
+                f".global {symbol}_start",
+                f"{symbol}_start:",
+                f'.incbin "{path}"',
+                f".global {symbol}_end",
+                f"{symbol}_end:",
+                f".global {symbol}_size",
+                f".equ {symbol}_size, .-{symbol}_start",
+            ]
+        )
+    return "\n".join(pieces) + "\n"
+
+
 def check(case, folder):
     numeric = case["numeric"]
     kind = numeric.get("oracle")
     outfile = folder / numeric["output_name"]
     if not outfile.is_file():
         return "OUTPUT_MISSING", {"missing": outfile.name}
+    if kind == "qli":
+        settings = dict(a.split("=", 1) for a in case["args"])
+        sq, skv, topk = (int(settings[k]) for k in ("Sq", "Skv", "topk"))
+        if outfile.stat().st_size != sq * (skv + topk) * 4:
+            return "NUMERIC_FAIL", {"bytes": outfile.stat().st_size}
+        scores = np.fromfile(outfile, dtype="<f4", count=sq * skv)
+        indices = np.fromfile(outfile, dtype="<i4", offset=scores.nbytes).reshape(sq, topk)
+        ref = np.fromfile(folder / "reference_scores.bin", dtype="<f4")
+        ref_idx = np.fromfile(folder / "reference_indices.bin", dtype="<i4").reshape(sq, topk)
+        norm = np.linalg.norm(scores) * np.linalg.norm(ref)
+        cos = float(np.dot(scores, ref) / norm) if norm else 0.0
+        rows_ok = sum(np.array_equal(np.sort(a), np.sort(b)) for a, b in zip(indices, ref_idx))
+        ok = np.isfinite(scores).all() and cos > 0.99 and rows_ok == sq
+        return ("NUMERIC_PASS" if ok else "NUMERIC_FAIL"), dict(
+            cosine=cos, topk_rows=int(rows_ok), rows=sq, max_abs=float(np.max(np.abs(scores - ref)))
+        )
 
     def matches(left, right, size=None):
         a, b = folder / left, folder / right

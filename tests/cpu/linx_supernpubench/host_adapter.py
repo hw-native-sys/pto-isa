@@ -194,11 +194,9 @@ def migrate(text):
         r"auto \1=pto::TileReader(\2).template read<Bf16GroupMaxCellTile>(\3)",
         text,
     )
-    text = (
-        re.sub(r"(TROWEXPAND\w*)<\s*\w+,\s*\w+,\s*\w+,\s*\w+,\s*(.*?)>", r"\1<\2>", text, flags=re.S)
-        if "Bf16GroupMaxCellTile" in text
-        else text
-    )
+    # The broadcast selector survives the migration. Both the four- and
+    # five-type spellings describe operands now deduced from Reader fragments.
+    text = re.sub(r"(TROWEXPAND\w*)<\s*(?:\w+\s*,\s*){4,5}([^;<>]+)>", r"\1<\2>", text)
     # Static views inherit constness from their pointer. Dynamic matrix aliases
     # from shared benchmark headers take an explicit logical row pitch.
     views = set(re.findall(r"using\s+(\w+)\s*=\s*(?:pto::)?global_tensor\s*<", mask(text))) | {
@@ -227,10 +225,67 @@ def prepare(source, destination):
     shutil.copytree(source, destination, dirs_exist_ok=True)
     changes = []
     for path in sorted(destination.rglob("*")):
-        if path.suffix not in (".cpp", ".hpp", ".h"):
+        simt_makefile = path.relative_to(destination).as_posix() == "test/solution/transpose/Makefile"
+        if path.suffix not in (".cpp", ".hpp", ".h") and not simt_makefile:
             continue
         original = path.read_text()
         text = original
+        if simt_makefile:
+            text = text.replace("override CC_OPTS += -mllvm -linxv5-enable-generic-element=true", "")
+        if path.name == "range_subview.cpp":
+            text = text.replace("range::subview(s)", "pto::TileReader(s).read<Src>(0)")
+        if path.name == "quant_sparse_flash_mla.hpp":
+            # PE0's masked Shared load reads all four GM probability shards.
+            # Host PE threads must all finish their local TSTORE before this read.
+            text = text.replace(
+                "TSTORE(gProbShard, tPShard);", "TSTORE(gProbShard, tPShard); pto::linx_cpu::syncCore();"
+            )
+        if path.name == "quant_sparse_flash_mla.cpp":
+            text = text.replace(
+                "(odttype*)MAP_MEM_BASE",
+                "reinterpret_cast<odttype*>(pto::linx_cpu::globalAddress(reinterpret_cast<void*>(MAP_MEM_BASE),0,1))",
+            )
+            text = re.sub(
+                r"reinterpret_cast<(\w+\*)>\((\w+_addr)\)",
+                r"reinterpret_cast<\1>(pto::linx_cpu::globalAddress(reinterpret_cast<void*>(\2),0,1))",
+                text,
+            )
+            text = re.sub(
+                r"volatile uint32_t\* finisher\s*=\s*reinterpret_cast<volatile uint32_t\*>\(0x10009000ULL\);\s*\*finisher = 0x5555;",
+                "bench_ptoc::writeFinisher(0x5555);",
+                text,
+            )
+        if path.name == "transpose_nd_simt_elementif.hpp":
+            # A logical32 leaf is one physical M32 CELL. Preserve the scalar
+            # gather loop, including its predicate, and store each valid prefix.
+            text = text.replace("auto &vals = pto::TPARTELEMENT(leaf)", "auto &vals = leaf.data()")
+            text = re.sub(r"pto::ElementTile<DType, TileElements> layout;\s*auto parts = [^;]+;", "", text)
+            text = text.replace("parts.logical_index(part, e)", "(part * kLeaf + e)")
+            text = text.replace(
+                "pto::TileArray<pto::ElementTile<DType, kLeaf>, 1, kParts> gathered;",
+                "using Leaf = pto::ElementTile<DType,kLeaf>; pto::TileWriter<pto::ElementTile<DType,TileElements>> gathered;",
+            )
+            text = text.replace("gathered[0][part]", "bench_ptoc::slot<Leaf,kParts>(gathered,part)")
+            text = text.replace(
+                "pto::TASSEMBLY<pto::ElementTile<DType, TileElements>>(std::move(gathered))", "gathered.finish()"
+            )
+            text = text.replace(
+                "TSTORE(output + base, snapshot, TileElements);",
+                "bench_ptoc::storeLogical32(output + base, snapshot, TileElements);",
+            )
+            text = re.sub(
+                r"auto out_parts = pto::TPARTVIEW<kLeaf>\(snapshot, kTail\);\s*for \(int part[^{}]*\) \{[^{}]+?\}",
+                "bench_ptoc::storeLogical32(output + base, snapshot, kTail);",
+                text,
+            )
+            text = text.replace("parts.valid_size(part)", "std::clamp(kTail - part * kLeaf, 0, kLeaf)")
+        if path.name in ("fa_2d_unroll_gmma.hpp", "fa_fixpipe.hpp", "fa_gmma_kchains.hpp"):
+            # PTO-C Shared and local FP4 tiles describe individual lanes. Only
+            # buffer offsets still use the benchmark's packed carrier counts.
+            def logical_tile(m):
+                return m[0].replace("kStoredQD", "qD").replace("kStoredTk", "kTk").replace("kPVStoredChunk", "kTk")
+
+            text = re.sub(r"(?:SharedMatrix(?:Left|Right)|CubeTileM(?:16|32))<[^;<>]+>", logical_tile, text)
         # GCC does not implement GNU C range designators in C++. Initialize the
         # same raw array, before main, without changing its layout or contents.
         pattern = r"(static uint16_t xbits\[[^]\n]+\][^;\n]+?)= \{\[0 \.\.\. [^]\n]+\] = (0x[0-9a-fA-F]+)\};"
@@ -333,7 +388,7 @@ def prepare(source, destination):
                 "tcvt_e8m0_ocp": "ScaleTile exponent; TCVT<LINX_RDN>(exponent,src); TMOV(amax_e8m0,pto::reinterpret_tile<uint8_t>(exponent));",
                 "tcvt_e8m0_code_to_bf16": "TCVT(dst,pto::reinterpret_tile<__fp8_e8m0>(src));",
             }
-        if path.name == "qli_pto_opt_dynamic.hpp":
+        if path.name in ("qli_pto_opt_dynamic.hpp", "qli_pto_opt_simple.hpp"):
             replacements = {"TCOLSUMX": "TCOLSUM(dst, src);"}
         if path.name.startswith("hashtable_lookup_tileop_"):
             replacements = {
@@ -376,7 +431,7 @@ def prepare(source, destination):
             )
             text = text.replace('asm volatile("" : "=Sr"(tA.handle_ref()));', "pto::linx_cpu::acquireSlot<0>(tA);")
             text = text.replace('asm volatile("" : "=Sr"(tW.handle_ref()));', "pto::linx_cpu::acquireSlot<1>(tW);")
-        if path.name == "qli_check_opt_dynamic.cpp":
+        if path.name in ("qli_check_opt_dynamic.cpp", "qli_check_opt.cpp"):
             text = text.replace('__asm__ __volatile__("B.HINT TRACE.begin\\n" : : :);', "(void)0;")
             text = text.replace('__asm__ __volatile__("B.HINT TRACE.end\\n" : : :);', "(void)0;")
             # Scalar as well as Tile accesses use the explicitly supplied GM map.
@@ -399,6 +454,14 @@ def prepare(source, destination):
                     + "), 0, 1))",
                     text,
                 )
+        if path.name == "qli_check_opt.cpp":
+            # Publish the K transpose from every host thread before PE0 enters QLI.
+            text = re.sub(
+                r'__asm__ volatile\("" : : : "memory"\);\s*ktt_ready\[tid\] = 1;.*?__asm__ volatile\("" : : : "memory"\);',
+                "pto::linx_cpu::syncCore(); if (tid != 0) return 0;",
+                text,
+                flags=re.S,
+            )
         if path.name == "moe_combine_mt_dyn.cpp":
             # Publish all PEs' reset/input writes before PE0 toggles windowState.
             # The upstream test relies on a lockstep startup and otherwise races.
