@@ -13,6 +13,7 @@ See LICENSE in the root of the software repository for the full text of the Lice
 
 #include <cfenv>
 #include <algorithm>
+#include <array>
 #include <bit>
 #include <cmath>
 #include <cstdint>
@@ -429,7 +430,18 @@ inline uint64_t minMax(int type, uint64_t left, uint64_t right, bool maximum)
 template <typename T>
 long double number(T value)
 {
-    return decodeNumber(code<T>, scalarBits(value));
+    if constexpr (code<T> == __type_fp8_e4m3) {
+        // GEMM reuses each encoded weight across many dot products. Cache
+        // the reference decoder's exact values, including signed zero and NaN.
+        static const auto decoded = [] {
+            std::array<long double, 256> table{};
+            for (unsigned raw = 0; raw < table.size(); ++raw)
+                table[raw] = decodeNumber(__type_fp8_e4m3, raw);
+            return table;
+        }();
+        return decoded[static_cast<uint8_t>(scalarBits(value))];
+    } else
+        return decodeNumber(code<T>, scalarBits(value));
 }
 template <typename T>
 T encode(long double value, int mode = 0, bool saturate = false)
