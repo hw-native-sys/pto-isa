@@ -19,13 +19,18 @@ See LICENSE in the root of the software repository for the full text of the Lice
 #endif
 
 #include <cstdint>
-#include <string>
-#include <vector>
 
 #include "acl/acl_base.h"
 
 #include "pto/comm/logger/host_log.hpp"
 #include "pto/comm/rdma_backend.hpp"
+#include "pto/comm/async/rdma/rdma_workspace_config.hpp"
+#if defined(PTO_RDMA_BACKEND_HNS_1825_SUPPORTED) && defined(PTO_RDMA_BACKEND_IN_DIE_SUPPORTED)
+#error "Select one PTO RDMA backend per build."
+#endif
+#ifdef PTO_RDMA_BACKEND_IN_DIE_SUPPORTED
+#include "pto/comm/async/rdma/backends/in_die/in_die_workspace_manager.hpp"
+#endif
 #ifdef PTO_RDMA_BACKEND_HNS_1825_SUPPORTED
 #include "pto/comm/async/rdma/backends/hns_1825/hns_1825_arch.hpp"
 #include "pto/comm/async/rdma/backends/hns_1825/hns_1825_workspace_manager.hpp"
@@ -41,22 +46,6 @@ enum class WorkspaceInitResult : uint8_t {
     ERROR,
 };
 
-struct WorkspaceConfig {
-    std::string localIp;
-    std::vector<std::string> peerIps;
-    std::vector<uint32_t> peerPhyIds;
-    std::vector<uint64_t> peerSymAddrs;
-    void* symmetricAddr{nullptr};
-    uint64_t symmetricSize{0};
-    uint32_t rankId{0};
-    uint32_t rankCount{0};
-    uint32_t phyId{0};
-    // Number of QPs per peer; all ranks must use the same value.
-    uint32_t qpNum{1};
-    uint16_t basePort{60032};
-    uint8_t reserved[6]{0};
-};
-
 class RdmaWorkspaceManager {
 public:
     RdmaWorkspaceManager() = default;
@@ -69,6 +58,8 @@ public:
     {
 #ifdef PTO_RDMA_BACKEND_HNS_1825_SUPPORTED
         return RdmaBackend::HNS_1825;
+#elif defined(PTO_RDMA_BACKEND_IN_DIE_SUPPORTED)
+        return RdmaBackend::IN_DIE;
 #else
         return RdmaBackend::NONE;
 #endif
@@ -78,6 +69,8 @@ public:
     {
 #ifdef PTO_RDMA_BACKEND_HNS_1825_SUPPORTED
         return "HNS_1825";
+#elif defined(PTO_RDMA_BACKEND_IN_DIE_SUPPORTED)
+        return "IN_DIE";
 #else
         return "NONE";
 #endif
@@ -104,6 +97,10 @@ public:
             }
                 return WorkspaceInitResult::READY;
 #endif
+#ifdef PTO_RDMA_BACKEND_IN_DIE_SUPPORTED
+            case RdmaBackend::IN_DIE:
+                return in_die::IsSupportedSoc() ? WorkspaceInitResult::READY : WorkspaceInitResult::ERROR;
+#endif
             default:
                 return WorkspaceInitResult::DISABLED;
         }
@@ -117,6 +114,8 @@ public:
         *bytes = 0;
 #ifdef PTO_RDMA_BACKEND_HNS_1825_SUPPORTED
         return hns_1825::WorkspaceManager::GetWorkspaceSize(rankCount, bytes, qpNum);
+#elif defined(PTO_RDMA_BACKEND_IN_DIE_SUPPORTED)
+        return in_die::WorkspaceManager::GetWorkspaceSize(rankCount, bytes, qpNum);
 #else
         (void)rankCount;
         (void)qpNum;
@@ -146,6 +145,15 @@ public:
                 return initialized ? WorkspaceInitResult::READY : WorkspaceInitResult::ERROR;
             }
 #endif
+#ifdef PTO_RDMA_BACKEND_IN_DIE_SUPPORTED
+            case RdmaBackend::IN_DIE:
+                activeBackend_ = RdmaBackend::NONE;
+                if (inDieBackend_.Init(config, workspaceAddr, workspaceSize)) {
+                    activeBackend_ = RdmaBackend::IN_DIE;
+                    return WorkspaceInitResult::READY;
+                }
+                return WorkspaceInitResult::ERROR;
+#endif
             default:
                 return WorkspaceInitResult::DISABLED;
         }
@@ -154,6 +162,10 @@ public:
     bool Finalize()
     {
         bool ok = true;
+#ifdef PTO_RDMA_BACKEND_IN_DIE_SUPPORTED
+        // A failed Init may retain HCCP resources before publishing a workspace.
+        ok = inDieBackend_.Finalize();
+#endif
         switch (activeBackend_) {
 #ifdef PTO_RDMA_BACKEND_HNS_1825_SUPPORTED
             case RdmaBackend::HNS_1825:
@@ -176,6 +188,10 @@ public:
             case RdmaBackend::HNS_1825:
                 return hns1825Backend_.GetWorkspaceAddr();
 #endif
+#ifdef PTO_RDMA_BACKEND_IN_DIE_SUPPORTED
+            case RdmaBackend::IN_DIE:
+                return inDieBackend_.GetWorkspaceAddr();
+#endif
             default:
                 return nullptr;
         }
@@ -190,6 +206,10 @@ public:
             case RdmaBackend::HNS_1825:
                 return hns1825Backend_.GetWorkspaceSize();
 #endif
+#ifdef PTO_RDMA_BACKEND_IN_DIE_SUPPORTED
+            case RdmaBackend::IN_DIE:
+                return inDieBackend_.GetWorkspaceSize();
+#endif
             default:
                 return 0;
         }
@@ -200,6 +220,9 @@ public:
 private:
     RdmaBackend activeBackend_{RdmaBackend::NONE};
     uint32_t traceId_{0};
+#ifdef PTO_RDMA_BACKEND_IN_DIE_SUPPORTED
+    in_die::WorkspaceManager inDieBackend_;
+#endif
 #ifdef PTO_RDMA_BACKEND_HNS_1825_SUPPORTED
     hns_1825::WorkspaceManager hns1825Backend_;
 #endif

@@ -22,18 +22,18 @@
 
 `srcGlobalData（本地 GM）` → DMA引擎 → `dstGlobalData（远端 GM）` → 更新 `dstSignalData（远端 GM）`
 
-`dstGlobalData` 和 `dstSignalData` 均由调用方传入远端地址。仅更新signal、不传输payload时，应使用
-`TNOTIFY`。
+`dstGlobalData` 和 `dstSignalData` 均由调用方传入远端地址。仅更新signal时可使用 `TNOTIFY`，但其目标必须是
+本端可直接访问的远端映射；`TNOTIFY` 不通过RDMA发送。
 
 ## 模板参数
 
 `engine` 在编译期选择DMA后端：
 
-| 引擎 | 平台限制 | 支持的 `NotifyOp` |
+| 引擎 | 当前支持的平台 | 支持的 `NotifyOp` |
 |---|---|---|
 | `DmaEngine::SDMA`（默认） | A2/A3和A5 | `Set`、`AtomicAdd` |
 | `DmaEngine::URMA` | Ascend 950PR/Ascend 950DT，仅NPU_ARCH 3510；要求CANN Toolkit >= 9.1.0 | `Set`、`AtomicAdd` |
-| `DmaEngine::RDMA` | Ascend 950PR/Ascend 950DT，仅NPU_ARCH 3510；当前支持HNS1825 RoCE | `Set`、`AtomicAdd` |
+| `DmaEngine::RDMA` | 当前在 A2/A3 上支持板载 RoCE，在 Ascend950 上支持通过 UB 总线互联的 HNS1825 网卡。 | `Set`、`AtomicAdd` |
 
 ## C++内建接口
 
@@ -117,7 +117,7 @@ $$
 多个生产者并发 `Set` 同一个signal时，接口不保证最终值。缺少应用层同步时，不应在同一个signal上并发
 混用 `Set`、`AtomicAdd` 或普通store。
 
-`DmaEngine::RDMA` 在HNS1825上通过payload WRITE之后的INT32 SUM Write Reduce实现 `AtomicAdd`。
+`DmaEngine::RDMA` 在HNS1825和IN_DIE上通过payload WRITE之后的INT32 SUM Write Reduce实现 `AtomicAdd`。
 上述payload先于signal的顺序仅适用于同一次调用，不定义不同Session或不同执行流之间的顺序。
 
 ## AsyncSession构建
@@ -171,7 +171,7 @@ PTO_INTERNAL bool BuildAsyncSession(__gm__ uint8_t *workspace,
 URMA不需要 `scratchTile`，要求CANN Toolkit >= 9.1.0。Session不绑定目标rank，目标由指令的 `peer` 参数
 指定。
 
-### RDMA构建（仅NPU_ARCH 3510）
+### RDMA构建（仅NPU_ARCH 2201和3510）
 
 ```cpp
 #ifdef PTO_RDMA_SUPPORTED
@@ -192,7 +192,7 @@ PTO_INTERNAL bool BuildAsyncSession(ScratchTile &scratchTile,
 | `myPe` | 本地rank id。 |
 | `session` | 输出的 `AsyncSession`。 |
 | `syncId` | MTE/Scalar同步事件ID，取值范围为0-7。 |
-| `qpIdx` | 每个peer选用的QP编号，默认0，需小于Host配置的 [`qpNum`](TPUT_ASYNC.md#rdma构建仅npu_arch-3510)。 |
+| `qpIdx` | 每个peer选用的QP编号，默认0，需小于Host配置的 [`qpNum`](TPUT_ASYNC.md#rdma构建仅npu_arch-2201和3510)。 |
 
 RDMA Session不绑定目标peer。调用指令时通过 `peer` 选择目标rank：
 
@@ -209,8 +209,8 @@ if (comm::BuildAsyncSession<comm::DmaEngine::RDMA>(
 
 ### scratchTile
 
-`scratchTile` 是SDMA和RDMA Session使用的临时UB工作区，不用于存放用户payload。它必须是UB/Vec内存中的
-`pto::Tile`，并在相关Event完成前保持有效。
+`scratchTile` 是SDMA和RDMA Session使用的临时UB工作区。A2/A3 SDMA和RDMA用它处理控制数据；
+Ascend 950 SDMA还用它分块暂存payload。它必须是UB/Vec内存中的 `pto::Tile`，并在相关Event完成前保持有效。
 
 - SDMA要求至少8字节可用空间，常用类型为
   `Tile<TileType::Vec, uint8_t, 1, comm::sdma::UB_ALIGN_SIZE>`（256字节）。
@@ -222,7 +222,7 @@ if (comm::BuildAsyncSession<comm::DmaEngine::RDMA>(
 - `GlobalSrcData::layout` 必须等于 `GlobalDstData::layout`。
 - 源和目的payload tensor必须是扁平、连续的逻辑一维tensor。
 - 目的tensor的元素容量不得小于源tensor的元素数。
-- payload大小必须大于0；仅更新signal时应使用 `TNOTIFY`。
+- payload大小必须大于0；RDMA不支持通过此接口单独发送signal。
 - `dstSignalData` 必须恰好包含远端GM中的一个 `int32_t`，地址非空且按4字节对齐。调用方负责分配和初始化。
 - payload目的地址范围不得与 `dstSignalData` 重叠。
 - 对于URMA和RDMA，payload目的地址与signal必须属于同一个目标peer；本地payload、远端payload和远端
@@ -243,7 +243,7 @@ if (comm::BuildAsyncSession<comm::DmaEngine::RDMA>(
 
 同一Session、同一后端队列中的异步操作按提交顺序完成。连续提交多次操作后，等待该队列最后一次操作的
 Event，也会覆盖此前尚未完成的操作。URMA或RDMA访问不同peer时，各peer的队列独立，调用方必须分别等待
-每个peer的最后一个Event；调用 `Wait` 或 `Test` 时无需再次传入peer。
+每个peer的最后一个Event。RDMA使用多个QP时，还须分别等待各QP的最后一个Event；调用 `Wait` 或 `Test` 时无需再次传入peer。
 
 接收端观察到signal更新时，对应payload已经传输到远端GM，但该接口不保证接收端已有的payload缓存副本
 同步更新。读取payload前，调用方负责按照目标平台和运行时的内存一致性规则保证payload可见性。

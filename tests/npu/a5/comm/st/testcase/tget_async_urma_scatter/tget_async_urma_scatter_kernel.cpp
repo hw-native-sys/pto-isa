@@ -106,6 +106,7 @@ AICORE bool RunDescriptors(
     const uint32_t depth = wq->depth;
     const uint32_t initialHead = ld_dev(reinterpret_cast<__gm__ uint32_t*>(wq->headAddr), 0);
     if (testCase == C::Invalid) {
+        static_assert(!ud::UrmaLocalSegmentValid(UINT64_MAX - 31U, 64U));
         AsyncEvent missing;
         if constexpr (Get) {
             missing = TGET_ASYNC<DmaEngine::URMA>(nullptr, 1U, nullptr, 1U, session);
@@ -115,7 +116,7 @@ AICORE bool RunDescriptors(
         if (!missing.postFailed || missing.Wait(session) || missing.Test(session)) {
             return false;
         }
-        for (uint32_t bad = 0U; bad < 8U; ++bad) {
+        for (uint32_t bad = 0U; bad < 7U; ++bad) {
             descriptors.Set(0U, {1U, 0U, 1U, 64U}, buffer, workspace);
             if (bad == 0U) {
                 descriptors.local[0].length = 0U;
@@ -133,13 +134,10 @@ AICORE bool RunDescriptors(
                 descriptors.local[0].length = 256U * 1024U * 1024U + 1U;
             }
             if (bad == 5U) {
-                descriptors.local[0].addr = buffer + kWorkspaceBytes - 32U;
-            }
-            if (bad == 6U) {
                 descriptors.remote[0].addr = reinterpret_cast<decltype(descriptors.remote[0].addr)>(
                     UrmaPeerMrBaseAddr(workspace, 1U) + kWorkspaceBytes - 32U);
             }
-            if (bad == 7U) {
+            if (bad == 6U) {
                 descriptors.remote[0].segCount = 2U;
             }
             const auto event = descriptors.Submit(1U, 1U, session);
@@ -293,16 +291,30 @@ bool RunRank(
             sharedPool ? UrmaLayout::SHARED_POOL : UrmaLayout::PER_PEER, 1U, queues, 64U)) {
         return false;
     }
+    void* localGm = nullptr;
+    // Exercise caller-owned GM for single/split GET and for PUT with a nonempty Final.
+    const bool useLocalGm = get ? testCase == UrmaDescriptorCase::Single || testCase == UrmaDescriptorCase::Split13 :
+                                  testCase == UrmaDescriptorCase::LargeFinal;
+    if (useLocalGm) {
+        aclError allocStatus = ACL_SUCCESS;
+        if (rank == root) {
+            allocStatus = aclrtMalloc(&localGm, kWorkspaceBytes, ACL_MEM_MALLOC_HUGE_FIRST);
+        }
+        CommMpiBcast(&allocStatus, sizeof(allocStatus), COMM_MPI_CHAR, root);
+        if (allocStatus != ACL_SUCCESS) {
+            context.Cleanup();
+            return false;
+        }
+    }
+    auto* buffer = static_cast<uint8_t*>(localGm != nullptr ? localGm : context.devBuf);
     std::vector<uint32_t> data(kWorkspaceBytes / 4U, 0xA5A5A5A5U);
     data[0] = data[1] = 0U;
     for (uint32_t offset = 0U; offset < kDataBytes; offset += 4U) {
         data[(kSourceOffset + offset) / 4U] = ExpectedWord(rank - firstRank, offset);
     }
     bool success =
-        aclrtMemcpy(context.devBuf, kWorkspaceBytes, data.data(), kWorkspaceBytes, ACL_MEMCPY_HOST_TO_DEVICE) ==
-        ACL_SUCCESS;
+        aclrtMemcpy(buffer, kWorkspaceBytes, data.data(), kWorkspaceBytes, ACL_MEMCPY_HOST_TO_DEVICE) == ACL_SUCCESS;
     CommMpiBarrier();
-    auto* buffer = reinterpret_cast<uint8_t*>(context.devBuf);
     auto* workspace = reinterpret_cast<uint8_t*>(context.urmaMgr.GetWorkspaceAddr());
     if (get) {
         UrmaDescriptorKernel<true>
@@ -313,9 +325,9 @@ bool RunRank(
     }
     const int sync = aclrtSynchronizeStream(context.stream);
     CommMpiBarrier();
-    success = aclrtMemcpy(data.data(), kWorkspaceBytes, context.devBuf, kWorkspaceBytes, ACL_MEMCPY_DEVICE_TO_HOST) ==
-                  ACL_SUCCESS &&
-              success && sync == ACL_SUCCESS;
+    success =
+        aclrtMemcpy(data.data(), kWorkspaceBytes, buffer, kWorkspaceBytes, ACL_MEMCPY_DEVICE_TO_HOST) == ACL_SUCCESS &&
+        success && sync == ACL_SUCCESS;
     uint32_t metadata[2] = {data[0], data[1]};
     CommMpiBcast(metadata, sizeof(metadata), COMM_MPI_CHAR, root);
     std::vector<TransferRecord> records(1024U);
@@ -346,6 +358,9 @@ bool RunRank(
     if (!success) {
         std::cerr << "Descriptor case=" << static_cast<uint32_t>(testCase) << " get=" << get << " rank=" << rank
                   << " status=" << metadata[0] << " sync=" << sync << std::endl;
+    }
+    if (localGm != nullptr) {
+        aclrtFree(localGm);
     }
     context.Cleanup();
     return success;

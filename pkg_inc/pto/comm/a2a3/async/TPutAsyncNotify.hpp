@@ -12,6 +12,9 @@ See LICENSE in the root of the software repository for the full text of the Lice
 #define PTO_COMM_TPUT_ASYNC_NOTIFY_HPP
 
 #include "pto/comm/async_common/TPutAsyncCommonDetail.hpp"
+#if defined(PTO_RDMA_SUPPORTED) && defined(PTO_RDMA_BACKEND_IN_DIE_SUPPORTED) && !defined(__CPU_SIM)
+#include "pto/comm/async/rdma/rdma_tensor.hpp"
+#endif
 
 namespace pto {
 namespace comm {
@@ -39,12 +42,17 @@ PTO_INTERNAL AsyncEvent TPUT_ASYNC_NOTIFY_IMPL(
     GlobalDstData& dstGlobalData, GlobalSrcData& srcGlobalData, GlobalSignalData& dstSignalData, int32_t signalValue,
     NotifyOp notifyOp, const AsyncSession& session, uint32_t peer)
 {
-    (void)peer;
     if constexpr (engine == DmaEngine::SDMA) {
+        (void)peer;
         return detail::TPUT_ASYNC_NOTIFY_SDMA_IMPL(
             dstGlobalData, srcGlobalData, dstSignalData, signalValue, notifyOp, session);
+#if defined(PTO_RDMA_SUPPORTED) && defined(PTO_RDMA_BACKEND_IN_DIE_SUPPORTED) && !defined(__CPU_SIM)
+    } else if constexpr (engine == DmaEngine::RDMA) {
+        return detail::TPUT_ASYNC_NOTIFY_RDMA(
+            dstGlobalData, srcGlobalData, dstSignalData, signalValue, notifyOp, session, peer);
+#endif
     } else {
-        static_assert(engine == DmaEngine::SDMA, "TPUT_ASYNC_NOTIFY: only SDMA is supported on A2/A3");
+        static_assert(engine == DmaEngine::SDMA, "TPUT_ASYNC_NOTIFY: unsupported engine for this A2/A3 build");
         return {};
     }
 }

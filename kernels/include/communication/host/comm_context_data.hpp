@@ -42,6 +42,7 @@ See LICENSE in the root of the software repository for the full text of the Lice
 #endif
 
 #include "pto/comm/async/sdma/sdma_workspace_manager.hpp"
+#include "pto/comm/async/rdma/rdma_workspace_manager.hpp"
 
 // Host builds often omit __NPU_ARCH__; enable URMA host path unless A2/A3.
 #if defined(PTO_URMA_SUPPORTED) || (!defined(PTO_NPU_ARCH_A2A3) && !defined(__CCE_KT_TEST__))
@@ -70,7 +71,9 @@ struct CommContext {
     {
         if (this != &other) {
             Reset();
-            MoveFrom(other);
+            if (rdmaMgr == nullptr && rdmaExchangeSend == nullptr && rdmaExchangeReceive == nullptr) {
+                MoveFrom(other);
+            }
         }
         return *this;
     }
@@ -98,6 +101,16 @@ struct CommContext {
     std::unique_ptr<urma::UrmaWorkspaceManager> urmaMgr;
 #endif
 
+    std::unique_ptr<rdma::RdmaWorkspaceManager> rdmaMgr;
+    void* rdmaWs = nullptr;
+    RdmaInitReport rdmaReport;
+    CommDeviceContext rdmaHostCtx{};
+    CommDeviceContext* rdmaDevCtx = nullptr;
+    void* rdmaDevBuf = nullptr;
+    void* rdmaExchangeSend = nullptr;
+    void* rdmaExchangeReceive = nullptr;
+    bool rdmaExchangePending = false;
+
     void Reset();
 
 private:
@@ -106,6 +119,21 @@ private:
 
 inline void CommContext::MoveFrom(CommContext& other) noexcept
 {
+    rdmaMgr = std::move(other.rdmaMgr);
+    rdmaWs = other.rdmaWs;
+    other.rdmaWs = nullptr;
+    rdmaReport = other.rdmaReport;
+    rdmaHostCtx = other.rdmaHostCtx;
+    rdmaDevCtx = other.rdmaDevCtx;
+    rdmaDevBuf = other.rdmaDevBuf;
+    other.rdmaDevCtx = nullptr;
+    other.rdmaDevBuf = nullptr;
+    rdmaExchangeSend = other.rdmaExchangeSend;
+    rdmaExchangeReceive = other.rdmaExchangeReceive;
+    rdmaExchangePending = other.rdmaExchangePending;
+    other.rdmaExchangeSend = nullptr;
+    other.rdmaExchangeReceive = nullptr;
+    other.rdmaExchangePending = false;
     backends = other.backends;
     bootstrap = other.bootstrap;
     deviceId = other.deviceId;

@@ -32,6 +32,42 @@ def run_command(command, cwd=None, check=True):
         raise
 
 
+def run_test_command(command, cwd=None, tail_lines=40, on_line=None):
+    """Run a test binary and relay its output line by line.
+
+    Output is read through a pipe instead of inherited for three reasons:
+    undecodable bytes are escaped instead of aborting the relay, ``on_line``
+    can inspect every line (the gtest runner counts cases this way), and a
+    failure can be summarised with the last ``tail_lines`` lines instead of
+    only a return code. If the relay is interrupted the direct child is
+    killed, so a stuck suite does not keep running in the background.
+    """
+    print(f"run command: {' '.join(command)}")
+    proc = subprocess.Popen(
+        command, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+        text=True, bufsize=1, encoding="utf-8", errors="backslashreplace",
+    )
+    tail = []
+    try:
+        for line in proc.stdout:
+            sys.stdout.write(line)
+            sys.stdout.flush()
+            if on_line is not None:
+                on_line(line)
+            if tail_lines:
+                tail.append(line)
+                if len(tail) > tail_lines:
+                    tail.pop(0)
+    except BaseException:
+        proc.kill()
+        raise
+    finally:
+        proc.wait()
+    if proc.returncode != 0:
+        raise subprocess.CalledProcessError(proc.returncode, command, output="".join(tail).rstrip())
+    return ""
+
+
 def run_gtest_binary(command, cwd=None):
     """Run a gtest binary, relay its output line by line, and return the number
     of test cases it reported running.
@@ -41,20 +77,15 @@ def run_gtest_binary(command, cwd=None):
     exits 0, so callers must treat a zero count as a failure: a mistyped
     --gtest_filter would otherwise drop a whole suite while CI stays green.
     """
-    print(f"run command: {' '.join(command)}")
-    proc = subprocess.Popen(
-        command, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1
-    )
     ran = 0
-    for line in proc.stdout:
-        sys.stdout.write(line)
-        sys.stdout.flush()
+
+    def count_running(line):
+        nonlocal ran
         match = RE_GTEST_RUNNING.search(line)
         if match:
             ran += int(match.group(1))
-    proc.wait()
-    if proc.returncode != 0:
-        raise subprocess.CalledProcessError(proc.returncode, command)
+
+    run_test_command(command, cwd=cwd, on_line=count_running)
     return ran
 
 
@@ -149,7 +180,7 @@ def get_simulator_info(ascend_home, soc_version):
     return soc_version, os.path.join(simulator_home, soc_version, "lib")
 
 
-def build_project(run_mode, soc_version, testcase="all", debug_enable=False, auto_enable=False):
+def build_project(run_mode, soc_version, testcase="all", debug_enable=False, auto_enable=False, rdma_backend=None):
     original_dir = os.getcwd()
     # 清理并创建build目录（可通过 PTO_BUILD_DIR 环境变量覆盖，用于多卡并行隔离）
     build_dir = os.environ.get("PTO_BUILD_DIR", "build")
@@ -171,6 +202,8 @@ def build_project(run_mode, soc_version, testcase="all", debug_enable=False, aut
             cmake_cmd.append("-DDEBUG_MODE=ON")
         if auto_enable:
             cmake_cmd.append("-DAUTO_MODE=ON")
+        if rdma_backend is not None:
+            cmake_cmd.append(f"-DPTO_RDMA_BACKEND={rdma_backend}")
 
         subprocess.run(
             cmake_cmd, cwd=build_dir, check=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True
@@ -333,9 +366,7 @@ def run_binary(testcase, run_mode, args="all", is_comm=False, nranks=2):
         count_file = None if is_comm else os.environ.get("PTO_CASE_COUNT_FILE")
 
         if count_file is None:
-            print(f"run command: {' '.join(cmd)}")
-            output = run_command(cmd)
-            print(output)
+            run_test_command(cmd)
         else:
             ran = run_gtest_binary(cmd)
             expected = expected_case_count(args)
@@ -359,6 +390,9 @@ def run_binary(testcase, run_mode, args="all", is_comm=False, nranks=2):
 
     except Exception as e:
         print(f"run binary failed: {e}")
+        if isinstance(e, subprocess.CalledProcessError) and e.output:
+            print(f"--- last output from the failed command (exit {e.returncode}) ---")
+            print(e.output)
         raise
     finally:
         os.chdir(original_dir)
@@ -379,11 +413,22 @@ def main():
     parser.add_argument("-d", "--debug-enable", action="store_true", help="开启debug检查")
     parser.add_argument("-a", "--auto-mode-enable", action="store_true", help="开启auto模式")
     parser.add_argument("-w", "--without-build", action="store_true", help="关闭编译（需要预先编译）")
+    parser.add_argument("-rb", "--rdma-backend", choices=("none", "indie", "hns1825"), help="通信 ST 的 RDMA 编译后端")
     parser.add_argument(
         "-n", "--nranks", type=int, default=8, help="comm测试的最大MPI rank数量（默认8，自动按2/4/8分轮执行）"
     )
 
     args = parser.parse_args()
+    if args.rdma_backend is not None:
+        if args.without_build:
+            parser.error("--rdma-backend requires a rebuild; omit it when using --without-build")
+        if not args.testcase.startswith("comm/") or args.soc_version not in ("a3", "a5"):
+            parser.error("--rdma-backend is supported by A2/A3 and A5 communication STs")
+        if args.rdma_backend == "indie" and args.soc_version != "a3":
+            parser.error("the indie backend requires -v a3")
+        if args.rdma_backend == "hns1825" and args.soc_version != "a5":
+            parser.error("the hns1825 backend requires -v a5")
+    rdma_backend = {"none": "NONE", "indie": "IN_DIE", "hns1825": "HNS_1825"}.get(args.rdma_backend)
     default_soc_version = "Ascend910B1"
     if args.soc_version == "a5":
         default_soc_version = "Ascend950PR_9599"
@@ -450,7 +495,9 @@ def main():
             for _stale in glob.glob(os.path.join(_build_dir, "T*")):
                 subprocess.run(["rm", "-rf", _stale], check=True)
         else:
-            build_project(args.run_mode, default_soc_version, testcase, args.debug_enable, args.auto_mode_enable)
+            build_project(
+                args.run_mode, default_soc_version, testcase, args.debug_enable, args.auto_mode_enable, rdma_backend
+            )
 
         # 生成标杆（a6 共享用例无本地目录，回落到 a5孪生用例的 gen_data.py）
         golden_path = "testcase/" + testcase + "/gen_data.py"

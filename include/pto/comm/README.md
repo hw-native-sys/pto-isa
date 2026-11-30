@@ -29,8 +29,8 @@ comm/
 │   ├── TBroadCast.hpp           # TBROADCAST_IMPL — root 向所有 rank 广播数据
 │   ├── TReduce.hpp              # TREDUCE_IMPL — root 收集并归约（Sum/Max/Min）
 │   └── async/
-│       ├── TPutAsync.hpp        # TPUT_ASYNC_IMPL（仅 SDMA）
-│       └── TGetAsync.hpp        # TGET_ASYNC_IMPL（仅 SDMA）
+│       ├── TPutAsync.hpp        # TPUT_ASYNC_IMPL（SDMA + RDMA）
+│       └── TGetAsync.hpp        # TGET_ASYNC_IMPL（SDMA + RDMA）
 │
 ├── a5/                          # A5（Ascend 950）架构实现
 │   ├── T*.hpp                   # 同步指令（include a2a3/ 对应文件）

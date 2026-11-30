@@ -191,6 +191,7 @@ enum class CompletionKind : uint32_t {
     SDMA_POST_DONE = 1,   // *(uint64*)addr >= expected
     URMA_CQE_DW0 = 2,     // owner@dw0[2] == expected, status/substatus clear
     RDMA_HNS1825_CQE = 3, // owner@dw0[31] == expected, opcode@dw1[31:27] valid
+    RDMA_IN_DIE_CQE = 4,  // owner@dw0[7] == expected, status@dw0[15:8] clear
 };
 
 struct AsyncCompletionRecord {

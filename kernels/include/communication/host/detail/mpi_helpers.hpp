@@ -16,6 +16,8 @@ See LICENSE in the root of the software repository for the full text of the Lice
 #endif
 
 #include <cstdlib>
+#include <cstddef>
+#include <climits>
 #include <dlfcn.h>
 
 #include "pto/comm/logger/host_log.hpp"
@@ -83,6 +85,38 @@ inline T GetMpiFunc(const char* name)
         return nullptr;
     }
     return reinterpret_cast<T>(dlsym(h, name));
+}
+
+// RDMA exchanges must fail explicitly if MPI is absent or uninitialized.
+inline bool DomainMpiGroup(int rank, int ranks)
+{
+    void* library = LoadMpiLibrary();
+    if (library == nullptr || dlsym(library, "ompi_mpi_comm_world") != nullptr) {
+        return false;
+    }
+    using Initialized = int (*)(int*);
+    auto initialized = GetMpiFunc<Initialized>("MPI_Initialized");
+    auto getRank = GetMpiFunc<MpiCommRankFn>("MPI_Comm_rank");
+    auto getSize = GetMpiFunc<MpiCommSizeFn>("MPI_Comm_size");
+    int ready = 0;
+    int actualRank = -1;
+    int actualSize = 0;
+    return initialized != nullptr && getRank != nullptr && getSize != nullptr && initialized(&ready) == 0 &&
+           ready != 0 && getRank(kMpiCommWorld, &actualRank) == 0 && getSize(kMpiCommWorld, &actualSize) == 0 &&
+           actualRank == rank && actualSize == ranks;
+}
+
+inline bool DomainMpiAllGather(void*, const void* send, size_t bytes, void* receive)
+{
+    void* library = LoadMpiLibrary();
+    if (library == nullptr || dlsym(library, "ompi_mpi_comm_world") != nullptr) {
+        return false;
+    }
+    using AllGather = int (*)(const void*, int, MpiDatatype, void*, int, MpiDatatype, MpiComm);
+    auto gather = GetMpiFunc<AllGather>("MPI_Allgather");
+    return gather != nullptr && bytes > 0 && bytes <= INT_MAX &&
+           gather(send, static_cast<int>(bytes), kMpiChar, receive, static_cast<int>(bytes), kMpiChar, kMpiCommWorld) ==
+               0;
 }
 
 inline int DomainMpiRank()

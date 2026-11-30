@@ -16,6 +16,9 @@ See LICENSE in the root of the software repository for the full text of the Lice
 
 #include "pto/comm/async_common/async_types.hpp"
 #include "pto/comm/async/rdma/rdma_device_common.hpp"
+#ifdef PTO_RDMA_BACKEND_IN_DIE_SUPPORTED
+#include "pto/comm/async/rdma/backends/in_die/in_die_backend.hpp"
+#endif
 #ifdef PTO_RDMA_BACKEND_HNS_1825_SUPPORTED
 #include "pto/comm/async/rdma/backends/hns_1825/hns_1825_backend.hpp"
 #endif
@@ -38,6 +41,10 @@ AICORE inline bool BuildSession(
         case RdmaBackend::HNS_1825:
             return hns_1825::BuildSession(workspace, myPe, tmpBuf, syncId, session, qpIdx);
 #endif
+#ifdef PTO_RDMA_BACKEND_IN_DIE_SUPPORTED
+        case RdmaBackend::IN_DIE:
+            return in_die::BuildSession(workspace, myPe, tmpBuf, syncId, session, qpIdx);
+#endif
         default:
             return false;
     }
@@ -56,6 +63,10 @@ AICORE inline bool BuildSession(
 #ifdef PTO_RDMA_BACKEND_HNS_1825_SUPPORTED
         case RdmaBackend::HNS_1825:
             return hns_1825::BuildSession(workspace, destRankId, myPe, tmpBuf, syncId, session, qpIdx);
+#endif
+#ifdef PTO_RDMA_BACKEND_IN_DIE_SUPPORTED
+        case RdmaBackend::IN_DIE:
+            return in_die::BuildSession(workspace, destRankId, myPe, tmpBuf, syncId, session, qpIdx);
 #endif
         default:
             return false;
@@ -131,6 +142,10 @@ AICORE inline uint64_t Write(const RdmaExecContext& ctx, __gm__ uint8_t* dst, __
         case RdmaBackend::HNS_1825:
             return hns_1825::Write(ctx, dst, src, len);
 #endif
+#ifdef PTO_RDMA_BACKEND_IN_DIE_SUPPORTED
+        case RdmaBackend::IN_DIE:
+            return in_die::Write(ctx, dst, src, len);
+#endif
         default:
             return EncodeErrorHandle(kRdmaBackendUnavailableError);
     }
@@ -142,6 +157,10 @@ AICORE inline uint64_t Read(const RdmaExecContext& ctx, __gm__ uint8_t* dst, __g
 #ifdef PTO_RDMA_BACKEND_HNS_1825_SUPPORTED
         case RdmaBackend::HNS_1825:
             return hns_1825::Read(ctx, dst, src, len);
+#endif
+#ifdef PTO_RDMA_BACKEND_IN_DIE_SUPPORTED
+        case RdmaBackend::IN_DIE:
+            return in_die::Read(ctx, dst, src, len);
 #endif
         default:
             return EncodeErrorHandle(kRdmaBackendUnavailableError);
@@ -156,6 +175,10 @@ AICORE inline uint64_t WriteNotify(
 #ifdef PTO_RDMA_BACKEND_HNS_1825_SUPPORTED
         case RdmaBackend::HNS_1825:
             return hns_1825::WriteNotify(ctx, dst, src, len, remoteSignal, signalValue, notifyOp);
+#endif
+#ifdef PTO_RDMA_BACKEND_IN_DIE_SUPPORTED
+        case RdmaBackend::IN_DIE:
+            return in_die::WriteNotify(ctx, dst, src, len, remoteSignal, signalValue, notifyOp);
 #endif
         default:
             return EncodeErrorHandle(kRdmaBackendUnavailableError);
@@ -202,6 +225,10 @@ AICORE inline uint64_t PeerMrBaseAddr(__gm__ uint8_t* workspace, uint32_t peer)
         case RdmaBackend::HNS_1825:
             return hns_1825::PeerMrBaseAddr(workspace, peer);
 #endif
+#ifdef PTO_RDMA_BACKEND_IN_DIE_SUPPORTED
+        case RdmaBackend::IN_DIE:
+            return in_die::PeerMrBaseAddr(workspace, peer);
+#endif
         default:
             return 0;
     }
@@ -219,6 +246,10 @@ AICORE inline uint32_t WaitEventStatus(uint64_t handle, const RdmaEventContext& 
 #ifdef PTO_RDMA_BACKEND_HNS_1825_SUPPORTED
         case RdmaBackend::HNS_1825:
             return hns_1825::WaitEventStatus(handle, ctx);
+#endif
+#ifdef PTO_RDMA_BACKEND_IN_DIE_SUPPORTED
+        case RdmaBackend::IN_DIE:
+            return in_die::WaitEventStatus(handle, ctx);
 #endif
         default:
             return kRdmaBackendUnavailableError;
@@ -247,6 +278,10 @@ AICORE inline bool TestEvent(uint64_t handle, const RdmaEventContext& ctx)
         case RdmaBackend::HNS_1825:
             return hns_1825::TestEvent(handle, ctx);
 #endif
+#ifdef PTO_RDMA_BACKEND_IN_DIE_SUPPORTED
+        case RdmaBackend::IN_DIE:
+            return in_die::TestEvent(handle, ctx);
+#endif
         default:
             return false;
     }
@@ -269,6 +304,10 @@ AICORE inline bool GetRdmaCompletionRecord(uint64_t handle, const AsyncSession& 
 #ifdef PTO_RDMA_BACKEND_HNS_1825_SUPPORTED
         case RdmaBackend::HNS_1825:
             return hns_1825::GetRdmaCompletionRecord(handle, ctx, record);
+#endif
+#ifdef PTO_RDMA_BACKEND_IN_DIE_SUPPORTED
+        case RdmaBackend::IN_DIE:
+            return in_die::GetRdmaCompletionRecord(handle, ctx, record);
 #endif
         default:
             return false;
