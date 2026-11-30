@@ -23,18 +23,18 @@ Data flow:
 
 `srcGlobalData (local GM)` → DMA engine → `dstGlobalData (remote GM)` → update `dstSignalData (remote GM)`
 
-The caller supplies remote addresses for both `dstGlobalData` and `dstSignalData`. Use `TNOTIFY` when only a signal
-update is required and no payload is transferred.
+The caller supplies remote addresses for both `dstGlobalData` and `dstSignalData`. For a signal-only update,
+`TNOTIFY` requires a remote mapping directly accessible by the local device; it does not send through RDMA.
 
 ## Template Parameter
 
 `engine` selects the DMA backend at compile time:
 
-| Engine | Platform restriction | Supported `NotifyOp` |
+| Engine | Currently supported platforms | Supported `NotifyOp` |
 |---|---|---|
 | `DmaEngine::SDMA` (default) | A2/A3 and A5 | `Set`, `AtomicAdd` |
 | `DmaEngine::URMA` | Ascend950, NPU_ARCH 3510 only; requires CANN Toolkit >= 9.1.0 | `Set`, `AtomicAdd` |
-| `DmaEngine::RDMA` | Ascend950, NPU_ARCH 3510 only; currently supports HNS1825 RoCE | `Set`, `AtomicAdd` |
+| `DmaEngine::RDMA` | Currently supports A2/A3 with on-board RoCE and Ascend950 with HNS1825 NICs connected through the UB interconnect. | `Set`, `AtomicAdd` |
 
 ## C++ Intrinsic
 
@@ -122,7 +122,7 @@ The intrinsic does not guarantee a final value when multiple producers concurren
 Without application-level synchronization, do not concurrently mix `Set`, `AtomicAdd`, or ordinary stores on the
 same signal.
 
-`DmaEngine::RDMA` implements `AtomicAdd` on HNS1825 with an INT32 SUM Write Reduce ordered after the payload WRITE.
+`DmaEngine::RDMA` implements `AtomicAdd` on HNS1825 and IN_DIE with an INT32 SUM Write Reduce ordered after the payload WRITE.
 The payload-before-signal order above applies only within one invocation and does not define ordering between
 different sessions or independent execution flows.
 
@@ -179,7 +179,7 @@ PTO_INTERNAL bool BuildAsyncSession(__gm__ uint8_t *workspace,
 URMA does not require `scratchTile` and requires CANN Toolkit >= 9.1.0. The session does not bind a destination rank;
 the intrinsic selects it through `peer`.
 
-### RDMA Construction (NPU_ARCH 3510 only)
+### RDMA Construction (NPU_ARCH 2201 and 3510 only)
 
 ```cpp
 #ifdef PTO_RDMA_SUPPORTED
@@ -200,7 +200,7 @@ PTO_INTERNAL bool BuildAsyncSession(ScratchTile &scratchTile,
 | `myPe` | Local rank ID. |
 | `session` | Output `AsyncSession`. |
 | `syncId` | MTE/scalar synchronization event ID in the range 0-7. |
-| `qpIdx` | QP index for each peer; defaults to 0 and must be less than the host-configured [`qpNum`](TPUT_ASYNC.md#rdma-construction-npu_arch-3510-only). |
+| `qpIdx` | QP index for each peer; defaults to 0 and must be less than the host-configured [`qpNum`](TPUT_ASYNC.md#rdma-construction-npu_arch-2201-and-3510-only). |
 
 An RDMA session does not bind a destination peer. Select the target rank with the intrinsic's `peer` parameter:
 
@@ -217,8 +217,9 @@ if (comm::BuildAsyncSession<comm::DmaEngine::RDMA>(
 
 ### scratchTile
 
-`scratchTile` is temporary UB workspace used by SDMA and RDMA sessions; it does not contain the user payload. It must
-be a `pto::Tile` in UB/Vec memory and remain valid until the associated events have completed.
+`scratchTile` is temporary UB workspace used by SDMA and RDMA sessions. A2/A3 SDMA and RDMA use it for control data;
+Ascend 950 SDMA also uses it to stage payload chunks. It must be a `pto::Tile` in UB/Vec memory and remain valid until
+the associated events have completed.
 
 - SDMA requires at least 8 available bytes. A common type is
   `Tile<TileType::Vec, uint8_t, 1, comm::sdma::UB_ALIGN_SIZE>` (256 bytes).
@@ -230,7 +231,7 @@ be a `pto::Tile` in UB/Vec memory and remain valid until the associated events h
 - `GlobalSrcData::layout` must equal `GlobalDstData::layout`.
 - Source and destination payload tensors must be flat, contiguous logical 1D tensors.
 - The destination element capacity must be at least the source element count.
-- The payload size must be greater than zero. Use `TNOTIFY` for a signal-only operation.
+- The payload size must be greater than zero. RDMA does not support signal-only operations through this interface.
 - `dstSignalData` must contain exactly one `int32_t` in remote GM. Its address must be non-null and 4-byte aligned.
   The caller is responsible for allocation and initialization.
 - The payload destination range must not overlap `dstSignalData`.
@@ -252,8 +253,8 @@ be a `pto::Tile` in UB/Vec memory and remain valid until the associated events h
 
 Asynchronous operations in one session and one backend queue complete in submission order. After several operations
 have been submitted, waiting for the last event in that queue also covers earlier outstanding operations. URMA or
-RDMA queues for different peers complete independently, so wait for the last event of each peer separately. `Wait`
-and `Test` do not require the peer argument again.
+RDMA queues for different peers complete independently, so wait for the last event of each peer separately. With
+multiple RDMA QPs, also wait for the last event of each QP. `Wait` and `Test` do not require the peer argument again.
 
 When the receiver observes the signal update, the corresponding payload has been transferred to remote GM. The
 intrinsic does not guarantee that an existing receiver-side payload cache entry has been updated. Before reading the

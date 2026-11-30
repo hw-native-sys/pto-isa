@@ -341,41 +341,54 @@ PTO_INST RecordEvent TREDUCE(
 // ============================================================================
 
 #if defined(PTO_NPU_ARCH_A2A3)
+#if defined(PTO_RDMA_SUPPORTED) && defined(PTO_RDMA_BACKEND_IN_DIE_SUPPORTED) && !defined(__CPU_SIM)
+template <
+    DmaEngine engine, typename Dst, typename Src, std::enable_if_t<engine == DmaEngine::RDMA, int> = 0,
+    typename... Events>
+PTO_INST AsyncEvent TPUT_ASYNC(Dst& dst, Src& src, const AsyncSession& session, uint32_t peer, Events&... events)
+{
+    WaitAllEvents(events...);
+    return detail::TPUT_ASYNC_RDMA_IMPL(dst, src, session, peer);
+}
+#endif
 template <DmaEngine engine = DmaEngine::SDMA, typename GlobalDstData, typename GlobalSrcData, typename... WaitEvents>
 PTO_INST AsyncEvent TPUT_ASYNC(
     GlobalDstData& dstGlobalData, GlobalSrcData& srcGlobalData, const AsyncSession& session, WaitEvents&... events)
 {
     WaitAllEvents(events...);
-    static_assert(engine == DmaEngine::SDMA, "TPUT_ASYNC: only SDMA is supported on A2/A3.");
-    const AsyncSubmitMode mode = session.submitMode;
-    if (mode != AsyncSubmitMode::IMMEDIATE && mode != AsyncSubmitMode::DEFER &&
-        mode != AsyncSubmitMode::DEFER_AND_SUBMIT) {
-        PTO_ASSERT(false, "TPUT_ASYNC: unsupported asynchronous submission mode.");
-        return AsyncEvent::Failed(engine);
-    }
-    if (session.batchSize == 0U && mode != AsyncSubmitMode::IMMEDIATE) {
-        PTO_ASSERT(false, "TPUT_ASYNC: batching is disabled when AsyncSession::batchSize is zero.");
-        return AsyncEvent::Failed(engine);
-    }
-    if (mode == AsyncSubmitMode::IMMEDIATE) {
-        AsyncEvent batchEvent;
-        if (session.rt.sdma.batchStagedDataSqeCount != 0U) {
-            batchEvent = FlushPendingAsyncPut<engine>(session);
-            if (!batchEvent.valid()) {
-                return AsyncEvent::Failed(engine);
-            }
-        }
+    if constexpr (engine != DmaEngine::SDMA) {
         return TPUT_ASYNC_IMPL<engine>(dstGlobalData, srcGlobalData, session);
-    }
-    const AsyncEvent deferredEvent = TPUT_ASYNC_DEFER_IMPL<engine>(dstGlobalData, srcGlobalData, session);
-    if (!deferredEvent.valid()) {
+    } else {
+        const AsyncSubmitMode mode = session.submitMode;
+        if (mode != AsyncSubmitMode::IMMEDIATE && mode != AsyncSubmitMode::DEFER &&
+            mode != AsyncSubmitMode::DEFER_AND_SUBMIT) {
+            PTO_ASSERT(false, "TPUT_ASYNC: unsupported asynchronous submission mode.");
+            return AsyncEvent::Failed(engine);
+        }
+        if (session.batchSize == 0U && mode != AsyncSubmitMode::IMMEDIATE) {
+            PTO_ASSERT(false, "TPUT_ASYNC: batching is disabled when AsyncSession::batchSize is zero.");
+            return AsyncEvent::Failed(engine);
+        }
+        if (mode == AsyncSubmitMode::IMMEDIATE) {
+            AsyncEvent batchEvent;
+            if (session.rt.sdma.batchStagedDataSqeCount != 0U) {
+                batchEvent = FlushPendingAsyncPut<engine>(session);
+                if (!batchEvent.valid()) {
+                    return AsyncEvent::Failed(engine);
+                }
+            }
+            return TPUT_ASYNC_IMPL<engine>(dstGlobalData, srcGlobalData, session);
+        }
+        const AsyncEvent deferredEvent = TPUT_ASYNC_DEFER_IMPL<engine>(dstGlobalData, srcGlobalData, session);
+        if (!deferredEvent.valid()) {
+            return deferredEvent;
+        }
+        const bool reachesBatchSize = session.rt.sdma.batchStagedOperationCount >= session.batchSize;
+        if (mode == AsyncSubmitMode::DEFER_AND_SUBMIT || reachesBatchSize) {
+            return FlushPendingAsyncPut<engine>(session);
+        }
         return deferredEvent;
     }
-    const bool reachesBatchSize = session.rt.sdma.batchStagedOperationCount >= session.batchSize;
-    if (mode == AsyncSubmitMode::DEFER_AND_SUBMIT || reachesBatchSize) {
-        return FlushPendingAsyncPut<engine>(session);
-    }
-    return deferredEvent;
 }
 
 #elif defined(PTO_NPU_ARCH_A5) || defined(PTO_NPU_ARCH_A6)
@@ -520,7 +533,7 @@ PTO_INST AsyncEvent TPUT_ASYNC(
 // - A2/A3 SDMA submits payload and signal to one SQ.
 // - A5 SDMA-named path uses synchronous MTE followed by Scalar SET/AtomicAdd
 //   and returns an already-completed event with handle 0.
-// - A5 URMA and RDMA use peer to select the target queue and registered memory.
+// - URMA and RDMA use peer to select the target queue and registered memory.
 // - CPU stub delegates the payload to TPUT_ASYNC and updates the signal via TNOTIFY.
 // ============================================================================
 /**
@@ -627,6 +640,18 @@ PTO_INST AsyncEvent TGET_ASYNC(
 #endif
     return TGET_ASYNC_IMPL<engine>(dstGlobalData, srcGlobalData, session);
 }
+
+#if defined(PTO_NPU_ARCH_A2A3) && defined(PTO_RDMA_SUPPORTED) && defined(PTO_RDMA_BACKEND_IN_DIE_SUPPORTED) && \
+    !defined(__CPU_SIM)
+template <
+    DmaEngine engine, typename Dst, typename Src, std::enable_if_t<engine == DmaEngine::RDMA, int> = 0,
+    typename... Events>
+PTO_INST AsyncEvent TGET_ASYNC(Dst& dst, Src& src, const AsyncSession& session, uint32_t peer, Events&... events)
+{
+    WaitAllEvents(events...);
+    return detail::TGET_ASYNC_RDMA_IMPL(dst, src, session, peer);
+}
+#endif
 
 #if defined(PTO_NPU_ARCH_A5) || defined(PTO_NPU_ARCH_A6) || defined(__CPU_SIM)
 /**

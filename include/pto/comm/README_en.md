@@ -29,8 +29,8 @@ comm/
 │   ├── TBroadCast.hpp           # TBROADCAST_IMPL — root broadcasts to all ranks
 │   ├── TReduce.hpp              # TREDUCE_IMPL — root gathers and reduces (Sum/Max/Min)
 │   └── async/
-│       ├── TPutAsync.hpp        # TPUT_ASYNC_IMPL (SDMA only)
-│       └── TGetAsync.hpp        # TGET_ASYNC_IMPL (SDMA only)
+│       ├── TPutAsync.hpp        # TPUT_ASYNC_IMPL (SDMA + RDMA)
+│       └── TGetAsync.hpp        # TGET_ASYNC_IMPL (SDMA + RDMA)
 │
 ├── a5/                          # A5 (Ascend 950) architecture implementations
 │   ├── T*.hpp                   # Sync instructions (include a2a3/ counterparts)

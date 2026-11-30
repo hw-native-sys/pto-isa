@@ -26,10 +26,10 @@
 - `engine`：
     - `DmaEngine::SDMA`（默认）
     - `DmaEngine::URMA`（Ascend 950PR/Ascend 950DT，仅NPU_ARCH 3510）
-    - `DmaEngine::RDMA`（Ascend 950PR/Ascend 950DT，仅NPU_ARCH 3510；当前网卡平台仅支持 HNS1825）
+    - `DmaEngine::RDMA`：当前在 A2/A3 上支持板载 RoCE，在 Ascend950 上支持通过 UB 总线互联的 HNS1825 网卡。
 
 > **注意（布局约束）**
-> 各引擎的 Tensor 重载目前都**仅支持扁平连续的逻辑一维tensor**，不支持非一维或非连续布局。
+> Tensor 传输要求源和目的均采用扁平、连续的逻辑一维布局。
 
 ## C++内建接口
 
@@ -44,7 +44,7 @@ template <DmaEngine engine = DmaEngine::SDMA,
 PTO_INST AsyncEvent TGET_ASYNC(GlobalDstData &dstGlobalData, GlobalSrcData &srcGlobalData,
                                const AsyncSession &session, WaitEvents &... events);
 
-// 仅Ascend 950和CPU仿真可用。URMA/RDMA 用 peer 选择源rank；SDMA 忽略 peer。
+// peer 指定 RDMA/URMA 的源 rank；SDMA 忽略该参数。
 template <DmaEngine engine = DmaEngine::SDMA,
           typename GlobalDstData, typename GlobalSrcData, typename... WaitEvents>
 PTO_INST AsyncEvent TGET_ASYNC(GlobalDstData &dstGlobalData, GlobalSrcData &srcGlobalData,
@@ -144,9 +144,9 @@ Scatter SIMT 路径需要至少 `sizeof(urma::UrmaGatherSimtScratch)` 字节的 
 
 构建时按当前AI Core划分该核可用的URMA队列。`workspace` 无效，或当前block数超出workspace配置的队列容量时，返回 `false`。
 
-### RDMA构建（仅NPU_ARCH 3510）
+### RDMA构建（仅NPU_ARCH 2201和3510）
 
-RDMA面向经典跨机场景组网，当前网卡平台仅支持 HNS1825。
+RDMA 面向跨机 RoCE 通信。当前在 A2/A3 上支持 AIV 直驱板载网卡；在 Ascend950 上支持 AIV 通过 UB 总线直驱 HNS1825 网卡。
 
 ```cpp
 #ifdef PTO_RDMA_SUPPORTED
@@ -179,7 +179,7 @@ PTO_INTERNAL bool BuildAsyncSession(ScratchTile &scratchTile,
 | `myPe` | 本地 rank id，用于选择已注册的本地内存区域。|
 | `session` | 输出的 `AsyncSession` 对象。|
 | `syncId` | MTE/Scalar 同步事件 ID，取值范围为 0-7。|
-| `qpIdx` | 每个peer选用的QP编号，默认0，需小于Host配置的 [`qpNum`](TPUT_ASYNC.md#rdma构建仅npu_arch-3510)。 |
+| `qpIdx` | 每个peer选用的QP编号，默认0，需小于Host配置的 [`qpNum`](TPUT_ASYNC.md#rdma构建仅npu_arch-2201和3510)。 |
 
 访问多个远端rank时，推荐构建不绑定 peer 的Session，再通过显式 `peer` 参数选择源rank：
 
@@ -214,7 +214,6 @@ URMA Scatter 重载：
 - URMA仅在NPU_ARCH 3510（Ascend 950PR/Ascend 950DT）上可用
 - URMA要求CANN Toolkit **>= 9.1.0**
 - 传给 `UrmaWorkspaceManager::Init()` 的对称数据缓冲区必须由大页内存支撑（使用 `ACL_MEM_MALLOC_HUGE_ONLY` 分配）。底层MR注册要求大页背景；`ACL_MEM_MALLOC_HUGE_FIRST` 在小尺寸分配时可能静默回退到4KB小页，导致注册失败
-- RDMA仅在Ascend 950PR/Ascend 950DT（NPU_ARCH 3510）上可用，当前网卡平台仅支持 HNS1825
 - RDMA源、目的tensor必须是扁平连续的逻辑一维，且本地和远端完整传输范围必须位于Host初始化阶段注册的内存区域内
 - 单次RDMA传输不能超过 `0x7fffffff` 字节
 
@@ -241,15 +240,11 @@ URMA Scatter 与 Gather PUT 的批量提交规则相同，同一批次可包含�
 - **URMA**：`TGET_ASYNC` 立即提交RDMA READ WQE并敲门铃。`Wait` 通过轮询Completion Queue（CQ）等待所有预期的CQE被消费。
 - **RDMA**：`TGET_ASYNC` 向 `peer` 选择的队列提交RDMA READ WQE；不同peer/queue分别跟踪完成状态。
 
-- `event.Wait(session)` —阻塞，直到**自上次Wait以来所有已发出的异步操作**全部完成
+`event.Wait(session)` 等待该Event覆盖的操作完成；返回 `true` 表示所覆盖的读入操作已完成。它不保证其他队列或此后提交的操作已经完成。
 
-这意味着多次 `TGET_ASYNC` 调用后，只需对最后一个返回的 `AsyncEvent` 调用一次 `Wait`，即可等待所有pending操作完成（类似shmem的quiet语义）。
+RDMA操作涉及不同peer或QP时，必须分别等待每条队列的最后一个Event，并使用发起该操作的Session。
 
-RDMA操作涉及不同peer时，必须分别等待每个peer的最后一个Event。
-
-同一Session最多可有64个未完成操作，超过后提交可能产生背压。
-
-wait成功后，所有已发出的 `dstGlobalData` 读入数据均已全部就绪。
+异步SDMA路径使用64个完成标志槽位，复用尚未完成的槽位时提交会等待。URMA和RDMA的未完成操作数量受各自队列容量约束。
 
 URMA Scatter 使用 `session.cfg.urma.cqePolicy`，默认 `OneCqe`，语义同 [Gather PUT 完成策略](TPUT_ASYNC.md#urma-gather完成策略)。
 含负载的 `NoCqe` Event 不可等待，须由同一Session的后续 `Final` 确认；允许两个计数均为0的空 `Final` 调用。

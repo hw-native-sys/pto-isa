@@ -21,6 +21,7 @@ namespace comm {
 enum class RdmaBackend : uint32_t {
     NONE = 0,
     HNS_1825 = 1,
+    IN_DIE = 2,
 };
 
 } // namespace comm

@@ -84,7 +84,7 @@ comm::TTEST(signal, 1, comm::WaitCmp::GE);
 |-------|-------------|
 | `DmaEngine::SDMA` | SDMA 引擎（支持一维传输；Ascend950 上 `TPUT_ASYNC` 为同步实现，`TGET_ASYNC` 仍为异步传输）|
 | `DmaEngine::URMA` | URMA 引擎（支持一维传输，仅 Ascend950 / NPU_ARCH 3510；要求 CANN >= 9.1.0）|
-| `DmaEngine::RDMA` | RDMA 引擎（支持一维传输，仅 Ascend950 / NPU_ARCH 3510；当前网卡平台仅支持 HNS1825）|
+| `DmaEngine::RDMA` | 支持一维传输。当前在 Atlas A2/A3（NPU_ARCH 2201）上支持板载 RoCE（`IN_DIE`）；在 Ascend950（NPU_ARCH 3510）上支持通过 UB 总线互联的 HNS1825 网卡（`HNS_1825`）。 |
 
 ### AsyncSubmitMode
 
@@ -130,6 +130,7 @@ enum class CompletionKind : uint32_t {
     SDMA_POST_DONE = 1,
     URMA_CQE_DW0 = 2,
     RDMA_HNS1825_CQE = 3,
+    RDMA_IN_DIE_CQE = 4,
 };
 
 struct AsyncCompletionRecord {

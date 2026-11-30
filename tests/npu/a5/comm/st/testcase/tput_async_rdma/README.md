@@ -11,13 +11,12 @@
 
 ## 构建与运行
 
-在CMake配置前选择RDMA实现，再运行所需的RDMA ST target：
+通过 `-rb` 选择RDMA编译后端并运行所需的ST：
 
 ```bash
-export PTO_RDMA_BACKEND=HNS_1825
-python3 tests/script/run_st.py -r npu -v a5 -t comm/tput_async_rdma -d -n 2
-python3 tests/script/run_st.py -r npu -v a5 -t comm/tget_async_rdma -d -n 2
-python3 tests/script/run_st.py -r npu -v a5 -t comm/tput_async_notify_rdma -d -n 2
+python3 tests/script/run_st.py -r npu -v a5 -rb hns1825 -t comm/tput_async_rdma -d -n 2
+python3 tests/script/run_st.py -r npu -v a5 -rb hns1825 -t comm/tget_async_rdma -d -n 2
+python3 tests/script/run_st.py -r npu -v a5 -rb hns1825 -t comm/tput_async_notify_rdma -d -n 2
 ```
 
 `TPutAsyncRdma.Vec_Int32_MultiAiv` 验证16个AIV共享同一peer/QP时的PUT/notify、队列回绕及数据/Event正确性。
@@ -29,8 +28,7 @@ python3 tests/script/run_st.py -r npu -v a5 -t comm/tput_async_notify_rdma -d -n
 首次验证`TPUT_ASYNC_NOTIFY`时，先只运行2个rank的定向用例：
 
 ```bash
-export PTO_RDMA_BACKEND=HNS_1825
-python3 tests/script/run_st.py -r npu -v a5 -t comm/tput_async_notify_rdma \
+python3 tests/script/run_st.py -r npu -v a5 -rb hns1825 -t comm/tput_async_notify_rdma \
     -g TPutAsyncNotifyRdma.Int32SetAndCanaries -d -n 2
 ```
 
@@ -39,7 +37,7 @@ signal后先维护数据缓存，再校验payload。首次验证ADD使用 `-g TP
 signal从非零初值开始累加。`-g 'TPutAsyncNotifyRdma.Int32Add*'` 还覆盖负增量、零增量，以及4个AIV写入
 互不重叠的payload并更新同一个signal。零增量不会改变signal，payload在完成后由Host校验。
 
-`PTO_RDMA_BACKEND` 仅在CMake配置该ST构建时读取。未设置、空值或不支持的值会构建不含RDMA支持的测试。`run_st.py` 默认重新构建；修改该变量后，不要使用 `-w/--without-build` 复用已有二进制。
+`-rb hns1825`（完整写法 `--rdma-backend hns1825`）选择编译后端；直接调用 CMake 时使用 `-DPTO_RDMA_BACKEND=HNS_1825`。未指定参数时仍兼容环境变量 `PTO_RDMA_BACKEND`；显式参数优先，`-rb none` 可关闭 RDMA 编译。更换后端需要重新构建；使用 `-w/--without-build` 时省略 `-rb`，沿用已有二进制的后端。
 
 ## 端点发现
 
@@ -53,7 +51,6 @@ ST不会生成或修改拓扑文件。自动IPv6发现依赖HCOMM拓扑支持，
 
 | 变量 | 说明 |
 |---|---|
-| `PTO_RDMA_BACKEND` | 配置阶段选择项，当前唯一支持值为 `HNS_1825`。|
 | `PTO_ROCE_ADDR_FAMILY` | RoCE地址族：`auto`（默认）、`inet4` 或 `inet6`。|
 | `PTO_ROCE_PHYIDS` | 可选，按MPI rank索引、逗号分隔的物理设备id。|
 | `PTO_ROCE_LOCAL_IP` | 当前MPI进程的显式IPv4/IPv6，优先于拓扑发现。|
@@ -71,7 +68,7 @@ ST不会生成或修改拓扑文件。自动IPv6发现依赖HCOMM拓扑支持，
 
 ## 问题定位
 
-- CMake提示RDMA未使能时，设置 `PTO_RDMA_BACKEND=HNS_1825`，并在不使用 `-w` 的情况下重新配置。
+- CMake提示RDMA未使能时，添加 `-rb hns1825`，并在不使用 `-w` 的情况下重新构建。
 - 端点发现失败时，检查物理设备映射以及root-info或virtual topology中的RoCE IPv4/IPv6，必要时显式配置IP。
 - HCOMM无法从默认路径加载HNS1825 verbs provider时，将 `IBV_EXTEND_DRIVERS` 指向驱动提供的 `libhrn5-rdmav34.so`。
 - 设置 `PTO_ROCE_VERBOSE=1`、`PTO_ISA_GLOBAL_LOG_LEVEL=1` 和 `PTO_ISA_SLOG_PRINT_TO_STDOUT=1`，在终端查看 INFO 级别的端点、MR、channel 和释放日志。

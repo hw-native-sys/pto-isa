@@ -16,7 +16,7 @@ See LICENSE in the root of the software repository for the full text of the Lice
 #include "pto/comm/async/urma/urma_async_intrin.hpp"
 #endif
 #ifdef PTO_RDMA_SUPPORTED
-#include "pto/comm/async/rdma/rdma_async_intrin.hpp"
+#include "pto/comm/async/rdma/rdma_tensor.hpp"
 #endif
 
 namespace pto {
@@ -57,45 +57,6 @@ PTO_INTERNAL AsyncEvent
 TGET_ASYNC_URMA_IMPL(GlobalDstData& dstGlobalData, GlobalSrcData& srcGlobalData, const AsyncSession& session)
 {
     return TGET_ASYNC_URMA_IMPL(dstGlobalData, srcGlobalData, session, session.destRankId);
-}
-#endif
-
-#ifdef PTO_RDMA_SUPPORTED
-// RDMA GET: async remote read. dst is local, src is remote.
-template <typename GlobalDstData, typename GlobalSrcData>
-PTO_INTERNAL AsyncEvent TGET_ASYNC_RDMA_IMPL(
-    GlobalDstData& dstGlobalData, GlobalSrcData& srcGlobalData, const AsyncSession& session, uint32_t peer)
-{
-    (void)TGetAsyncCheckTensorCompatibility<GlobalDstData, GlobalSrcData>();
-
-    PTO_ASSERT(
-        TGetAsyncIsFlatContiguous1D(srcGlobalData),
-        "TGET_ASYNC RDMA: src tensor must be flat contiguous 1D (packed layout, single logical line).");
-    PTO_ASSERT(
-        TGetAsyncIsFlatContiguous1D(dstGlobalData),
-        "TGET_ASYNC RDMA: dst tensor must be flat contiguous 1D (packed layout, single logical line).");
-
-    const uint32_t srcElems = TGetAsyncGetTotalElemCount(srcGlobalData);
-    const uint32_t dstElems = TGetAsyncGetTotalElemCount(dstGlobalData);
-    PTO_ASSERT(dstElems >= srcElems, "TGET_ASYNC RDMA: dst buffer too small for src data");
-
-    using T = typename GlobalSrcData::RawDType;
-    const uint64_t transferSize = static_cast<uint64_t>(srcElems) * sizeof(T);
-    if (transferSize == 0) {
-        return AsyncEvent(0, DmaEngine::RDMA);
-    }
-
-    const uint64_t eventHandle = rdma::Read(
-        session, reinterpret_cast<__gm__ uint8_t*>(dstGlobalData.data()),
-        reinterpret_cast<__gm__ uint8_t*>(srcGlobalData.data()), transferSize, peer);
-    return AsyncEvent(eventHandle, DmaEngine::RDMA);
-}
-
-template <typename GlobalDstData, typename GlobalSrcData>
-PTO_INTERNAL AsyncEvent
-TGET_ASYNC_RDMA_IMPL(GlobalDstData& dstGlobalData, GlobalSrcData& srcGlobalData, const AsyncSession& session)
-{
-    return TGET_ASYNC_RDMA_IMPL(dstGlobalData, srcGlobalData, session, session.destRankId);
 }
 #endif
 

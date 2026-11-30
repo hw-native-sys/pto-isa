@@ -27,10 +27,10 @@ Data flow:
 - `engine`:
     - `DmaEngine::SDMA` (default). Asynchronous on A2/A3; a synchronous implementation on Ascend 950, see [SDMA Path on A5](#sdma-path-on-a5)
     - `DmaEngine::URMA` (Ascend950, NPU_ARCH 3510 only)
-    - `DmaEngine::RDMA` (Ascend950, NPU_ARCH 3510 only; currently supports only the HNS1825 NIC platform)
+    - `DmaEngine::RDMA`: Currently supports A2/A3 with on-board RoCE and Ascend950 with HNS1825 NICs connected through the UB interconnect.
 
 > **Important (layout constraint)**
-> All engines currently support **only flat contiguous logical 1D tensors**; non-1D or non-contiguous layouts are not supported.
+> Tensor transfers require flat, contiguous logical 1D layouts for both source and destination.
 
 
 ## C++ Intrinsic
@@ -46,8 +46,7 @@ template <DmaEngine engine = DmaEngine::SDMA,
 PTO_INST AsyncEvent TPUT_ASYNC(GlobalDstData &dstGlobalData, GlobalSrcData &srcGlobalData,
                                const AsyncSession &session, WaitEvents &... events);
 
-// Available on Ascend 950 and CPU simulation only. URMA/RDMA select the destination rank with
-// `peer`; SDMA ignores `peer`.
+// peer selects the destination rank for RDMA/URMA; SDMA ignores it.
 template <DmaEngine engine = DmaEngine::SDMA,
           typename GlobalDstData, typename GlobalSrcData, typename... WaitEvents>
 PTO_INST AsyncEvent TPUT_ASYNC(GlobalDstData &dstGlobalData, GlobalSrcData &srcGlobalData,
@@ -157,9 +156,11 @@ Construction divides the URMA queues available to the current AI core. It return
 `workspace` is invalid, or when the current block count exceeds the queue capacity configured in the
 workspace.
 
-### RDMA Construction (NPU_ARCH 3510 only)
+### RDMA Construction (NPU_ARCH 2201 and 3510 only)
 
-RDMA is intended for standard cross-node networking and currently supports only the HNS1825 NIC platform.
+RDMA supports cross-node communication over RoCE. On A2/A3, AIV can currently drive the on-board NIC directly; on Ascend950, AIV can directly drive an HNS1825 NIC through the UB interconnect.
+
+[On-board RoCE on A2/A3](../../../../tests/npu/a2a3/comm/st/testcase/tput_async_rdma/README_en.md) · [HNS1825 on Ascend950](../../../../tests/npu/a5/comm/st/testcase/tput_async_rdma/README_en.md)
 
 ```cpp
 #ifdef PTO_RDMA_SUPPORTED
@@ -277,7 +278,6 @@ General constraints:
 - URMA is only available on NPU_ARCH 3510 (Ascend950)
 - URMA requires CANN Toolkit **>= 9.1.0**
 - The symmetric data buffer passed to `UrmaWorkspaceManager::Init()` must be backed by huge-page memory (allocate with `ACL_MEM_MALLOC_HUGE_ONLY`). The underlying MR registration requires huge-page backing; `ACL_MEM_MALLOC_HUGE_FIRST` may silently fall back to 4KB pages for small allocations, causing registration to fail
-- RDMA is available only on Ascend950 / NPU_ARCH 3510 and currently supports only the HNS1825 NIC platform
 - RDMA source and destination tensors must be flat contiguous logical 1D, and the complete local and remote ranges must lie within memory regions registered during host initialization
 - One RDMA transfer must not exceed `0x7fffffff` bytes
 
@@ -347,17 +347,13 @@ auto event = comm::TPUT_ASYNC(dst1, src1, session);   // staged, then the whole 
 - **URMA Gather overload**: `submitMode` controls submission, and `cqePolicy` controls completion semantics. Events returned with `OneCqe` or `Final` support waiting. A non-empty `NoCqe` event does not; use a later `Final` to confirm completion.
 - **RDMA**: `TPUT_ASYNC` submits an RDMA WRITE WQE to the queue selected by `peer`. Completion is tracked independently for each peer/queue.
 
-- `event.Wait(session)` — blocks until **all async operations issued since the last Wait** are complete
+`event.Wait(session)` waits for the operations covered by that event. A `true` return confirms completion of the covered writes; it does not guarantee completion of operations on other queues or submitted after that event.
 
-This means after multiple `TPUT_ASYNC` calls, a single `Wait` on the last returned `AsyncEvent` drains all pending operations (similar to shmem's quiet semantics).
-
-For RDMA operations targeting different peers, wait for the last event of each peer separately.
+For RDMA operations on different peers or QPs, wait for the last event of each queue using the session that issued it.
 
 The Gather overload follows its CQE policy instead: never wait on a non-empty `NoCqe` event, and use a later `Final` to confirm the preceding `NoCqe` operations in the session.
 
-Up to 64 operations may be outstanding in one session before submission can apply backpressure.
-
-After wait succeeds, all issued writes to `dstGlobalData` are complete.
+The asynchronous SDMA path uses 64 completion-flag slots; submission waits before reusing a slot that is still in use. URMA and RDMA outstanding operations are limited by their respective queue capacities.
 
 ## SDMA Concurrency and Session Ownership
 

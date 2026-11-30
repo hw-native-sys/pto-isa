@@ -12,13 +12,12 @@ notification. The three targets reuse the same RDMA test kernel implementation.
 
 ## Build and Run
 
-Select the RDMA implementation before CMake configuration, then run the required RDMA ST target:
+Select the compiled RDMA backend with `-rb` and run the required ST target:
 
 ```bash
-export PTO_RDMA_BACKEND=HNS_1825
-python3 tests/script/run_st.py -r npu -v a5 -t comm/tput_async_rdma -d -n 2
-python3 tests/script/run_st.py -r npu -v a5 -t comm/tget_async_rdma -d -n 2
-python3 tests/script/run_st.py -r npu -v a5 -t comm/tput_async_notify_rdma -d -n 2
+python3 tests/script/run_st.py -r npu -v a5 -rb hns1825 -t comm/tput_async_rdma -d -n 2
+python3 tests/script/run_st.py -r npu -v a5 -rb hns1825 -t comm/tget_async_rdma -d -n 2
+python3 tests/script/run_st.py -r npu -v a5 -rb hns1825 -t comm/tput_async_notify_rdma -d -n 2
 ```
 
 `TPutAsyncRdma.Vec_Int32_MultiAiv` checks 16 AIVs sharing one peer/QP, covering PUT/notify traffic, ring wraparound,
@@ -31,8 +30,7 @@ Multi-QP cases check data, independent completion, and event routing, including 
 For the first `TPUT_ASYNC_NOTIFY` validation, run only the focused two-rank case:
 
 ```bash
-export PTO_RDMA_BACKEND=HNS_1825
-python3 tests/script/run_st.py -r npu -v a5 -t comm/tput_async_notify_rdma \
+python3 tests/script/run_st.py -r npu -v a5 -rb hns1825 -t comm/tput_async_notify_rdma \
     -g TPutAsyncNotifyRdma.Int32SetAndCanaries -d -n 2
 ```
 
@@ -43,7 +41,7 @@ Use `-g TPutAsyncNotifyRdma.Int32AddAndCanaries` for the first ADD check with a 
 with disjoint payloads. Zero-increment payloads are checked on the host after completion because the unchanged signal
 cannot announce arrival.
 
-`PTO_RDMA_BACKEND` is read only while CMake configures this ST build. Unset, empty, or unsupported values build the tests without RDMA support. `run_st.py` rebuilds by default; after changing this variable, do not use `-w/--without-build` to reuse an existing binary.
+`-rb hns1825` (long form: `--rdma-backend hns1825`) selects the compiled backend. For direct CMake configuration, use `-DPTO_RDMA_BACKEND=HNS_1825`. Without an explicit option, the `PTO_RDMA_BACKEND` environment variable remains supported. An explicit option takes precedence; `-rb none` disables RDMA compilation. Changing backends requires a rebuild. With `-w/--without-build`, omit `-rb` to reuse the backend in the existing binary.
 
 ## Endpoint Discovery
 
@@ -57,7 +55,6 @@ The ST does not generate or modify topology files. Automatic IPv6 discovery depe
 
 | Variable | Description |
 |---|---|
-| `PTO_RDMA_BACKEND` | Configure-time selector; the only supported value is `HNS_1825`. |
 | `PTO_ROCE_ADDR_FAMILY` | RoCE address family: `auto` (default), `inet4`, or `inet6`. |
 | `PTO_ROCE_PHYIDS` | Optional comma-separated physical device ids indexed by MPI rank. |
 | `PTO_ROCE_LOCAL_IP` | Explicit IPv4/IPv6 for this MPI process; overrides topology discovery. |
@@ -75,7 +72,7 @@ To use IPv6 only, set `export PTO_ROCE_ADDR_FAMILY=inet6` on every rank. Automat
 
 ## Troubleshooting
 
-- If CMake reports that RDMA is disabled, set `PTO_RDMA_BACKEND=HNS_1825` and reconfigure without `-w`.
+- If CMake reports that RDMA is disabled, add `-rb hns1825` and rebuild without `-w`.
 - If endpoint discovery fails, verify the physical device mapping and the RoCE IPv4/IPv6 in root-info or virtual topology, then set explicit IPs if required.
 - If HCOMM cannot load the HNS1825 verbs provider from its default search path, set `IBV_EXTEND_DRIVERS` to the driver-provided `libhrn5-rdmav34.so`.
 - Set `PTO_ROCE_VERBOSE=1`, `PTO_ISA_GLOBAL_LOG_LEVEL=1`, and `PTO_ISA_SLOG_PRINT_TO_STDOUT=1` to inspect INFO-level endpoint, MR, channel, and cleanup logs in the terminal.

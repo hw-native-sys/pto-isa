@@ -180,7 +180,7 @@ def get_simulator_info(ascend_home, soc_version):
     return soc_version, os.path.join(simulator_home, soc_version, "lib")
 
 
-def build_project(run_mode, soc_version, testcase="all", debug_enable=False, auto_enable=False):
+def build_project(run_mode, soc_version, testcase="all", debug_enable=False, auto_enable=False, rdma_backend=None):
     original_dir = os.getcwd()
     # 清理并创建build目录（可通过 PTO_BUILD_DIR 环境变量覆盖，用于多卡并行隔离）
     build_dir = os.environ.get("PTO_BUILD_DIR", "build")
@@ -202,6 +202,8 @@ def build_project(run_mode, soc_version, testcase="all", debug_enable=False, aut
             cmake_cmd.append("-DDEBUG_MODE=ON")
         if auto_enable:
             cmake_cmd.append("-DAUTO_MODE=ON")
+        if rdma_backend is not None:
+            cmake_cmd.append(f"-DPTO_RDMA_BACKEND={rdma_backend}")
 
         subprocess.run(
             cmake_cmd, cwd=build_dir, check=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True
@@ -411,11 +413,22 @@ def main():
     parser.add_argument("-d", "--debug-enable", action="store_true", help="开启debug检查")
     parser.add_argument("-a", "--auto-mode-enable", action="store_true", help="开启auto模式")
     parser.add_argument("-w", "--without-build", action="store_true", help="关闭编译（需要预先编译）")
+    parser.add_argument("-rb", "--rdma-backend", choices=("none", "indie", "hns1825"), help="通信 ST 的 RDMA 编译后端")
     parser.add_argument(
         "-n", "--nranks", type=int, default=8, help="comm测试的最大MPI rank数量（默认8，自动按2/4/8分轮执行）"
     )
 
     args = parser.parse_args()
+    if args.rdma_backend is not None:
+        if args.without_build:
+            parser.error("--rdma-backend requires a rebuild; omit it when using --without-build")
+        if not args.testcase.startswith("comm/") or args.soc_version not in ("a3", "a5"):
+            parser.error("--rdma-backend is supported by A2/A3 and A5 communication STs")
+        if args.rdma_backend == "indie" and args.soc_version != "a3":
+            parser.error("the indie backend requires -v a3")
+        if args.rdma_backend == "hns1825" and args.soc_version != "a5":
+            parser.error("the hns1825 backend requires -v a5")
+    rdma_backend = {"none": "NONE", "indie": "IN_DIE", "hns1825": "HNS_1825"}.get(args.rdma_backend)
     default_soc_version = "Ascend910B1"
     if args.soc_version == "a5":
         default_soc_version = "Ascend950PR_9599"
@@ -482,7 +495,9 @@ def main():
             for _stale in glob.glob(os.path.join(_build_dir, "T*")):
                 subprocess.run(["rm", "-rf", _stale], check=True)
         else:
-            build_project(args.run_mode, default_soc_version, testcase, args.debug_enable, args.auto_mode_enable)
+            build_project(
+                args.run_mode, default_soc_version, testcase, args.debug_enable, args.auto_mode_enable, rdma_backend
+            )
 
         # 生成标杆（a6 共享用例无本地目录，回落到 a5孪生用例的 gen_data.py）
         golden_path = "testcase/" + testcase + "/gen_data.py"

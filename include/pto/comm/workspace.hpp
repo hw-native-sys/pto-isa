@@ -37,7 +37,8 @@ See LICENSE in the root of the software repository for the full text of the Lice
 #endif
 
 #ifndef PTO_COMM_WORKSPACE_RDMA_SUPPORTED
-#if defined(PTO_RDMA_SUPPORTED) || defined(PTO_RDMA_BACKEND_HNS_1825_SUPPORTED)
+#if defined(PTO_RDMA_SUPPORTED) || defined(PTO_RDMA_BACKEND_HNS_1825_SUPPORTED) || \
+    defined(PTO_RDMA_BACKEND_IN_DIE_SUPPORTED)
 #define PTO_COMM_WORKSPACE_RDMA_SUPPORTED 1
 #else
 #define PTO_COMM_WORKSPACE_RDMA_SUPPORTED 0

@@ -261,11 +261,8 @@ tput_async_urma
 tput_async_urma_gather
 tput_async_urma_batch
 tput_async_notify_urma
-tput_async_rdma
-tput_async_notify_rdma
 tget_async_urma
 tget_async_urma_scatter
-tget_async_rdma
 # Signal-Based Synchronization
 tnotify
 twait
@@ -281,6 +278,13 @@ tscatter_ccu
 tbroadcast_ccu
 tgather_ccu
 )
+
+set(RDMA_TESTCASES tput_async_rdma tget_async_rdma tput_async_notify_rdma)
+if("${PTO_RDMA_BACKEND_CONFIGURED}" STREQUAL "HNS_1825")
+    list(APPEND ALL_TESTCASES ${RDMA_TESTCASES})
+elseif(TEST_CASE IN_LIST RDMA_TESTCASES)
+    message(FATAL_ERROR "RDMA ST requires PTO_RDMA_BACKEND=HNS_1825; use run_st.py -rb hns1825")
+endif()
 
 if(TEST_CASE IN_LIST ALL_TESTCASES)
 message(STATUS "run : ${TEST_CASE}")

@@ -14,12 +14,16 @@ project(pto_test)
 # PTO_RDMA_BACKEND is a configure-time input.  Capture it once and translate
 # the only currently supported value into one consistent set of host/device
 # compile definitions.  The generated binaries do not read this variable.
-set(PTO_RDMA_BACKEND_CONFIGURED "$ENV{PTO_RDMA_BACKEND}")
+if(DEFINED PTO_RDMA_BACKEND)
+    set(PTO_RDMA_BACKEND_CONFIGURED "${PTO_RDMA_BACKEND}")
+else()
+    set(PTO_RDMA_BACKEND_CONFIGURED "$ENV{PTO_RDMA_BACKEND}")
+endif()
 if("${PTO_RDMA_BACKEND_CONFIGURED}" STREQUAL "HNS_1825")
     add_compile_definitions(PTO_RDMA_SUPPORTED PTO_RDMA_BACKEND_HNS_1825_SUPPORTED)
     message(STATUS "PTO RDMA backend compiled into this build: HNS_1825")
-elseif("${PTO_RDMA_BACKEND_CONFIGURED}" STREQUAL "")
-    message(STATUS "PTO RDMA disabled for this build: PTO_RDMA_BACKEND is unset or empty")
+elseif("${PTO_RDMA_BACKEND_CONFIGURED}" STREQUAL "" OR "${PTO_RDMA_BACKEND_CONFIGURED}" STREQUAL "NONE")
+    message(STATUS "PTO RDMA disabled for this build: PTO_RDMA_BACKEND is unset, empty or NONE")
 else()
     message(WARNING
         "Unsupported PTO_RDMA_BACKEND='${PTO_RDMA_BACKEND_CONFIGURED}'; "

@@ -128,6 +128,10 @@ inline bool BootstrapComm(const CommConfig& cfg, CommContext& ctx)
         return false;
     }
     ctx.bootstrap = cfg.bootstrap;
+    if (cfg.backends == CommBackend::RDMA && cfg.existingComm == nullptr && cfg.rootInfo == nullptr) {
+        return cfg.exchange.allGather != nullptr ||
+               (cfg.bootstrap == Bootstrap::Mpi && DomainMpiGroup(cfg.rankId, cfg.rankNum));
+    }
     if (cfg.bootstrap == Bootstrap::External) {
         return BootstrapExternal(cfg, ctx);
     }

@@ -30,5 +30,6 @@ vitaliy = "vitaliy"  # author name (Vitaliy Manushkin, in Third_Party_Open_Sourc
 compatiable = "compatiable"  # external cann-cmake filename version_compatiable.inc — must match dependency spelling
 
 [default.extend-identifiers]
+TSD_CAPABILITY_MUTIPLE_HCCP = "TSD_CAPABILITY_MUTIPLE_HCCP"  # CANN tsd_client.h enumerator
 SUBTILE = "SUBTILE"
 SUBTILES = "SUBTILES"

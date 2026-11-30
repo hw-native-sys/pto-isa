@@ -84,7 +84,7 @@ DMA backend selection for `TPUT_ASYNC`, `TPUT_ASYNC_NOTIFY`, and `TGET_ASYNC`:
 |-------|-------------|
 | `DmaEngine::SDMA` | SDMA engine (supports 1D transfer; on Ascend950 `TPUT_ASYNC` is a synchronous implementation, while `TGET_ASYNC` remains asynchronous) |
 | `DmaEngine::URMA` | URMA engine (supports 1D transfer, Ascend950 / NPU_ARCH 3510 only; requires CANN >= 9.1.0) |
-| `DmaEngine::RDMA` | RDMA engine (supports 1D transfer, Ascend950 / NPU_ARCH 3510 only; currently supports only the HNS1825 NIC platform) |
+| `DmaEngine::RDMA` | Supports 1D transfers. Current support covers Atlas A2/A3 (NPU_ARCH 2201) with on-board RoCE (`IN_DIE`) and Ascend950 (NPU_ARCH 3510) with HNS1825 NICs (`HNS_1825`) connected through the UB interconnect. |
 
 ### AsyncSubmitMode
 
@@ -130,6 +130,7 @@ enum class CompletionKind : uint32_t {
     SDMA_POST_DONE = 1,
     URMA_CQE_DW0 = 2,
     RDMA_HNS1825_CQE = 3,
+    RDMA_IN_DIE_CQE = 4,
 };
 
 struct AsyncCompletionRecord {
