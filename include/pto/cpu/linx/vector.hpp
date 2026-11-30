@@ -78,7 +78,7 @@ void logical(D& dst, A& a, B& b, unsigned cols, unsigned rows, unsigned pitch)
     constexpr bool pa = PredicateShape<DA>, pb = PredicateShape<DB>;
     static_assert((!pa || DA::IsCubeLayout) && (!pb || DB::IsCubeLayout));
     static_assert(
-        (pa || std::is_same_v<element_type_t<A>, uint8_t>)&&(pb || std::is_same_v<element_type_t<B>, uint8_t>));
+        (pa || std::is_same_v<element_type_t<A>, uint8_t>) && (pb || std::is_same_v<element_type_t<B>, uint8_t>));
     if constexpr (pa && pb)
         static_assert(std::is_same_v<typename part_t<D>::NumericShape::DType, uint8_t>);
     else
@@ -118,8 +118,7 @@ void fillDimensions(D& d, V value, unsigned cols, unsigned rows, unsigned pitch)
     cols = cols ? cols : validCols(d);
     rows = rows ? rows : validRows(d);
     dimensions<D>(cols, rows, pitch);
-    produce(
-        d, cols, rows, [&](auto, auto) { return scalarBits(value); }, 15, true, false, pitch ? pitch : D::Cols);
+    produce(d, cols, rows, [&](auto, auto) { return scalarBits(value); }, 15, true, false, pitch ? pitch : D::Cols);
 }
 template <int Mask, class D, class Desc, class G>
 void loadShared(D& d, Desc& desc, const G& src)
@@ -741,9 +740,8 @@ template <Writable D, Readable T, Readable F>
 void TSEL(D&& dst, uint64_t mask, T&& when_true, F&& when_false)
 {
     linx_cpu::checkBorrow<T, F>();
-    linx_cpu::output(dst, [&](auto& out) {
-        linx_cpu::selectWords(out, predicate::GPRMask{mask, 0}, false, when_true, when_false);
-    });
+    linx_cpu::output(
+        dst, [&](auto& out) { linx_cpu::selectWords(out, predicate::GPRMask{mask, 0}, false, when_true, when_false); });
 }
 template <Writable D, Readable T, Readable F>
 void TSEL(D&& dst, predicate::GPRMask mask, T&& when_true, F&& when_false)

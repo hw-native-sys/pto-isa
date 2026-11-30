@@ -491,7 +491,7 @@ template <class... O>
 constexpr void checkBorrow()
 {
     static_assert(
-        ((!is_tile_data_v<plain_t<O>> || std::is_lvalue_reference_v<O>)&&...),
+        ((!is_tile_data_v<plain_t<O>> || std::is_lvalue_reference_v<O>) && ...),
         "a complete input Tile must be a live lvalue");
 }
 } // namespace linx_cpu

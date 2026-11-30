@@ -489,8 +489,7 @@ void copy(D& dst, const S& src, unsigned mask = 15, bool publish = true)
     if (skipSharedProducer(dst, mask, publish))
         return;
     shape(src);
-    produce(
-        dst, validCols(src), validRows(src), [&](auto r, auto c) { return readBits(src, r, c); }, mask, publish);
+    produce(dst, validCols(src), validRows(src), [&](auto r, auto c) { return readBits(src, r, c); }, mask, publish);
 }
 template <class G>
 void checkTransferShape(const G& gm, size_t rows, size_t cols)

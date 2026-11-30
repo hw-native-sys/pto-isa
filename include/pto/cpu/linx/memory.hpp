@@ -417,8 +417,7 @@ void TLOAD(D&& dst, const G& src)
     if constexpr (PEMask == 0)
         return;
     static_assert(PEMask == 0 || SharedAssemblyOutput<D> || std::has_single_bit(unsigned(PEMask)));
-    linx_cpu::output(
-        dst, [&](auto& out) { linx_cpu::loadShared<PEMask>(out, dst, src); }, PEMask);
+    linx_cpu::output(dst, [&](auto& out) { linx_cpu::loadShared<PEMask>(out, dst, src); }, PEMask);
 }
 template <TmaPadValue Pad = TmaPadValue::Zero, Writable D, GlobalMemoryView G>
 void TLOAD_CUBE(D&& dst, const G& src)
@@ -441,8 +440,7 @@ void TMOV(D&& dst, S&& src)
     if constexpr (PEMask == 0)
         return;
     static_assert(PEMask == 0 || SharedAssemblyOutput<D> || std::has_single_bit(unsigned(PEMask)));
-    linx_cpu::output(
-        dst, [&](auto& out) { linx_cpu::moveShared<PEMask>(out, src); }, PEMask);
+    linx_cpu::output(dst, [&](auto& out) { linx_cpu::moveShared<PEMask>(out, src); }, PEMask);
 }
 template <int PEMask = 15, Writable D, SharedReadable S>
     requires(!is_cube_layout_v<D>)
@@ -475,8 +473,7 @@ void TMOV_CUBE_TO_SHARED_ND(D&& dst, const S& src)
     if constexpr (PEMask == 0)
         return;
     static_assert(PEMask == 0 || SharedAssemblyOutput<D> || std::has_single_bit(unsigned(PEMask)));
-    linx_cpu::output(
-        dst, [&](auto& out) { linx_cpu::moveShared<PEMask>(out, src); }, PEMask);
+    linx_cpu::output(dst, [&](auto& out) { linx_cpu::moveShared<PEMask>(out, src); }, PEMask);
 }
 template <int PEMask = 15, is_local_tile_v D, SharedReadable S>
 void TMOV_SHARED_ND_TO_CUBE(D& dst, const S& src)

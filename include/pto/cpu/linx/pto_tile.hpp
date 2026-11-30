@@ -1224,8 +1224,8 @@ public:
     static constexpr bool IsElement64Type = std::is_same_v<DType, int64_t> || std::is_same_v<DType, uint64_t>;
     static constexpr bool IsElementProfileShape =
         (std::is_same_v<DType, float> && (Cols == 1 || Cols == 4 || Cols == 64 || Cols == 512)) ||
-        ((std::is_same_v<DType, uint32_t> || std::is_same_v<DType, int32_t>)&&(
-            Cols == 1 || Cols == 2 || Cols == 4 || Cols == 8 || Cols == 16 || Cols == 32 || Cols == 64)) ||
+        ((std::is_same_v<DType, uint32_t> || std::is_same_v<DType, int32_t>) &&
+         (Cols == 1 || Cols == 2 || Cols == 4 || Cols == 8 || Cols == 16 || Cols == 32 || Cols == 64)) ||
         (IsElement16Type && (Cols == 2 || Cols == 4 || Cols == 16 || Cols == 64)) ||
         (IsElement64Type && (Cols == 1 || Cols == 2 || Cols == 4 || Cols == 8 || Cols == 16 || Cols == 32));
     static_assert(

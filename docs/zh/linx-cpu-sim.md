@@ -35,7 +35,7 @@ int main()
 ```
 
 ```sh
-g++-15 -std=c++20 -pthread -D__CPU_SIM -DPTO_CPU_SIM_TARGET_LINX -Iinclude tile.cpp -o tile
+g++-15 -std=c++20 -pthread -D__CPU_SIM -DPTO_CPU_SIM_TARGET_LINX -I include tile.cpp -o tile
 ./tile
 ```
 
