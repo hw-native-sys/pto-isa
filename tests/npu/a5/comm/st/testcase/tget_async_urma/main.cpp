@@ -10,6 +10,8 @@ See LICENSE in the root of the software repository for the full text of the Lice
 
 #include <cstddef>
 #include <cstdint>
+#include <cstdio>
+#include <cstdlib>
 #include <gtest/gtest.h>
 
 #include "tget_async_urma_kernel.h"
@@ -56,6 +58,17 @@ TEST(TGetAsyncUrma, Vec_Int32_Over256MB_Chunked)
 {
     SKIP_IF_RANKS_LT(2);
     ASSERT_TRUE((RunGetAsyncUrmaRootGet<int32_t, 67371008>(2, 2, 0, 0)));
+}
+
+// Common session resource mapping; no communication requests are submitted.
+TEST(TGetAsyncUrma, Mix_ResourceIsolation)
+{
+    if (CommMpiSize() != 2)
+        GTEST_SKIP() << "Requires exactly two ranks";
+    int devices[2]{0, 1};
+    const char* allocation = std::getenv("TASK_DEVICE");
+    ASSERT_EQ(std::sscanf(allocation ? allocation : "0,1", "%d,%d", &devices[0], &devices[1]), 2);
+    ASSERT_TRUE(RunMixResourceIsolation(devices[CommMpiRank()]));
 }
 
 int main(int argc, char** argv)

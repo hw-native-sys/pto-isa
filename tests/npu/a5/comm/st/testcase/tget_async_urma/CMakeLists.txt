@@ -1,1 +1,15 @@
 pto_comm_st(tget_async_urma)
+
+# Compile the same source separately to preserve the original vec kernels.
+add_library(tget_async_urma_mix_kernel SHARED tget_async_urma_kernel.cpp)
+get_target_property(_MIX_OPTIONS tget_async_urma_kernel COMPILE_OPTIONS)
+list(FILTER _MIX_OPTIONS EXCLUDE REGEX "^--cce-aicore-arch=")
+target_compile_options(tget_async_urma_mix_kernel PRIVATE ${_MIX_OPTIONS} --cce-aicore-arch=dav-c310)
+target_compile_definitions(tget_async_urma_mix_kernel PRIVATE PTO_COMM_MIX_TEST)
+foreach(_PROPERTY IN ITEMS INCLUDE_DIRECTORIES COMPILE_DEFINITIONS LINK_DIRECTORIES LINK_LIBRARIES LINK_OPTIONS)
+    get_target_property(_VALUE tget_async_urma_kernel ${_PROPERTY})
+    if(_VALUE)
+        set_property(TARGET tget_async_urma_mix_kernel APPEND PROPERTY ${_PROPERTY} "${_VALUE}")
+    endif()
+endforeach()
+target_link_libraries(tget_async_urma PRIVATE tget_async_urma_mix_kernel)

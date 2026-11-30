@@ -83,7 +83,7 @@ PTO_INTERNAL bool BuildSdmaSession(
 {
     session.runtimeCtx = {};
     if (channelGroupIdx == kAutoChannelGroupIdx) {
-        channelGroupIdx = static_cast<uint32_t>(get_block_idx());
+        channelGroupIdx = static_cast<uint32_t>(get_block_idx() * get_subblockdim() + get_subblockid());
     }
     if (workspace == nullptr || syncId > 7 || baseConfig.queue_num == 0 || baseConfig.queue_num > kSdmaMaxChannel ||
         channelGroupIdx >= (kSdmaMaxChannel / baseConfig.queue_num)) {
@@ -108,7 +108,7 @@ PTO_INTERNAL bool BuildSdmaSession(
     // be touched afterwards, so the URMA alternative must not be reset here.
     ::pto::comm::detail::ActivateEngineState<DmaEngine::SDMA>(session);
     if (channelGroupIdx == kAutoChannelGroupIdx) {
-        channelGroupIdx = static_cast<uint32_t>(get_block_idx());
+        channelGroupIdx = static_cast<uint32_t>(get_block_idx() * get_subblockdim() + get_subblockid());
     }
     if (syncId > 7 || baseConfig.queue_num == 0 || baseConfig.queue_num > kSdmaMaxChannel ||
         channelGroupIdx >= (kSdmaMaxChannel / baseConfig.queue_num) || workspace == nullptr) {

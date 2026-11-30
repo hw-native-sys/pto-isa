@@ -182,7 +182,8 @@ AICORE inline bool GetUrmaGatherQueueStages(
         return false;
     }
     __gm__ uint8_t* runtime = reinterpret_cast<__gm__ uint8_t*>(
-        info->gatherRuntimeBase + static_cast<uint64_t>(get_block_idx()) * info->gatherRuntimeStride);
+        info->gatherRuntimeBase +
+        (static_cast<uint64_t>(get_block_idx()) * get_subblockdim() + get_subblockid()) * info->gatherRuntimeStride);
     __gm__ UrmaGatherAivRuntimeHeader* header = reinterpret_cast<__gm__ UrmaGatherAivRuntimeHeader*>(runtime);
     if (header->queueStageCapacity != info->gatherQueueStageCapacity) {
         return false;
@@ -485,11 +486,11 @@ PTO_INTERNAL bool BuildSession(__gm__ uint8_t* workspace, AsyncSession& session)
     }
     session.qpIdxBase = 0;
     session.cfg.urma.qpCount = perCore;
-    const uint32_t block = static_cast<uint32_t>(get_block_idx());
+    const uint32_t logicalAivId = static_cast<uint32_t>(get_block_idx() * get_subblockdim() + get_subblockid());
     const uint32_t bound = detail::UrmaJettyIdxBound(info);
-    session.valid = (perCore <= bound) && (block <= (bound - perCore) / perCore);
+    session.valid = (perCore <= bound) && (logicalAivId <= (bound - perCore) / perCore);
     if (session.valid) {
-        session.qpIdxBase = block * perCore;
+        session.qpIdxBase = logicalAivId * perCore;
     }
     return session.valid;
 }

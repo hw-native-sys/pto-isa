@@ -146,10 +146,10 @@ PTO_INTERNAL bool BuildAsyncSession(
 | `session` | — | 输出的 `AsyncSession`。 |
 | `syncId` | `0` | MTE3/MTE2流水同步事件ID，取值范围为0-7。 |
 | `baseConfig` | `{kDefaultSdmaBlockBytes, 0, 1}` | SDMA块字节数、通信块偏移和队列数。 |
-| `channelGroupIdx` | `kAutoChannelGroupIdx` | SDMA通道组索引；默认根据 `get_block_idx()` 选择。 |
+| `channelGroupIdx` | `kAutoChannelGroupIdx` | SDMA通道组索引；默认根据 `get_block_idx() * get_subblockdim() + get_subblockid()` 选择。 |
 
 在A2/A3上，并发AIV必须分别构建Session，并使用不同的Channel Group。默认的
-`kAutoChannelGroupIdx` 会按 `get_block_idx()` 选择Group；调用方显式指定Group时也必须保证每个并发AIV
+`kAutoChannelGroupIdx` 会按 `get_block_idx() * get_subblockdim() + get_subblockid()` 选择Group；调用方显式指定Group时也必须保证每个并发AIV
 独占一个Group。`queue_num` 可以大于1，但单次 `TPUT_ASYNC_NOTIFY` 的payload和signal只使用该Group中的
 第0条queue，以保证payload先于signal；增加 `queue_num` 不会并行拆分此次notify payload。
 
