@@ -48,6 +48,7 @@ def main():
         args.compiler,
         "-std=c++20",
         "-O2",
+        "-ffp-contract=off",
         "-pthread",
         "-D__CPU_SIM",
         "-DPTO_CPU_SIM_TARGET_LINX",
@@ -67,6 +68,8 @@ def main():
                 passed = (
                     subprocess.run([output / name], stdout=log, stderr=subprocess.STDOUT, timeout=45).returncode == 0
                 )
+        if not passed:
+            print((output / (name + ".log")).read_text(errors="replace")[-2000:], flush=True)
         print(name, "PASS" if passed else "FAIL", flush=True)
         return dict(name=name, passed=passed, argv=cmd)
 

@@ -168,10 +168,8 @@ int main()
         __half maximum = 0;
         for (unsigned n = 0; n < 8; ++n) {
             float expected = 0;
-            for (unsigned k = 0; k < 8; ++k) {
-                float product = a[r * 8 + k] * b[k * 8 + n];
-                expected += product;
-            }
+            for (unsigned k = 0; k < 8; ++k)
+                expected = std::fma(a[r * 8 + k], b[k * 8 + n], expected);
             __half rounded = static_cast<__half>(std::fmax(expected, 0.f));
             check(half[r * 8 + n] == rounded, "matrix FP16 postprocess");
             if (rounded > maximum)
@@ -183,10 +181,8 @@ int main()
     for (unsigned r = 0; r < 32; ++r)
         for (unsigned n = 0; n < 8; ++n) {
             float expected = 2;
-            for (unsigned k = 0; k < 8; ++k) {
-                float product = a[r * 8 + k] * b[k * 8 + n];
-                expected += product;
-            }
+            for (unsigned k = 0; k < 8; ++k)
+                expected = std::fma(a[r * 8 + k], b[k * 8 + n], expected);
             check(out[r * 8 + n] == expected, "ACC CScale and D == C snapshot");
         }
     std::array<__fp8_e4m3, 512> ma{};
