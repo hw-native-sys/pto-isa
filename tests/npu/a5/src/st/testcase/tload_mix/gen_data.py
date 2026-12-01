@@ -184,6 +184,8 @@ def gen_golden_data(case_name, param):
         c0_size = 8
     elif src_type == np.int8 or src_type == np.uint8:
         c0_size = 32
+    elif src_type == np.int64 or src_type == np.uint64:
+        c0_size = 4
 
     x1_gm = np.random.randint(1, 5, [M, K]).astype(src_type)
     golden = np.zeros([BASEM, BASEK]).astype(src_type)
@@ -441,6 +443,7 @@ if __name__ == "__main__":
         "TLOADMIXTest.1_1_16_4_100_1_1_16_12_128_64_128_int8_t_ND2NZ",
         "TLOADMIXTest.1_1_32_1_64_1_1_32_4_64_32_64_float_ND2NZ",
         "TLOADMIXTest.1_1_16_3_64_1_1_16_9_64_64_64_half_ND2NZ",
+        "TLOADMIXTest.1_1_1_32_64_1_1_1_32_64_32_64_uint64_t_ND2NZ",
         "TLOADMIXTest.MultiNdZnFull_half",
         "TLOADMIXTest.MultiNdZnPartial_half",
         "TLOADMIXTest.MultiNdZnPartial_int8",
@@ -554,6 +557,7 @@ if __name__ == "__main__":
         TloadParams(np.int8, 1, 1, 16, 4, 100, 1, 1, 16, 12, 128, 64, 128, DataFormat["ND2NZ"].value),
         TloadParams(np.float32, 1, 1, 32, 1, 64, 1, 1, 32, 4, 64, 32, 64, DataFormat["ND2NZ"].value),
         TloadParams(np.float16, 1, 1, 16, 3, 64, 1, 1, 16, 9, 64, 64, 64, DataFormat["ND2NZ"].value),
+        TloadParams(np.uint64, 1, 1, 1, 32, 64, 1, 1, 1, 32, 64, 32, 64, DataFormat["ND2NZ"].value),
         TloadParams(np.float16, 1, 1, 16, 35, 3, 1, 1, 16, 64, 9, 64, 64, DataFormat["DN2ZN"].value),
         TloadParams(
             np.float16, 1, 1, 8, 35, 3, 1, 1, 8, 64, 9, 64, 32,

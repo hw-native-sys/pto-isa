@@ -150,6 +150,11 @@ TEST_F(TLOADMIXTest, 1_1_1_128_128_float_ND2NZ)
     TLOADMIXFUNC<float, 0, 1, 1, 1, 128, 128, 1, 1, 1, 128, 128, 128, 128>();
 }
 
+TEST_F(TLOADMIXTest, 1_1_1_32_64_1_1_1_32_64_32_64_uint64_t_ND2NZ)
+{
+    TLOADMIXFUNC<uint64_t, 0, 1, 1, 1, 32, 64, 1, 1, 1, 32, 64, 32, 64>();
+}
+
 // Shape2 != 1: one instruction moves Shape2 nd matrices of [Shape3, Shape4] into one NZ tile,
 // which is the [S, G, D] slice of an attention [B, S, N, G, D] left matrix.
 TEST_F(TLOADMIXTest, 1_1_64_2_128_1_1_64_6_128_128_128_half_ND2NZ)

@@ -88,8 +88,9 @@ AICORE inline void runTLOAD_MIX_ND2NZ(__gm__ T* out, __gm__ T* src0, __gm__ T* s
         aMatTile.SetValidRow(ValidRows);
     }
     TASSIGN(aMatTile, 0x0);
-
-    TFILLPAD(aMatTile, aMatTile);
+    if constexpr (sizeof(T) != sizeof(uint64_t)) {
+        TFILLPAD(aMatTile, aMatTile); // TFILLPAD not support b64
+    }
     TLOAD<TileMatAData, GlobalDataSrc0>(aMatTile, src0Global);
 
     constexpr uint8_t syncID = 0;
@@ -723,6 +724,8 @@ template void launchTLOADMIX<float, 2, 1, 1, 1, 128, 128, 1, 1, 1, 128, 128, 128
 template void launchTLOADMIX<uint16_t, 0, 1, 1, 1, 63, 127, 1, 1, 1, 63, 127, 64, 128>(
     uint8_t* out, uint8_t* src0, uint8_t* src1, void* stream);
 template void launchTLOADMIX<float, 0, 1, 1, 1, 128, 128, 1, 1, 1, 128, 128, 128, 128>(
+    uint8_t* out, uint8_t* src0, uint8_t* src1, void* stream);
+template void launchTLOADMIX<uint64_t, 0, 1, 1, 1, 32, 64, 1, 1, 1, 32, 64, 32, 64>(
     uint8_t* out, uint8_t* src0, uint8_t* src1, void* stream);
 template void launchTLOADMIX<int8_t, 0, 1, 1, 1, 128, 128, 1, 1, 1, 128, 128, 128, 128>(
     uint8_t* out, uint8_t* src0, uint8_t* src1, void* stream);
