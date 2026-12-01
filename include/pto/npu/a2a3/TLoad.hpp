@@ -85,8 +85,10 @@ __tf__ PTO_INTERNAL void TLoadNDC1HWC0(
             }
         }
     } else {
-        PTO_ASSERT(dstH <= maxSupportBurst, "Fix: max support dstH is 4095!");
-        PTO_ASSERT(dstW <= UINT16_MAX, "Fix: max support dstW is UINT16_MAX!");
+        PTO_ASSERT(dstH <= maxSupportBurst, "Fix: max support dstH is 4095! dstH=%d, limit=%u.", dstH, maxSupportBurst);
+        PTO_ASSERT(
+            dstW <= UINT16_MAX, "Fix: max support dstW is UINT16_MAX! dstW=%d, limit=%lu.", dstW,
+            static_cast<unsigned long>(UINT16_MAX));
 
         uint16_t nBurst = dstH;
         uint16_t lenBurst = dstW;
@@ -116,12 +118,22 @@ PTO_INTERNAL void TLoadGm2L1Nd2nd(
 {
     PTO_ASSERT(
         gShape4 * sizeof(typename TileData::DType) % BLOCK_BYTE_SIZE == 0,
-        "The 5th dim of ND shape must be 32 bytes aligned!");
-    PTO_ASSERT(validCol == gShape4, "The validCol of TileData must be equal to the 5th dim(Shape4) of ND shape!");
+        "The 5th dimension of the ND shape must be 32-byte aligned! gShape4=%d, typeSize=%lu, blockBytes=%lu.", gShape4,
+        static_cast<unsigned long>(sizeof(typename TileData::DType)), static_cast<unsigned long>(BLOCK_BYTE_SIZE));
+    PTO_ASSERT(
+        validCol == gShape4,
+        "The validCol of TileData must be equal to the 5th dim(Shape4) of ND shape! validCol=%d, shape4=%d.", validCol,
+        gShape4);
     PTO_ASSERT(
         validRow == gShape0 * gShape1 * gShape2 * gShape3,
-        "The validRow of TileData must be equal to (Shape0 * Shape1 * Shape2 * Shape3) of ND shape!");
-    PTO_ASSERT(gShape3 < 4096, "The gshape3 (which equals nBurst) must be less than 4096 for A2/A3");
+        "The validRow of TileData must be equal to (Shape0 * Shape1 * Shape2 * Shape3) of ND shape! validRow=%d, "
+        "shapeProduct=%lu.",
+        validRow, static_cast<unsigned long>(gShape0) * gShape1 * gShape2 * gShape3);
+    PTO_ASSERT(
+        gShape3 < 4096,
+        "gShape3 (which equals nBurst) must be less than 4096 for A2/A3. gShape3=%d, "
+        "limit=4096.",
+        gShape3);
     uint16_t nBurst = gShape3;
     uint16_t lenBurst = (validCol * sizeof(typename TileData::DType)) >> SHIFT_BLOCK_BYTE;
     uint64_t gmGap = ((gStride3 - gShape4) * sizeof(typename TileData::DType)) >> SHIFT_BLOCK_BYTE;
@@ -155,12 +167,22 @@ PTO_INTERNAL void TLoadGm2L1Dn2dn(
 {
     PTO_ASSERT(
         gShape3 * sizeof(typename TileData::DType) % BLOCK_BYTE_SIZE == 0,
-        "The 4th dim of DN shape must be 32 bytes aligned!");
-    PTO_ASSERT(validRow == gShape3, "The validCol of TileData must be equal to the 4th dim(Shape3) of DN shape!");
+        "The 4th dimension of the DN shape must be 32-byte aligned! gShape3=%d, typeSize=%lu, blockBytes=%lu.", gShape3,
+        static_cast<unsigned long>(sizeof(typename TileData::DType)), static_cast<unsigned long>(BLOCK_BYTE_SIZE));
+    PTO_ASSERT(
+        validRow == gShape3,
+        "The validRow of TileData must be equal to the 4th dim(Shape3) of DN shape! validRow=%d, shape3=%d.", validRow,
+        gShape3);
     PTO_ASSERT(
         validCol == gShape0 * gShape1 * gShape2 * gShape4,
-        "The validRow of TileData must be equal to (Shape0 * Shape1 * Shape2 * Shape4) of DN shape!");
-    PTO_ASSERT(gShape4 < 4096, "The gshape4 (which equals nBurst) must be less than 4096 for A2/A3");
+        "The validCol of TileData must be equal to (Shape0 * Shape1 * Shape2 * Shape4) of DN shape! validCol=%d, "
+        "shapeProduct=%lu.",
+        validCol, static_cast<unsigned long>(gShape0) * gShape1 * gShape2 * gShape4);
+    PTO_ASSERT(
+        gShape4 < 4096,
+        "gShape4 (which equals nBurst) must be less than 4096 for A2/A3. gShape4=%d, "
+        "limit=4096.",
+        gShape4);
     uint16_t nBurst = gShape4;
     uint16_t lenBurst = (validRow * sizeof(typename TileData::DType)) >> SHIFT_BLOCK_BYTE;
     uint64_t gmGap = ((gStride4 - gShape3) * sizeof(typename TileData::DType)) >> SHIFT_BLOCK_BYTE;
@@ -236,8 +258,10 @@ __tf__ PTO_INTERNAL void TLoad5HD(
             TLoadInstrGm2L1<TileData, GlobalData>(dstAddrP, srcAddrP, nBurst, lenBurst, srcGap, 0);
         }
     } else {
-        PTO_ASSERT(dstH <= maxSupportBurst, "Fix: max support dstH is 4095!");
-        PTO_ASSERT(dstW <= UINT16_MAX, "Fix: max support dstW is UINT16_MAX!");
+        PTO_ASSERT(dstH <= maxSupportBurst, "Fix: max support dstH is 4095! dstH=%d, limit=%u.", dstH, maxSupportBurst);
+        PTO_ASSERT(
+            dstW <= UINT16_MAX, "Fix: max support dstW is UINT16_MAX! dstW=%d, limit=%lu.", dstW,
+            static_cast<unsigned long>(UINT16_MAX));
 
         uint16_t nBurst = dstH;
         uint16_t lenBurst = dstW;
@@ -285,8 +309,12 @@ __tf__ PTO_INTERNAL void TLoadFractalZ(
     } else {
         PTO_ASSERT(
             srcShape1 == dstShape1 && srcShape2 == dstShape2,
-            "Fix: layout is Fractal_Z, [srcH,srcW] && [dstH,dstW] should be same!");
-        PTO_ASSERT(dstShape3 <= UINT16_MAX, "Fix: max support dstN is UINT16_MAX!");
+            "Fix: layout is Fractal_Z, [srcH,srcW] and [dstH,dstW] should be the same! srcH=%d, dstH=%d, srcW=%d, "
+            "dstW=%d.",
+            srcShape1, dstShape1, srcShape2, dstShape2);
+        PTO_ASSERT(
+            dstShape3 <= UINT16_MAX, "Fix: max support dstN is UINT16_MAX! dstN=%d, limit=%lu.", dstShape3,
+            static_cast<unsigned long>(UINT16_MAX));
 
         uint16_t lenBurst = dstShape3;
         uint64_t gmGap = ((gStride2 - srcShape3 * c0ElemCount) * sizeof(typename TileData::DType)) >> SHIFT_BLOCK_BYTE;
@@ -381,11 +409,19 @@ __tf__ PTO_INTERNAL void TLoad5HDValid(
     constexpr uint32_t c0ElemCount = C0_SIZE_BYTE / sizeof(typename TileData::DType);
     constexpr uint32_t elemBytes = sizeof(typename TileData::DType);
 
-    PTO_ASSERT(vN > 0 && vC1 > 0 && vH > 0 && vW > 0, "Fix: ConvTile valid extents must be positive!");
-    PTO_ASSERT(vW <= dstW && vH <= dstH, "Fix: ConvTile valid W/H must not exceed the declared extent!");
+    PTO_ASSERT(
+        vN > 0 && vC1 > 0 && vH > 0 && vW > 0,
+        "Fix: ConvTile valid extents must be positive! vN=%d, vC1=%d, vH=%d, vW=%d.", vN, vC1, vH, vW);
+    PTO_ASSERT(
+        vW <= dstW && vH <= dstH,
+        "Fix: ConvTile valid W/H must not exceed the declared extent! vW=%d, dstW=%d, vH=%d, dstH=%d.", vW, dstW, vH,
+        dstH);
     PTO_ASSERT(
         gStride1 >= int64_t(vH) * vW * c0ElemCount && gStride2 >= int64_t(vW) * c0ElemCount,
-        "Fix: source stride is smaller than the valid H*W box!");
+        "Fix: source stride is smaller than the valid H*W box! gStride1=%lu, requiredStride1=%lu, gStride2=%lu, "
+        "requiredStride2=%lu.",
+        static_cast<unsigned long>(gStride1), static_cast<unsigned long>(int64_t(vH) * vW * c0ElemCount),
+        static_cast<unsigned long>(gStride2), static_cast<unsigned long>(int64_t(vW) * c0ElemCount));
 
     const int64_t gStride1Blocks = (gStride1 * elemBytes) >> SHIFT_BLOCK_BYTE;
     const int64_t gStride2Blocks = (gStride2 * elemBytes) >> SHIFT_BLOCK_BYTE;
@@ -410,7 +446,10 @@ __tf__ PTO_INTERNAL void TLoad5HDValid(
         return;
     }
 
-    PTO_ASSERT(vH <= 4095 && vW <= UINT16_MAX && dstW <= UINT16_MAX, "Fix: valid H/W exceeds the DMA range!");
+    PTO_ASSERT(
+        vH <= 4095 && vW <= UINT16_MAX && dstW <= UINT16_MAX,
+        "Fix: valid H/W exceeds the DMA range! vH=%d, vW=%d, dstW=%d, limit=%lu.", vH, vW, dstW,
+        static_cast<unsigned long>(UINT16_MAX));
     const uint16_t nBurst = static_cast<uint16_t>(vH);
     const uint16_t lenBurst = static_cast<uint16_t>(vW);
     const uint64_t gmGap = static_cast<uint64_t>(gStride2Blocks - vW);
@@ -434,11 +473,20 @@ __tf__ PTO_INTERNAL void TLoadNDC1HWC0Valid(
     constexpr uint32_t c0ElemCount = C0_SIZE_BYTE / sizeof(typename TileData::DType);
     constexpr uint32_t elemBytes = sizeof(typename TileData::DType);
 
-    PTO_ASSERT(vN > 0 && vD > 0 && vC1 > 0 && vH > 0 && vW > 0, "Fix: ConvTile valid extents must be positive!");
-    PTO_ASSERT(vW <= dstW && vH <= dstH && vD <= dstD && vC1 <= dstC1, "Fix: valid extent exceeds declared!");
+    PTO_ASSERT(
+        vN > 0 && vD > 0 && vC1 > 0 && vH > 0 && vW > 0,
+        "Fix: ConvTile valid extents must be positive! vN=%d, vD=%d, vC1=%d, vH=%d, vW=%d.", vN, vD, vC1, vH, vW);
+    PTO_ASSERT(
+        vW <= dstW && vH <= dstH && vD <= dstD && vC1 <= dstC1,
+        "Fix: valid extents must not exceed the declared extents! vW=%d, dstW=%d, vH=%d, dstH=%d, vD=%d, dstD=%d, "
+        "vC1=%d, dstC1=%d.",
+        vW, dstW, vH, dstH, vD, dstD, vC1, dstC1);
     PTO_ASSERT(
         gStride2 >= int64_t(vH) * vW * c0ElemCount && gStride3 >= int64_t(vW) * c0ElemCount,
-        "Fix: source stride is smaller than the valid H*W box!");
+        "Fix: source stride is smaller than the valid H*W box! gStride2=%lu, requiredStride2=%lu, gStride3=%lu, "
+        "requiredStride3=%lu.",
+        static_cast<unsigned long>(gStride2), static_cast<unsigned long>(int64_t(vH) * vW * c0ElemCount),
+        static_cast<unsigned long>(gStride3), static_cast<unsigned long>(int64_t(vW) * c0ElemCount));
 
     const int64_t gStride2Blocks = (gStride2 * elemBytes) >> SHIFT_BLOCK_BYTE;
     const int64_t gStride3Blocks = (gStride3 * elemBytes) >> SHIFT_BLOCK_BYTE;
@@ -467,7 +515,10 @@ __tf__ PTO_INTERNAL void TLoadNDC1HWC0Valid(
         return;
     }
 
-    PTO_ASSERT(vH <= 4095 && vW <= UINT16_MAX && dstW <= UINT16_MAX, "Fix: valid H/W exceeds the DMA range!");
+    PTO_ASSERT(
+        vH <= 4095 && vW <= UINT16_MAX && dstW <= UINT16_MAX,
+        "Fix: valid H/W exceeds the DMA range! vH=%d, vW=%d, dstW=%d, limit=%lu.", vH, vW, dstW,
+        static_cast<unsigned long>(UINT16_MAX));
     const uint16_t nBurst = static_cast<uint16_t>(vH);
     const uint16_t lenBurst = static_cast<uint16_t>(vW);
     const uint64_t gmGap = static_cast<uint64_t>(gStride3Blocks - vW);
@@ -500,11 +551,22 @@ __tf__ PTO_INTERNAL void TLoadFractalZ4DValid(
 
     __cbuf__ typename TileData::DType* dstAddr = (__cbuf__ typename TileData::DType*)__cce_get_tile_ptr(dst);
 
-    PTO_ASSERT(v0 > 0 && v1 > 0 && v2 > 0, "Fix: ConvTile valid extents must be positive!");
-    PTO_ASSERT(v1 <= dstD1 && v2 <= dstD2, "Fix: ConvTile valid N1/N0 must not exceed the declared extent!");
-    PTO_ASSERT(v3 == dstD3 && dstD3 == int(c0ElemCount), "Fix: valid C0 must stay the full 32-byte C0 block!");
-    PTO_ASSERT(v1 <= UINT16_MAX && v2 <= UINT16_MAX, "Fix: valid N1/N0 exceeds the DMA range!");
-    PTO_ASSERT(gStride2 >= int64_t(v2) * c0ElemCount, "Fix: source stride is smaller than the valid N0 box!");
+    PTO_ASSERT(
+        v0 > 0 && v1 > 0 && v2 > 0, "Fix: ConvTile valid extents must be positive! v0=%d, v1=%d, v2=%d.", v0, v1, v2);
+    PTO_ASSERT(
+        v1 <= dstD1 && v2 <= dstD2,
+        "Fix: ConvTile valid N1/N0 must not exceed the declared extent! v1=%d, dstD1=%d, v2=%d, dstD2=%d.", v1, dstD1,
+        v2, dstD2);
+    PTO_ASSERT(
+        v3 == dstD3 && dstD3 == int(c0ElemCount),
+        "Fix: valid C0 must equal the full 32-byte C0 block! vC0=%d, dstC0=%d, expectedC0=%u.", v3, dstD3, c0ElemCount);
+    PTO_ASSERT(
+        v1 <= UINT16_MAX && v2 <= UINT16_MAX, "Fix: valid N1/N0 exceeds the DMA range! v1=%d, v2=%d, limit=%lu.", v1,
+        v2, static_cast<unsigned long>(UINT16_MAX));
+    PTO_ASSERT(
+        gStride2 >= int64_t(v2) * c0ElemCount,
+        "Fix: source stride is smaller than the valid N0 box! gStride2=%lu, requiredStride=%lu.",
+        static_cast<unsigned long>(gStride2), static_cast<unsigned long>(int64_t(v2) * c0ElemCount));
 
     const int64_t gStride2Blocks = (gStride2 * elemBytes) >> SHIFT_BLOCK_BYTE;
     const int64_t declPlaneElems = int64_t(dstD1) * dstD2 * c0ElemCount;
@@ -529,11 +591,26 @@ __tf__ PTO_INTERNAL void TLoadFractalZ5DValid(
     constexpr uint32_t c0ElemCount = C0_SIZE_BYTE / sizeof(typename TileData::DType);
     constexpr uint32_t elemBytes = sizeof(typename TileData::DType);
 
-    PTO_ASSERT(vC1 > 0 && vH > 0 && vW > 0 && vN > 0, "Fix: ConvTile valid extents must be positive!");
-    PTO_ASSERT(vH <= dstH && vW <= dstW && vN <= dstN, "Fix: ConvTile valid H/W/N must not exceed declared!");
-    PTO_ASSERT(vC0 == dstC0 && dstC0 == int(c0ElemCount), "Fix: valid C0 must stay the full 32-byte C0 block!");
-    PTO_ASSERT(vW <= UINT16_MAX && vN <= UINT16_MAX && dstN <= UINT16_MAX, "Fix: valid W/N exceeds the DMA range!");
-    PTO_ASSERT(gStride2 >= int64_t(vN) * c0ElemCount, "Fix: source stride is smaller than the valid N box!");
+    PTO_ASSERT(
+        vC1 > 0 && vH > 0 && vW > 0 && vN > 0,
+        "Fix: ConvTile valid extents must be positive! vC1=%d, vH=%d, vW=%d, vN=%d.", vC1, vH, vW, vN);
+    PTO_ASSERT(
+        vH <= dstH && vW <= dstW && vN <= dstN,
+        "Fix: ConvTile valid H/W/N must not exceed the declared extents! vH=%d, dstH=%d, vW=%d, dstW=%d, vN=%d, "
+        "dstN=%d.",
+        vH, dstH, vW, dstW, vN, dstN);
+    PTO_ASSERT(
+        vC0 == dstC0 && dstC0 == int(c0ElemCount),
+        "Fix: valid C0 must equal the full 32-byte C0 block! vC0=%d, dstC0=%d, expectedC0=%u.", vC0, dstC0,
+        c0ElemCount);
+    PTO_ASSERT(
+        vW <= UINT16_MAX && vN <= UINT16_MAX && dstN <= UINT16_MAX,
+        "Fix: valid W/N exceeds the DMA range! vW=%d, vN=%d, dstN=%d, limit=%lu.", vW, vN, dstN,
+        static_cast<unsigned long>(UINT16_MAX));
+    PTO_ASSERT(
+        gStride2 >= int64_t(vN) * c0ElemCount,
+        "Fix: source stride is smaller than the valid N box! gStride2=%lu, requiredStride=%lu.",
+        static_cast<unsigned long>(gStride2), static_cast<unsigned long>(int64_t(vN) * c0ElemCount));
 
     const int64_t gStride2Blocks = (gStride2 * elemBytes) >> SHIFT_BLOCK_BYTE;
     const int64_t declHPitch = int64_t(dstW) * dstN * dstC0;
@@ -562,7 +639,10 @@ PTO_INTERNAL void TLOAD_CONVTILE_VALID_IMPL(TileData& dst, typename GlobalData::
     constexpr uint32_t c0ElemCount = C0_SIZE_BYTE / sizeof(typename TileData::DType);
     if constexpr (GlobalData::layout == pto::Layout::NC1HWC0) {
         if constexpr (TileData::totalDimCount >= 5) {
-            PTO_ASSERT(dst.GetValidShape(4) == int(c0ElemCount), "Fix: valid C0 must stay the full 32-byte C0 block!");
+            PTO_ASSERT(
+                dst.GetValidShape(4) == int(c0ElemCount),
+                "Fix: valid C0 must equal the full 32-byte C0 block! validC0=%d, expectedC0=%u.", dst.GetValidShape(4),
+                c0ElemCount);
         }
         TLoad5HDValid<TileData, GlobalData>(
             dst.data(), srcAddr, src.GetStride(0), src.GetStride(1), src.GetStride(2), dst.GetShape(1), dst.GetShape(2),
@@ -582,7 +662,10 @@ PTO_INTERNAL void TLOAD_CONVTILE_VALID_IMPL(TileData& dst, typename GlobalData::
         }
     } else if constexpr (GlobalData::layout == pto::Layout::NDC1HWC0) {
         if constexpr (TileData::totalDimCount >= 6) {
-            PTO_ASSERT(dst.GetValidShape(5) == int(c0ElemCount), "Fix: valid C0 must stay the full 32-byte C0 block!");
+            PTO_ASSERT(
+                dst.GetValidShape(5) == int(c0ElemCount),
+                "Fix: valid C0 must equal the full 32-byte C0 block! validC0=%d, expectedC0=%u.", dst.GetValidShape(5),
+                c0ElemCount);
         }
         TLoadNDC1HWC0Valid<TileData, GlobalData>(
             dst.data(), srcAddr, src.GetStride(0), src.GetStride(1), src.GetStride(2), src.GetStride(3),

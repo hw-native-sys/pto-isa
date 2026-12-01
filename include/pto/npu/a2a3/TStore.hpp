@@ -37,14 +37,20 @@ PTO_INTERNAL void TStoreAccNz2nz(
     int gShape2, int gShape3, int gShape4, int gStride0, int gStride1, int gStride2, int gStride3, int gStride4,
     int validRow, int validCol)
 {
-    PTO_ASSERT(validRow == gShape2 * gShape3, "The validRow of TileData must be equal to Shape2 * Shape3 of NZ shape!");
+    PTO_ASSERT(
+        validRow == gShape2 * gShape3,
+        "The validRow of TileData must be equal to Shape2 * Shape3 of NZ shape! validRow=%d, shapeProduct=%lu.",
+        validRow, static_cast<unsigned long>(gShape2) * gShape3);
     PTO_ASSERT(
         validCol == gShape0 * gShape1 * gShape4,
-        "The validCol of TileData must be equal to Shape0 * Shape1 * Shape4 of NZ shape!");
+        "The validCol of TileData must be equal to Shape0 * Shape1 * Shape4 of NZ shape! validCol=%d, "
+        "shapeProduct=%lu.",
+        validCol, static_cast<unsigned long>(gShape0) * gShape1 * gShape4);
     PTO_ASSERT(
         validRow >= 1 && validRow <= 65535 && validCol % 16 == 0,
         "When GlobalData is NZ format, the range of validRow is [1, 65535] and validCol must be an integer multiple of "
-        "16.");
+        "16. validRow=%d, validCol=%d.",
+        validRow, validCol);
 
     static_assert(
         GlobalData::staticShape[3] == FRACTAL_NZ_ROW,
@@ -162,12 +168,18 @@ PTO_INTERNAL void CheckAcc2gm(GlobalData& dst, TileData& src)
         "When GlobalData is ND format, the range of Rows is [1, 8192]."
         "When GlobalData is NZ or NC1HWC0 or NDC1HWC0 format, the range of Rows is [1, 65535] and Cols "
         "must be an integer multiple of 16.");
-    PTO_ASSERT(src.GetValidCol() >= 1 && src.GetValidCol() <= 4095, "The range of validCol is [1, 4095].");
+    PTO_ASSERT(
+        src.GetValidCol() >= 1 && src.GetValidCol() <= 4095,
+        "The range of validCol is [1, 4095]. validCol=%d, limit=4095.", src.GetValidCol());
     PTO_ASSERT(
         dst.GetShape(GlobalTensorDim::DIM_0) > 0 && dst.GetShape(GlobalTensorDim::DIM_1) > 0 &&
             dst.GetShape(GlobalTensorDim::DIM_2) > 0 && dst.GetShape(GlobalTensorDim::DIM_3) > 0 &&
             dst.GetShape(GlobalTensorDim::DIM_4) > 0 && src.GetValidRow() > 0 && src.GetValidCol() > 0,
-        "The shape of src and dst must be greater than 0!");
+        "The shapes of src and dst must be greater than 0! shape0=%d, shape1=%d, shape2=%d, shape3=%d, shape4=%d, "
+        "validRow=%d, validCol=%d.",
+        dst.GetShape(GlobalTensorDim::DIM_0), dst.GetShape(GlobalTensorDim::DIM_1),
+        dst.GetShape(GlobalTensorDim::DIM_2), dst.GetShape(GlobalTensorDim::DIM_3),
+        dst.GetShape(GlobalTensorDim::DIM_4), src.GetValidRow(), src.GetValidCol());
 }
 
 // -----------------------------------------------------------------------------
@@ -204,7 +216,10 @@ PTO_INTERNAL void TStoreInstrUbToGm(
     typename GlobalData::DType* dst, __ubuf__ typename TileData::DType* src, uint16_t nBurst, uint32_t lenBurstBlocks,
     uint32_t ubGapBlocks, uint64_t gmGapBlocks)
 {
-    PTO_ASSERT(gmGapBlocks <= (uint64_t(UINT32_MAX) >> SHIFT_BLOCK_BYTE), "Fix: GM gap exceeds the UB->GM DMA range!");
+    PTO_ASSERT(
+        gmGapBlocks <= (uint64_t(UINT32_MAX) >> SHIFT_BLOCK_BYTE),
+        "Fix: GM gap exceeds the UB->GM DMA range! gmGapBlocks=%lu, limit=%lu.",
+        static_cast<unsigned long>(gmGapBlocks), static_cast<unsigned long>(uint64_t(UINT32_MAX) >> SHIFT_BLOCK_BYTE));
     const uint32_t lenBurst = lenBurstBlocks << SHIFT_BLOCK_BYTE;
     const uint32_t gmGap = static_cast<uint32_t>(gmGapBlocks << SHIFT_BLOCK_BYTE);
     if constexpr (sizeof(typename TileData::DType) == 1) {
@@ -268,8 +283,14 @@ PTO_INTERNAL void CheckConvTileDataStore(GlobalData& dst, TileData& src)
             PTO_ASSERT(
                 src.GetShape(GlobalTensorDim::DIM_1) == dst.GetShape(GlobalTensorDim::DIM_1) &&
                     src.GetShape(GlobalTensorDim::DIM_2) == dst.GetShape(GlobalTensorDim::DIM_2),
-                "Fix: layout is Fractal_Z, [srcH,srcW] && [dstH,dstW] should be same!");
-            PTO_ASSERT(dst.GetShape(GlobalTensorDim::DIM_3) <= UINT16_MAX, "Fix: max support dstN is UINT16_MAX!");
+                "Fix: layout is Fractal_Z, [srcH,srcW] and [dstH,dstW] should be the same! srcH=%d, dstH=%d, "
+                "srcW=%d, dstW=%d.",
+                src.GetShape(GlobalTensorDim::DIM_1), dst.GetShape(GlobalTensorDim::DIM_1),
+                src.GetShape(GlobalTensorDim::DIM_2), dst.GetShape(GlobalTensorDim::DIM_2));
+            PTO_ASSERT(
+                dst.GetShape(GlobalTensorDim::DIM_3) <= UINT16_MAX,
+                "Fix: max support dstN is UINT16_MAX! dstN=%d, limit=%lu.", dst.GetShape(GlobalTensorDim::DIM_3),
+                static_cast<unsigned long>(UINT16_MAX));
         }
     }
 }
@@ -282,12 +303,20 @@ PTO_INTERNAL void TStore5HDValidBody(
     constexpr uint32_t c0ElemCount = C0_SIZE_BYTE / sizeof(typename TileData::DType);
     constexpr uint32_t elemBytes = sizeof(typename TileData::DType);
 
-    PTO_ASSERT(vN > 0 && vC1 > 0 && vH > 0 && vW > 0, "Fix: ConvTile valid extents must be positive!");
     PTO_ASSERT(
-        vW <= srcW && vH <= srcH && vC1 <= srcC1, "Fix: ConvTile valid W/H/C1 must not exceed the declared extent!");
+        vN > 0 && vC1 > 0 && vH > 0 && vW > 0,
+        "Fix: ConvTile valid extents must be positive! vN=%d, vC1=%d, vH=%d, vW=%d.", vN, vC1, vH, vW);
+    PTO_ASSERT(
+        vW <= srcW && vH <= srcH && vC1 <= srcC1,
+        "Fix: ConvTile valid W/H/C1 must not exceed the declared extent! vW=%d, srcW=%d, vH=%d, srcH=%d, vC1=%d, "
+        "srcC1=%d.",
+        vW, srcW, vH, srcH, vC1, srcC1);
     PTO_ASSERT(
         gStride1 >= int64_t(vH) * vW * c0ElemCount && gStride2 >= int64_t(vW) * c0ElemCount,
-        "Fix: destination stride is smaller than the valid H*W box!");
+        "Fix: destination stride is smaller than the valid H*W box! gStride1=%lu, requiredStride1=%lu, "
+        "gStride2=%lu, requiredStride2=%lu.",
+        static_cast<unsigned long>(gStride1), static_cast<unsigned long>(int64_t(vH) * vW * c0ElemCount),
+        static_cast<unsigned long>(gStride2), static_cast<unsigned long>(int64_t(vW) * c0ElemCount));
 
     const int64_t gStride1Blocks = (gStride1 * elemBytes) >> SHIFT_BLOCK_BYTE;
     const int64_t gStride2Blocks = (gStride2 * elemBytes) >> SHIFT_BLOCK_BYTE;
@@ -312,7 +341,10 @@ PTO_INTERNAL void TStore5HDValidBody(
         return;
     }
 
-    PTO_ASSERT(vH <= 4095 && vW <= UINT16_MAX && srcW <= UINT16_MAX, "Fix: valid H/W exceeds the DMA range!");
+    PTO_ASSERT(
+        vH <= 4095 && vW <= UINT16_MAX && srcW <= UINT16_MAX,
+        "Fix: valid H/W exceeds the DMA range! vH=%d, vW=%d, srcW=%d, limit=%lu.", vH, vW, srcW,
+        static_cast<unsigned long>(UINT16_MAX));
     const uint16_t nBurst = static_cast<uint16_t>(vH);
     const uint16_t lenBurst = static_cast<uint16_t>(vW);
     const uint16_t l1Gap = static_cast<uint16_t>(srcW - vW);
@@ -351,11 +383,20 @@ PTO_INTERNAL void TStoreNDC1HWC0ValidBody(
     constexpr uint32_t c0ElemCount = C0_SIZE_BYTE / sizeof(typename TileData::DType);
     constexpr uint32_t elemBytes = sizeof(typename TileData::DType);
 
-    PTO_ASSERT(vN > 0 && vD > 0 && vC1 > 0 && vH > 0 && vW > 0, "Fix: ConvTile valid extents must be positive!");
-    PTO_ASSERT(vW <= srcW && vH <= srcH && vD <= srcD && vC1 <= srcC1, "Fix: valid extent exceeds declared!");
+    PTO_ASSERT(
+        vN > 0 && vD > 0 && vC1 > 0 && vH > 0 && vW > 0,
+        "Fix: ConvTile valid extents must be positive! vN=%d, vD=%d, vC1=%d, vH=%d, vW=%d.", vN, vD, vC1, vH, vW);
+    PTO_ASSERT(
+        vW <= srcW && vH <= srcH && vD <= srcD && vC1 <= srcC1,
+        "Fix: valid extents must not exceed the declared extents! vW=%d, srcW=%d, vH=%d, srcH=%d, vD=%d, srcD=%d, "
+        "vC1=%d, srcC1=%d.",
+        vW, srcW, vH, srcH, vD, srcD, vC1, srcC1);
     PTO_ASSERT(
         gStride2 >= int64_t(vH) * vW * c0ElemCount && gStride3 >= int64_t(vW) * c0ElemCount,
-        "Fix: destination stride is smaller than the valid H*W box!");
+        "Fix: destination stride is smaller than the valid H*W box! gStride2=%lu, requiredStride2=%lu, "
+        "gStride3=%lu, requiredStride3=%lu.",
+        static_cast<unsigned long>(gStride2), static_cast<unsigned long>(int64_t(vH) * vW * c0ElemCount),
+        static_cast<unsigned long>(gStride3), static_cast<unsigned long>(int64_t(vW) * c0ElemCount));
 
     const int64_t gStride2Blocks = (gStride2 * elemBytes) >> SHIFT_BLOCK_BYTE;
     const int64_t gStride3Blocks = (gStride3 * elemBytes) >> SHIFT_BLOCK_BYTE;
@@ -384,7 +425,10 @@ PTO_INTERNAL void TStoreNDC1HWC0ValidBody(
         return;
     }
 
-    PTO_ASSERT(vH <= 4095 && vW <= UINT16_MAX && srcW <= UINT16_MAX, "Fix: valid H/W exceeds the DMA range!");
+    PTO_ASSERT(
+        vH <= 4095 && vW <= UINT16_MAX && srcW <= UINT16_MAX,
+        "Fix: valid H/W exceeds the DMA range! vH=%d, vW=%d, srcW=%d, limit=%lu.", vH, vW, srcW,
+        static_cast<unsigned long>(UINT16_MAX));
     const uint16_t nBurst = static_cast<uint16_t>(vH);
     const uint16_t lenBurst = static_cast<uint16_t>(vW);
     const uint16_t l1Gap = static_cast<uint16_t>(srcW - vW);
@@ -433,14 +477,25 @@ PTO_INTERNAL void TStoreFractalZ4DValidBody(
         GlobalData::staticShape[3] == FRACTAL_NZ_ROW && GlobalData::staticShape[4] == c0ElemCount,
         "Fix: The GlobalTensor last 2 dim must be static and satisfy [16, 32 / sizeof(DataType)]");
 
-    PTO_ASSERT(v0 > 0 && v1 > 0 && v2 > 0, "Fix: ConvTile valid extents must be positive!");
-    PTO_ASSERT(v1 <= srcD1 && v2 <= srcD2, "Fix: ConvTile valid N1/N0 must not exceed the declared extent!");
-    PTO_ASSERT(v3 == srcD3 && srcD3 == int(c0ElemCount), "Fix: valid C0 must stay the full 32-byte C0 block!");
-    PTO_ASSERT(v1 <= UINT16_MAX && v2 <= UINT16_MAX, "Fix: valid N1/N0 exceeds the DMA range!");
+    PTO_ASSERT(
+        v0 > 0 && v1 > 0 && v2 > 0, "Fix: ConvTile valid extents must be positive! v0=%d, v1=%d, v2=%d.", v0, v1, v2);
+    PTO_ASSERT(
+        v1 <= srcD1 && v2 <= srcD2,
+        "Fix: ConvTile valid N1/N0 must not exceed the declared extent! v1=%d, srcD1=%d, v2=%d, srcD2=%d.", v1, srcD1,
+        v2, srcD2);
+    PTO_ASSERT(
+        v3 == srcD3 && srcD3 == int(c0ElemCount),
+        "Fix: valid C0 must equal the full 32-byte C0 block! vC0=%d, srcC0=%d, expectedC0=%u.", v3, srcD3, c0ElemCount);
+    PTO_ASSERT(
+        v1 <= UINT16_MAX && v2 <= UINT16_MAX, "Fix: valid N1/N0 exceeds the DMA range! v1=%d, v2=%d, limit=%lu.", v1,
+        v2, static_cast<unsigned long>(UINT16_MAX));
     if constexpr (Ub) {
-        PTO_ASSERT(v1 <= 4095, "Fix: valid N1 exceeds the UB->GM DMA burst count range!");
+        PTO_ASSERT(v1 <= 4095, "Fix: valid N1 exceeds the UB->GM DMA burst count range! v1=%d, limit=4095.", v1);
     }
-    PTO_ASSERT(gStride2 >= int64_t(v2) * c0ElemCount, "Fix: destination stride is smaller than the valid N0 box!");
+    PTO_ASSERT(
+        gStride2 >= int64_t(v2) * c0ElemCount,
+        "Fix: destination stride is smaller than the valid N0 box! gStride2=%lu, requiredStride=%lu.",
+        static_cast<unsigned long>(gStride2), static_cast<unsigned long>(int64_t(v2) * c0ElemCount));
 
     const int64_t gStride2Blocks = (gStride2 * elemBytes) >> SHIFT_BLOCK_BYTE;
     const int64_t declPlaneElems = int64_t(srcD1) * srcD2 * c0ElemCount;
@@ -478,11 +533,27 @@ PTO_INTERNAL void TStoreFractalZ5DValidBody(
     constexpr uint32_t c0ElemCount = C0_SIZE_BYTE / sizeof(typename TileData::DType);
     constexpr uint32_t elemBytes = sizeof(typename TileData::DType);
 
-    PTO_ASSERT(vC1 > 0 && vH > 0 && vW > 0 && vN > 0, "Fix: ConvTile valid extents must be positive!");
-    PTO_ASSERT(vC1 <= srcC1 && vH <= srcH && vW <= srcW && vN <= srcN, "Fix: ConvTile valid extents exceed declared!");
-    PTO_ASSERT(vC0 == srcC0 && srcC0 == int(c0ElemCount), "Fix: valid C0 must stay the full 32-byte C0 block!");
-    PTO_ASSERT(vW <= UINT16_MAX && vN <= UINT16_MAX && srcN <= UINT16_MAX, "Fix: valid W/N exceeds the DMA range!");
-    PTO_ASSERT(gStride2 >= int64_t(vN) * c0ElemCount, "Fix: destination stride is smaller than the valid N box!");
+    PTO_ASSERT(
+        vC1 > 0 && vH > 0 && vW > 0 && vN > 0,
+        "Fix: ConvTile valid extents must be positive! vC1=%d, vH=%d, vW=%d, vN=%d.", vC1, vH, vW, vN);
+    PTO_ASSERT(
+        vC1 <= srcC1 && vH <= srcH && vW <= srcW && vN <= srcN,
+        "Fix: ConvTile valid extents must not exceed the declared extents! vC1=%d, srcC1=%d, vH=%d, srcH=%d, vW=%d, "
+        "srcW=%d, vN=%d, "
+        "srcN=%d.",
+        vC1, srcC1, vH, srcH, vW, srcW, vN, srcN);
+    PTO_ASSERT(
+        vC0 == srcC0 && srcC0 == int(c0ElemCount),
+        "Fix: valid C0 must equal the full 32-byte C0 block! vC0=%d, srcC0=%d, expectedC0=%u.", vC0, srcC0,
+        c0ElemCount);
+    PTO_ASSERT(
+        vW <= UINT16_MAX && vN <= UINT16_MAX && srcN <= UINT16_MAX,
+        "Fix: valid W/N exceeds the DMA range! vW=%d, vN=%d, srcN=%d, limit=%lu.", vW, vN, srcN,
+        static_cast<unsigned long>(UINT16_MAX));
+    PTO_ASSERT(
+        gStride2 >= int64_t(vN) * c0ElemCount,
+        "Fix: destination stride is smaller than the valid N box! gStride2=%lu, requiredStride=%lu.",
+        static_cast<unsigned long>(gStride2), static_cast<unsigned long>(int64_t(vN) * c0ElemCount));
 
     const int64_t gStride2Blocks = (gStride2 * elemBytes) >> SHIFT_BLOCK_BYTE;
     const int64_t declHPitch = int64_t(srcW) * srcN * srcC0;
@@ -534,7 +605,10 @@ PTO_INTERNAL void TSTORE_CONVTILE_IMPL(GlobalData& dst, TileData& src)
     }
     if constexpr (GlobalData::layout == pto::Layout::NC1HWC0) {
         if constexpr (TileData::totalDimCount >= 5) {
-            PTO_ASSERT(src.GetValidShape(4) == int(c0ElemCount), "Fix: valid C0 must stay the full 32-byte C0 block!");
+            PTO_ASSERT(
+                src.GetValidShape(4) == int(c0ElemCount),
+                "Fix: valid C0 must equal the full 32-byte C0 block! validC0=%d, expectedC0=%u.", src.GetValidShape(4),
+                c0ElemCount);
         }
         TStore5HDValid<GlobalData, TileData>(
             dst.data(), src.data(), dst.GetStride(0), dst.GetStride(1), dst.GetStride(2), src.GetShape(1),
@@ -555,7 +629,10 @@ PTO_INTERNAL void TSTORE_CONVTILE_IMPL(GlobalData& dst, TileData& src)
         }
     } else {
         if constexpr (TileData::totalDimCount >= 6) {
-            PTO_ASSERT(src.GetValidShape(5) == int(c0ElemCount), "Fix: valid C0 must stay the full 32-byte C0 block!");
+            PTO_ASSERT(
+                src.GetValidShape(5) == int(c0ElemCount),
+                "Fix: valid C0 must equal the full 32-byte C0 block! validC0=%d, expectedC0=%u.", src.GetValidShape(5),
+                c0ElemCount);
         }
         TStoreNDC1HWC0Valid<GlobalData, TileData>(
             dst.data(), src.data(), dst.GetStride(0), dst.GetStride(1), dst.GetStride(2), dst.GetStride(3),
@@ -582,7 +659,12 @@ PTO_INTERNAL void TSTORE_IMPL(GlobalData& dst, TileData& src)
             dst.GetShape(GlobalTensorDim::DIM_0) > 0 && dst.GetShape(GlobalTensorDim::DIM_1) > 0 &&
                 dst.GetShape(GlobalTensorDim::DIM_2) > 0 && dst.GetShape(GlobalTensorDim::DIM_3) > 0 &&
                 dst.GetShape(GlobalTensorDim::DIM_4) > 0 && src.GetValidRow() > 0 && src.GetValidCol() > 0,
-            "The shape of src and dst must be greater than 0!");
+            "The shapes of src and dst must be greater than 0! shape0=%d, shape1=%d, shape2=%d, shape3=%d, "
+            "shape4=%d, "
+            "validRow=%d, validCol=%d.",
+            dst.GetShape(GlobalTensorDim::DIM_0), dst.GetShape(GlobalTensorDim::DIM_1),
+            dst.GetShape(GlobalTensorDim::DIM_2), dst.GetShape(GlobalTensorDim::DIM_3),
+            dst.GetShape(GlobalTensorDim::DIM_4), src.GetValidRow(), src.GetValidCol());
         if constexpr (currentAtomicType == AtomicType::AtomicAdd) {
             SetAtomicAdd<typename GlobalData::DType>();
         }

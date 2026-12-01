@@ -125,11 +125,17 @@ PTO_INTERNAL void CheckStaticMad()
 PTO_INTERNAL void CheckDynamicMad(uint16_t aMatrixRow, uint16_t aMatrixCol, uint16_t bMatrixCol)
 {
     PTO_ASSERT(
-        aMatrixRow >= 1 && aMatrixRow <= MMAD_MAX_SUPPORT_LENGTH, "ERROR: The range of valid aMatrixRow is [1, 4095].");
+        aMatrixRow >= 1 && aMatrixRow <= MMAD_MAX_SUPPORT_LENGTH,
+        "ERROR: The range of valid aMatrixRow is [1, 4095]. aMatrixRow=%u, limit=%u.", aMatrixRow,
+        MMAD_MAX_SUPPORT_LENGTH);
     PTO_ASSERT(
-        aMatrixCol >= 1 && aMatrixCol <= MMAD_MAX_SUPPORT_LENGTH, "ERROR: The range of valid aMatrixCol is [1, 4095].");
+        aMatrixCol >= 1 && aMatrixCol <= MMAD_MAX_SUPPORT_LENGTH,
+        "ERROR: The range of valid aMatrixCol is [1, 4095]. aMatrixCol=%u, limit=%u.", aMatrixCol,
+        MMAD_MAX_SUPPORT_LENGTH);
     PTO_ASSERT(
-        bMatrixCol >= 1 && bMatrixCol <= MMAD_MAX_SUPPORT_LENGTH, "ERROR: The range of valid bMatrixCol is [1, 4095].");
+        bMatrixCol >= 1 && bMatrixCol <= MMAD_MAX_SUPPORT_LENGTH,
+        "ERROR: The range of valid bMatrixCol is [1, 4095]. bMatrixCol=%u, limit=%u.", bMatrixCol,
+        MMAD_MAX_SUPPORT_LENGTH);
 }
 
 template <AccPhase Phase = AccPhase::Unspecified, typename TileRes, typename TileLeft, typename TileRight>
@@ -139,8 +145,12 @@ PTO_INTERNAL void TGEMV_IMPL(TileRes& cMatrix, TileLeft& aMatrix, TileRight& bMa
     uint16_t k = bMatrix.GetValidRow();
     uint16_t n = bMatrix.GetValidCol();
     bool kDirectionAlign = GetKDirectionAlign(aMatrix, bMatrix);
-    PTO_ASSERT(k >= 1 && k <= MMAD_MAX_SUPPORT_LENGTH, "ERROR: The range of valid aMatrixCol is [1, 4095].");
-    PTO_ASSERT(n >= 1 && n <= MMAD_MAX_SUPPORT_LENGTH, "ERROR: The range of valid bMatrixCol is [1, 4095].");
+    PTO_ASSERT(
+        k >= 1 && k <= MMAD_MAX_SUPPORT_LENGTH,
+        "ERROR: The range of valid aMatrixCol is [1, 4095]. aMatrixCol=%u, limit=%u.", k, MMAD_MAX_SUPPORT_LENGTH);
+    PTO_ASSERT(
+        n >= 1 && n <= MMAD_MAX_SUPPORT_LENGTH,
+        "ERROR: The range of valid bMatrixCol is [1, 4095]. bMatrixCol=%u, limit=%u.", n, MMAD_MAX_SUPPORT_LENGTH);
 
     TMatmul<Phase, TileRes, TileLeft, TileRight, false, true, true>(
         cMatrix.data(), aMatrix.data(), bMatrix.data(), 1, k, n, kDirectionAlign);
@@ -152,12 +162,17 @@ PTO_INTERNAL void TGEMV_ACC_IMPL(TileRes& cOutMatrix, TileRes& cInMatrix, TileLe
     CheckStaticMad<TileRes, TileLeft, TileRight, 1>();
     PTO_ASSERT(
         cOutMatrix.data() == cInMatrix.data(),
-        "TGEMV_ACC: cOutMatrix and cInMatrix must reference the same accumulator tile.");
+        "TGEMV_ACC: cOutMatrix and cInMatrix must reference the same accumulator tile. sameAddress=%u.",
+        cOutMatrix.data() == cInMatrix.data());
     uint16_t k = bMatrix.GetValidRow();
     uint16_t n = bMatrix.GetValidCol();
     bool kDirectionAlign = GetKDirectionAlign(aMatrix, bMatrix);
-    PTO_ASSERT(k >= 1 && k <= MMAD_MAX_SUPPORT_LENGTH, "ERROR: The range of valid aMatrixCol is [1, 4095].");
-    PTO_ASSERT(n >= 1 && n <= MMAD_MAX_SUPPORT_LENGTH, "ERROR: The range of valid bMatrixCol is [1, 4095].");
+    PTO_ASSERT(
+        k >= 1 && k <= MMAD_MAX_SUPPORT_LENGTH,
+        "ERROR: The range of valid aMatrixCol is [1, 4095]. aMatrixCol=%u, limit=%u.", k, MMAD_MAX_SUPPORT_LENGTH);
+    PTO_ASSERT(
+        n >= 1 && n <= MMAD_MAX_SUPPORT_LENGTH,
+        "ERROR: The range of valid bMatrixCol is [1, 4095]. bMatrixCol=%u, limit=%u.", n, MMAD_MAX_SUPPORT_LENGTH);
 
     TMatmul<Phase, TileRes, TileLeft, TileRight, false, false, true>(
         cOutMatrix.data(), aMatrix.data(), bMatrix.data(), 1, k, n, kDirectionAlign);
@@ -175,8 +190,12 @@ PTO_INTERNAL void TGEMV_BIAS_IMPL(TileRes& cMatrix, TileLeft& aMatrix, TileRight
     uint16_t n = bMatrix.GetValidCol();
     bool kDirectionAlign = GetKDirectionAlign(aMatrix, bMatrix);
 
-    PTO_ASSERT(k >= 1 && k <= MMAD_MAX_SUPPORT_LENGTH, "ERROR: The range of valid aMatrixCol is [1, 4095].");
-    PTO_ASSERT(n >= 1 && n <= MMAD_MAX_SUPPORT_LENGTH, "ERROR: The range of valid bMatrixCol is [1, 4095].");
+    PTO_ASSERT(
+        k >= 1 && k <= MMAD_MAX_SUPPORT_LENGTH,
+        "ERROR: The range of valid aMatrixCol is [1, 4095]. aMatrixCol=%u, limit=%u.", k, MMAD_MAX_SUPPORT_LENGTH);
+    PTO_ASSERT(
+        n >= 1 && n <= MMAD_MAX_SUPPORT_LENGTH,
+        "ERROR: The range of valid bMatrixCol is [1, 4095]. bMatrixCol=%u, limit=%u.", n, MMAD_MAX_SUPPORT_LENGTH);
 
     TMatmulBias<Phase, TileRes, TileLeft, TileRight, TileBias, true, false, true>(
         cMatrix.data(), aMatrix.data(), bMatrix.data(), biasData.data(), 1, k, n, kDirectionAlign);
@@ -201,7 +220,8 @@ PTO_INTERNAL void TMATMUL_ACC_IMPL(TileRes& cOutMatrix, TileRes& cInMatrix, Tile
     CheckStaticMad<TileRes, TileLeft, TileRight, TileLeft::ValidRow>();
     PTO_ASSERT(
         cOutMatrix.data() == cInMatrix.data(),
-        "TMATMUL_ACC: cOutMatrix and cInMatrix must reference the same accumulator tile.");
+        "TMATMUL_ACC: cOutMatrix and cInMatrix must reference the same accumulator tile. sameAddress=%u.",
+        cOutMatrix.data() == cInMatrix.data());
     uint16_t m = aMatrix.GetValidRow();
     uint16_t k = aMatrix.GetValidCol();
     uint16_t n = bMatrix.GetValidCol();

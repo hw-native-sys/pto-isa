@@ -78,11 +78,17 @@ constexpr bool isSupportedFp8Combo = (std::is_same_v<A, float8_e4m3_t> && std::i
 PTO_INTERNAL void CheckDynamicMmad(uint16_t aMatrixRow, uint16_t aMatrixCol, uint16_t bMatrixCol)
 {
     PTO_ASSERT(
-        aMatrixRow >= 1 && aMatrixRow <= MMAD_MAX_SUPPORT_LENGTH, "ERROR: The range of valid aMatrixRow is [1, 4095].");
+        aMatrixRow >= 1 && aMatrixRow <= MMAD_MAX_SUPPORT_LENGTH,
+        "ERROR: The range of valid aMatrixRow is [1, 4095]. aMatrixRow=%u, limit=%u.", aMatrixRow,
+        MMAD_MAX_SUPPORT_LENGTH);
     PTO_ASSERT(
-        aMatrixCol >= 1 && aMatrixCol <= MMAD_MAX_SUPPORT_LENGTH, "ERROR: The range of valid aMatrixCol is [1, 4095].");
+        aMatrixCol >= 1 && aMatrixCol <= MMAD_MAX_SUPPORT_LENGTH,
+        "ERROR: The range of valid aMatrixCol is [1, 4095]. aMatrixCol=%u, limit=%u.", aMatrixCol,
+        MMAD_MAX_SUPPORT_LENGTH);
     PTO_ASSERT(
-        bMatrixCol >= 1 && bMatrixCol <= MMAD_MAX_SUPPORT_LENGTH, "ERROR: The range of valid bMatrixCol is [1, 4095].");
+        bMatrixCol >= 1 && bMatrixCol <= MMAD_MAX_SUPPORT_LENGTH,
+        "ERROR: The range of valid bMatrixCol is [1, 4095]. bMatrixCol=%u, limit=%u.", bMatrixCol,
+        MMAD_MAX_SUPPORT_LENGTH);
 }
 
 } // namespace pto

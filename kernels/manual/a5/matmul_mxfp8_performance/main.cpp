@@ -26,9 +26,9 @@ void VerifyResult(size_t cFileSize)
 
     bool ret = ResultCmp(golden, devFinal, 0.001f);
     if (ret) {
-        printf("test success\n");
+        printf("test success: MXFP8 matmul result precision comparison passed\n");
     } else {
-        printf("test failed\n");
+        printf("test failed: MXFP8 matmul result precision comparison failed\n");
     }
 }
 

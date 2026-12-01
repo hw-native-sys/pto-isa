@@ -153,7 +153,8 @@ PTO_INTERNAL void TMATMUL_ACC_IMPL(TileRes& cOutMatrix, TileRes& cInMatrix, Tile
     CheckMadValid<TileRes, TileLeft, TileRight, TileLeft::ValidRow>();
     PTO_ASSERT(
         cOutMatrix.data() == cInMatrix.data(),
-        "TMATMUL_ACC: cOutMatrix and cInMatrix must reference the same accumulator tile.");
+        "TMATMUL_ACC: cOutMatrix and cInMatrix must reference the same accumulator tile. sameAddress=%u.",
+        cOutMatrix.data() == cInMatrix.data());
 
     uint16_t m = aMatrix.GetValidRow();
     uint16_t k = aMatrix.GetValidCol();

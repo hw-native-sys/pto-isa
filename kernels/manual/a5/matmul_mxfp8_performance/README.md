@@ -123,5 +123,5 @@ bash run.sh -r npu -v Ascend950
 成功时输出：
 
 ```text
-test success
+test success: MXFP8 matmul result precision comparison passed
 ```

@@ -369,7 +369,8 @@ PTO_INTERNAL void RunA6R2MatmulAcc(
     CheckA6R2AccScaleValid<TileRes, TileAccScale>();
     PTO_ASSERT(
         cOutMatrix.data() == cInMatrix.data(),
-        "TMATMUL_ACC: cOutMatrix and cInMatrix must reference the same accumulator tile.");
+        "TMATMUL_ACC: cOutMatrix and cInMatrix must reference the same accumulator tile. sameAddress=%u.",
+        cOutMatrix.data() == cInMatrix.data());
     uint16_t m;
     uint16_t k;
     uint16_t n;
@@ -401,7 +402,8 @@ PTO_INTERNAL void TMATMUL_ACC_IMPL(TileRes& cOutMatrix, TileRes& cInMatrix, Tile
 {
     PTO_ASSERT(
         cOutMatrix.data() == cInMatrix.data(),
-        "TMATMUL_ACC: cOutMatrix and cInMatrix must reference the same accumulator tile.");
+        "TMATMUL_ACC: cOutMatrix and cInMatrix must reference the same accumulator tile. sameAddress=%u.",
+        cOutMatrix.data() == cInMatrix.data());
     (void)cInMatrix;
     RunA6R2Matmul<false, Phase>(cOutMatrix, aMatrix, bMatrix);
 }
@@ -432,11 +434,16 @@ PTO_INTERNAL void TGEMV_ACC_IMPL(
     CheckA6R2AccScaleValid<TileRes, TileAccScale>();
     PTO_ASSERT(
         cOutMatrix.data() == cInMatrix.data(),
-        "TGEMV_ACC: cOutMatrix and cInMatrix must reference the same accumulator tile.");
+        "TGEMV_ACC: cOutMatrix and cInMatrix must reference the same accumulator tile. sameAddress=%u.",
+        cOutMatrix.data() == cInMatrix.data());
     uint16_t k = bMatrix.GetValidRow();
     uint16_t n = bMatrix.GetValidCol();
-    PTO_ASSERT(k >= 1 && k <= MMAD_MAX_SUPPORT_LENGTH, "ERROR: The range of valid aMatrixCol is [1, 4095].");
-    PTO_ASSERT(n >= 1 && n <= MMAD_MAX_SUPPORT_LENGTH, "ERROR: The range of valid bMatrixCol is [1, 4095].");
+    PTO_ASSERT(
+        k >= 1 && k <= MMAD_MAX_SUPPORT_LENGTH,
+        "ERROR: The range of valid aMatrixCol is [1, 4095]. aMatrixCol=%u, limit=%u.", k, MMAD_MAX_SUPPORT_LENGTH);
+    PTO_ASSERT(
+        n >= 1 && n <= MMAD_MAX_SUPPORT_LENGTH,
+        "ERROR: The range of valid bMatrixCol is [1, 4095]. bMatrixCol=%u, limit=%u.", n, MMAD_MAX_SUPPORT_LENGTH);
     TMatmul<Phase, TileRes, TileLeft, TileRight, TileAccScale, false, false, false, true>(
         cOutMatrix.data(), aMatrix.data(), bMatrix.data(), cScaleData.data(), 1, k, n);
 }
@@ -452,7 +459,8 @@ PTO_INTERNAL void TMATMUL_MX_IMPL(
     CheckA6R2AccScaleValid<TileRes, TileAccScale>();
     PTO_ASSERT(
         cOutMatrix.data() == cInMatrix.data(),
-        "TMATMUL_MX: cOutMatrix and cInMatrix must reference the same accumulator tile.");
+        "TMATMUL_MX: cOutMatrix and cInMatrix must reference the same accumulator tile. sameAddress=%u.",
+        cOutMatrix.data() == cInMatrix.data());
     uint16_t m = aMatrix.GetValidRow();
     uint16_t k = aMatrix.GetValidCol();
     uint16_t n = bMatrix.GetValidCol();
@@ -473,11 +481,16 @@ PTO_INTERNAL void TGEMV_MX_IMPL(
     CheckA6R2AccScaleValid<TileRes, TileAccScale>();
     PTO_ASSERT(
         cOutMatrix.data() == cInMatrix.data(),
-        "TGEMV_MX: cOutMatrix and cInMatrix must reference the same accumulator tile.");
+        "TGEMV_MX: cOutMatrix and cInMatrix must reference the same accumulator tile. sameAddress=%u.",
+        cOutMatrix.data() == cInMatrix.data());
     uint16_t k = aMatrix.GetValidCol();
     uint16_t n = bMatrix.GetValidCol();
-    PTO_ASSERT(k >= 1 && k <= MMAD_MAX_SUPPORT_LENGTH, "ERROR: The range of valid aMatrixCol is [1, 4095].");
-    PTO_ASSERT(n >= 1 && n <= MMAD_MAX_SUPPORT_LENGTH, "ERROR: The range of valid bMatrixCol is [1, 4095].");
+    PTO_ASSERT(
+        k >= 1 && k <= MMAD_MAX_SUPPORT_LENGTH,
+        "ERROR: The range of valid aMatrixCol is [1, 4095]. aMatrixCol=%u, limit=%u.", k, MMAD_MAX_SUPPORT_LENGTH);
+    PTO_ASSERT(
+        n >= 1 && n <= MMAD_MAX_SUPPORT_LENGTH,
+        "ERROR: The range of valid bMatrixCol is [1, 4095]. bMatrixCol=%u, limit=%u.", n, MMAD_MAX_SUPPORT_LENGTH);
     TMatmulMx<Phase, TileRes, TileLeft, TileLeftScale, TileRight, TileRightScale, TileAccScale, false, false, false>(
         cOutMatrix.data(), aMatrix.data(), aScaleMatrix.data(), bMatrix.data(), bScaleMatrix.data(), cScaleData.data(),
         1, k, n);

@@ -182,7 +182,11 @@ __tf__ PTO_INTERNAL void TExtractToAVector(
 
     static_assert((SrcTileData::Cols % fractalSize) == 0, "srcCol * sizeof(DataType) must be aligned to 512B");
     static_assert((DstTileData::Cols % fractalSize) == 0, "dstCol * sizeof(DataType) must be aligned to 512B");
-    PTO_ASSERT((indexCol % fractalSize) == 0, "indexCol * sizeof(DataType) must be aligned to 512B");
+    PTO_ASSERT(
+        (indexCol % fractalSize) == 0,
+        "indexCol * sizeof(DataType) must be aligned to 512B. indexCol=%u, "
+        "fractalSize=%u.",
+        indexCol, fractalSize);
 
     __cbuf__ DataType* srcAddr = (__cbuf__ DataType*)__cce_get_tile_ptr(src);
     __ca__ DataType* dstAddr = (__ca__ DataType*)__cce_get_tile_ptr(dst);
@@ -424,15 +428,26 @@ __tf__ PTO_INTERNAL void TExtractVecToMat(
         const uint32_t rowBytes = isFp4Type ? dstValidColT * sizeof(T) : dstValidCol * sizeof(T);
         const uint32_t totalBytes = dstValidRow * rowBytes;
         PTO_ASSERT(
-            indexRow + dstValidRow <= srcValidRow, "TEXTRACT ND Vec->Mat: indexRow + dstValidRow exceeds srcValidRow!");
+            indexRow + dstValidRow <= srcValidRow,
+            "TEXTRACT ND Vec->Mat: indexRow + dstValidRow exceeds srcValidRow! indexRow=%u, dstValidRow=%u, "
+            "srcValidRow=%u.",
+            indexRow, dstValidRow, srcValidRow);
         PTO_ASSERT(
-            indexCol + dstValidCol <= srcValidCol, "TEXTRACT ND Vec->Mat: indexCol + dstValidCol exceeds srcValidCol!");
+            indexCol + dstValidCol <= srcValidCol,
+            "TEXTRACT ND Vec->Mat: indexCol + dstValidCol exceeds srcValidCol! indexCol=%u, dstValidCol=%u, "
+            "srcValidCol=%u.",
+            indexCol, dstValidCol, srcValidCol);
         PTO_ASSERT(
             indexCol * sizeof(T) % (logicalColsPerT * BLOCK_BYTE_SIZE) == 0,
-            "TEXTRACT ND Vec->Mat: indexCol must be 32-byte aligned!");
+            "TEXTRACT ND Vec->Mat: indexCol must be 32-byte aligned! indexCol=%u, logicalColsPerT=%u, "
+            "blockBytes=%lu.",
+            indexCol, logicalColsPerT, static_cast<unsigned long>(BLOCK_BYTE_SIZE));
         PTO_ASSERT(
             rowBytes % BLOCK_BYTE_SIZE == 0 && (srcRowStrideT - dstValidColT) * sizeof(T) % BLOCK_BYTE_SIZE == 0,
-            "TEXTRACT ND Vec->Mat: validCol and source row gap must be 32-byte aligned!");
+            "TEXTRACT ND Vec->Mat: validCol and source row gap must be 32-byte aligned! rowBytes=%u, srcRowStrideT=%u, "
+            "dstValidColT=%u, typeSize=%lu, blockBytes=%lu.",
+            rowBytes, srcRowStrideT, dstValidColT, static_cast<unsigned long>(sizeof(T)),
+            static_cast<unsigned long>(BLOCK_BYTE_SIZE));
         if (dstValidColT == srcRowStrideT && totalBytes >= BLOCK_BYTE_SIZE) {
             uint16_t blockLen = static_cast<uint16_t>(
                 isFp4Type ? dstValidRow * dstValidCol / B4_C0_SIZE :
@@ -488,10 +503,13 @@ __tf__ PTO_INTERNAL void TExtractAccToMat(
             "TEXTRACT half/bfloat16 NZ1024 currently supports plain float conversion only.");
         PTO_ASSERT(
             indexRow + validRow <= SrcTileData::Rows && indexCol + validCol <= SrcTileData::Cols,
-            "TEXTRACT Acc->Mat window exceeds source storage.");
+            "TEXTRACT Acc->Mat window exceeds source storage. indexRow=%u, validRow=%u, srcRows=%u, indexCol=%u, "
+            "validCol=%u, srcCols=%u.",
+            indexRow, validRow, SrcTileData::Rows, indexCol, validCol, SrcTileData::Cols);
         PTO_ASSERT(
             validCol % (C0_SIZE_BYTE / sizeof(dstType)) == 0,
-            "TEXTRACT NZ1024 valid columns must occupy complete 32-byte blocks.");
+            "TEXTRACT NZ1024 valid columns must occupy complete 32-byte blocks. validCol=%u, c0Size=%lu.", validCol,
+            static_cast<unsigned long>(C0_SIZE_BYTE / sizeof(dstType)));
         // Each NZ1024 column group is a row-major matrix with 32 columns.
         // Fixpipe's native half/bfloat16 NZ output has only 16 columns per group.
         set_loop3_para(static_cast<uint64_t>(1));
@@ -613,10 +631,20 @@ PTO_INTERNAL uint32_t GetTExtractConvTileDstStride(
     }
     validRow = static_cast<uint16_t>(n * h * w);
     validCol = static_cast<uint16_t>(c);
-    PTO_ASSERT(validRow == n * h * w, "TEXTRACT ConvTile: validRow must be N * H * W.");
-    PTO_ASSERT(validCol == c, "TEXTRACT ConvTile: validCol must be C.");
-    PTO_ASSERT(indexRow + validRow <= srcValidRow, "TEXTRACT ConvTile: window exceeds source valid rows.");
-    PTO_ASSERT(indexCol + validCol <= srcValidCol, "TEXTRACT ConvTile: window exceeds source valid columns.");
+    PTO_ASSERT(
+        validRow == n * h * w, "TEXTRACT ConvTile: validRow must be N * H * W. validRow=%u, N=%lu, H=%lu, W=%lu.",
+        validRow, static_cast<unsigned long>(n), static_cast<unsigned long>(h), static_cast<unsigned long>(w));
+    PTO_ASSERT(
+        validCol == c, "TEXTRACT ConvTile: validCol must be C. validCol=%u, C=%lu.", validCol,
+        static_cast<unsigned long>(c));
+    PTO_ASSERT(
+        indexRow + validRow <= srcValidRow,
+        "TEXTRACT ConvTile: window exceeds source valid rows. indexRow=%u, validRow=%u, srcValidRow=%u.", indexRow,
+        validRow, srcValidRow);
+    PTO_ASSERT(
+        indexCol + validCol <= srcValidCol,
+        "TEXTRACT ConvTile: window exceeds source valid columns. indexCol=%u, validCol=%u, srcValidCol=%u.", indexCol,
+        validCol, srcValidCol);
     return dstStride;
 }
 
@@ -636,7 +664,9 @@ __tf__ PTO_INTERNAL void TExtractAccToVec(
     constexpr bool subBlockId = (mode == AccToVecMode::SingleModeVec1);
     PTO_ASSERT(
         ((dstStride * sizeof(dstType) % C0_SIZE_BYTE == 0) && (dstStride > 0)),
-        "TEXTRACT ConvTile dstStride * sizeof(dstType) must be a non-zero multiple of 32 bytes.");
+        "TEXTRACT ConvTile dstStride * sizeof(dstType) must be a non-zero multiple of 32 bytes. dstStride=%u, "
+        "typeSize=%lu.",
+        dstStride, static_cast<unsigned long>(sizeof(dstType)));
 
     constexpr uint16_t ndNum = 1;
     constexpr uint16_t dstNdStride = 0;

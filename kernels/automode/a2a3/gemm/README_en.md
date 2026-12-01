@@ -217,7 +217,7 @@ bash run.sh -r npu -v Ascend910B1
 If the run succeeds, the output prints:
 
 ```text
-test success
+test success: GEMM result precision comparison passed
 ```
 
 ## Changelog
