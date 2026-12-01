@@ -300,8 +300,9 @@ See [TROWSUM CPU_SIM implementation checks](../isa/TROWSUM.md#cpu_sim-implementa
 layout, and valid-region constraints. The following describes the
 [CPU implementation](../../../include/pto/cpu/TRowSum.hpp), not additional NPU interface constraints.
 
-- The A5 floating-point path uses `rowSumTreeAcc<TileSrc, float>` with consecutive 256-byte groups: 64 lanes
-  for `float`, 128 for `half`. Each group uses an adjacent-pair binary tree; unused tail lanes are zero-filled
+- The A5 floating-point path uses `rowSumTreeAcc<TileSrc, float>` with consecutive groups sized by the
+  accumulator width (`256 / sizeof(float)` = 64 lanes for both `float` and `half`, matching the device
+  `CCE_VL / sizeof(float)` grouping). Each group uses an adjacent-pair binary tree; unused tail lanes are zero-filled
   without reading source padding. Group sums are accumulated in increasing column order from positive zero.
   Every partial sum is kept in `float` (fp32), so `half` input is rounded back to the element type only once
   on store (upgrading its precision to fp32); for `float` input the casts are no-ops.

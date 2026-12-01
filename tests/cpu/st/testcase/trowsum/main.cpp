@@ -300,6 +300,20 @@ TEST_F(TROWSUMTest, case_a5_half_rounds_between_vectors)
     ExpectA5TypedReduction<half, 33>(input, 512, static_cast<half>(2));
 }
 
+TEST_F(TROWSUMTest, case_a5_half_group_size_matches_accumulator_width)
+{
+    // The device groups fp32-accumulated rows by CCE_VL / sizeof(float) = 64 elements, not by the
+    // 2-byte source width. With 64-element groups the tiny 2^-10 term lands in its own group and
+    // survives; with 128-element groups it is absorbed by -65504 and the sum wrongly becomes 0.
+    std::array<half, 256> input{};
+    input[0] = static_cast<half>(65504);
+    input[128] = static_cast<half>(-65504);
+    input[192] = static_cast<half>(0.0009765625f);
+    const half expected = static_cast<half>(0.0009765625f);
+    ExpectA5TypedReduction<half, 1>(input, 256, expected);
+    ExpectA5TypedReduction<half, 130, true>(input, 256, expected);
+}
+
 TEST_F(TROWSUMTest, case_a5_half_valid_columns_do_not_truncate)
 {
     std::array<half, 65536> input{};

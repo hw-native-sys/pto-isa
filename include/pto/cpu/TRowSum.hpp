@@ -27,9 +27,10 @@ namespace cpu {
 template <typename TileSrc, typename Acc>
 PTO_INTERNAL Acc rowSumTreeAcc(typename TileSrc::TileDType src, std::size_t row, uint32_t cols, uint32_t validRow)
 {
-    using T = typename TileSrc::DType;
+    // Group by the accumulator width, not the source element width: the device packs one 256-byte vector
+    // with fp32 lanes, so both half and float input reduce 64 elements per group (CCE_VL / sizeof(float)).
     constexpr std::size_t vectorBytes = 256;
-    constexpr std::size_t elementsPerVector = vectorBytes / sizeof(T);
+    constexpr std::size_t elementsPerVector = vectorBytes / sizeof(Acc);
     Acc total = 0;
     for (std::size_t base = 0; base < cols; base += elementsPerVector) {
         std::array<Acc, elementsPerVector> lanes{};
