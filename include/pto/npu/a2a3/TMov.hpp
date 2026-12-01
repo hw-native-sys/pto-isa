@@ -144,8 +144,8 @@ AICORE void TMovToVec(DstTileData& dst, SrcTileData& src)
     uint64_t validDstCol = dst.GetValidCol();
     uint64_t validRow = (validSrcRow < validDstRow) ? validSrcRow : validDstRow;
     uint64_t validCol = (validSrcCol < validDstCol) ? validSrcCol : validDstCol;
-    PTO_ASSERT(validRow > 0, "Fix: TMov to vec validRow is 0");
-    PTO_ASSERT(validCol > 0, "Fix: TMov to vec validCol is 0");
+    PTO_ASSERT(validRow > 0, "Fix: TMov to vec validRow is 0. validRow=%u.", validRow);
+    PTO_ASSERT(validCol > 0, "Fix: TMov to vec validCol is 0. validCol=%u.", validCol);
     if (validRow == 0 || validCol == 0) {
         return;
     }

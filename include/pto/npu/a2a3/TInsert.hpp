@@ -136,19 +136,29 @@ PTO_INTERNAL void TInsertVecToVecNDDispatch(DstTileData& dst, SrcTileData& src, 
     uint32_t idxRow = static_cast<uint32_t>(indexRow);
     uint32_t idxCol = static_cast<uint32_t>(indexCol);
     if constexpr (SrcTileData::ValidRow == 1 && SrcTileData::ValidCol == 1) {
-        PTO_ASSERT(idxRow < DstTileData::Rows, "TINSERT ND Vec->Vec : indexRow exceeds dstRows!");
-        PTO_ASSERT(idxCol < DstTileData::Cols, "TINSERT ND Vec->Vec : indexCol exceeds dstCols!");
+        PTO_ASSERT(
+            idxRow < DstTileData::Rows, "TINSERT ND Vec->Vec : indexRow exceeds dstRows! indexRow=%u, dstRows=%u.",
+            idxRow, DstTileData::Rows);
+        PTO_ASSERT(
+            idxCol < DstTileData::Cols, "TINSERT ND Vec->Vec : indexCol exceeds dstCols! indexCol=%u, dstCols=%u.",
+            idxCol, DstTileData::Cols);
         TInsertVecToVecNDScalar<T, DstTileData, SrcTileData>(dst.data(), src.data(), idxRow, idxCol);
     } else {
         PTO_ASSERT(
             idxCol * sizeof(T) % BLOCK_BYTE_SIZE == 0,
-            "TINSERT ND Vec->Vec : indexCol bytes must be 32-byte aligned (A3 limitation).");
+            "TINSERT ND Vec->Vec : indexCol bytes must be 32-byte aligned (A3 limitation). indexCol=%u, "
+            "alignment=%lu.",
+            idxCol, static_cast<unsigned long>(BLOCK_BYTE_SIZE));
         PTO_ASSERT(
             idxRow + SrcTileData::ValidRow <= DstTileData::Rows,
-            "TINSERT ND Vec->Vec : indexRow + srcValidRow exceeds destination rows!");
+            "TINSERT ND Vec->Vec : indexRow + srcValidRow exceeds destination rows! indexRow=%u, srcValidRow=%u, "
+            "dstRows=%u.",
+            idxRow, SrcTileData::ValidRow, DstTileData::Rows);
         PTO_ASSERT(
             idxCol + SrcTileData::ValidCol <= DstTileData::Cols,
-            "TINSERT ND Vec->Vec : indexCol + srcValidCol exceeds destination cols!");
+            "TINSERT ND Vec->Vec : indexCol + srcValidCol exceeds destination cols! indexCol=%u, srcValidCol=%u, "
+            "dstCols=%u.",
+            idxCol, SrcTileData::ValidCol, DstTileData::Cols);
         uint16_t validRow = static_cast<uint16_t>(src.GetValidRow());
         uint16_t validCol = static_cast<uint16_t>(src.GetValidCol());
         if constexpr ((SrcTileData::ValidCol * sizeof(T)) % BLOCK_BYTE_SIZE == 0) {
@@ -184,10 +194,12 @@ PTO_INTERNAL void TINSERT_IMPL(DstTileData& dst, SrcTileData& src, uint16_t inde
         CheckTMovAccToMat<DstTileData, SrcTileData, typename DstTileData::DType, typename SrcTileData::DType, true>();
         PTO_ASSERT(
             indexRow + SrcTileData::Rows <= DstTileData::Rows,
-            "The sum of indexRow and srcRow should be less than dstRow!");
+            "The sum of indexRow and srcRows should be no greater than dstRows! indexRow=%u, srcRows=%u, dstRows=%u.",
+            indexRow, SrcTileData::Rows, DstTileData::Rows);
         PTO_ASSERT(
             indexCol + SrcTileData::Cols <= DstTileData::Cols,
-            "The sum of indexCol and srcCol should be less than dstCol!");
+            "The sum of indexCol and srcCols should be no greater than dstCols! indexCol=%u, srcCols=%u, dstCols=%u.",
+            indexCol, SrcTileData::Cols, DstTileData::Cols);
         constexpr QuantMode_t quantPre =
             GetCastPreQuantMode<typename SrcTileData::DType, typename DstTileData::DType>();
         TInsertAccToMat<DstTileData, SrcTileData, quantPre, ReluPreMode::NoRelu>(
@@ -202,10 +214,12 @@ PTO_INTERNAL void TINSERT_IMPL(DstTileData& dst, SrcTileData& src, uint16_t inde
     CheckTMovAccToMat<DstTileData, SrcTileData, typename DstTileData::DType, typename SrcTileData::DType, true>();
     PTO_ASSERT(
         indexRow + SrcTileData::Rows <= DstTileData::Rows,
-        "The sum of indexRow and srcRow should be less than dstRow!");
+        "The sum of indexRow and srcRows should be no greater than dstRows! indexRow=%u, srcRows=%u, dstRows=%u.",
+        indexRow, SrcTileData::Rows, DstTileData::Rows);
     PTO_ASSERT(
         indexCol + SrcTileData::Cols <= DstTileData::Cols,
-        "The sum of indexCol and srcCol should be less than dstCol!");
+        "The sum of indexCol and srcCols should be no greater than dstCols! indexCol=%u, srcCols=%u, dstCols=%u.",
+        indexCol, SrcTileData::Cols, DstTileData::Cols);
     constexpr QuantMode_t quantPre = GetCastPreQuantMode<typename SrcTileData::DType, typename DstTileData::DType>();
     TInsertAccToMat<DstTileData, SrcTileData, quantPre, reluMode, Phase>(
         dst.data(), src.data(), src.GetValidRow(), src.GetValidCol(), indexRow, indexCol);
@@ -221,10 +235,12 @@ PTO_INTERNAL void TINSERT_IMPL(
     CheckTMovAccToMat<DstTileData, SrcTileData, typename DstTileData::DType, typename SrcTileData::DType, false>();
     PTO_ASSERT(
         indexCol + SrcTileData::Cols <= DstTileData::Cols,
-        "The sum of indexCol and srcCol should be less than dstCol!");
+        "The sum of indexCol and srcCols should be no greater than dstCols! indexCol=%u, srcCols=%u, dstCols=%u.",
+        indexCol, SrcTileData::Cols, DstTileData::Cols);
     PTO_ASSERT(
         indexRow + SrcTileData::Rows <= DstTileData::Rows,
-        "The sum of indexRow and srcRow should be less than dstRow!");
+        "The sum of indexRow and srcRows should be no greater than dstRows! indexRow=%u, srcRows=%u, dstRows=%u.",
+        indexRow, SrcTileData::Rows, DstTileData::Rows);
     constexpr QuantMode_t quantPre = GetScalarPreQuantMode<typename SrcTileData::DType, typename DstTileData::DType>();
     set_quant_pre(preQuantScalar);
     TInsertAccToMat<DstTileData, SrcTileData, quantPre, reluMode, Phase>(
@@ -241,10 +257,12 @@ PTO_INTERNAL void TINSERT_IMPL(
     CheckTMovAccToMat<DstTileData, SrcTileData, typename DstTileData::DType, typename SrcTileData::DType, false>();
     PTO_ASSERT(
         indexRow + SrcTileData::Rows <= DstTileData::Rows,
-        "The sum of indexRow and srcRow should be less than dstRow!");
+        "The sum of indexRow and srcRows should be no greater than dstRows! indexRow=%u, srcRows=%u, dstRows=%u.",
+        indexRow, SrcTileData::Rows, DstTileData::Rows);
     PTO_ASSERT(
         indexCol + SrcTileData::Cols <= DstTileData::Cols,
-        "The sum of indexCol and srcCol should be less than dstCol!");
+        "The sum of indexCol and srcCols should be no greater than dstCols! indexCol=%u, srcCols=%u, dstCols=%u.",
+        indexCol, SrcTileData::Cols, DstTileData::Cols);
     static_assert(FpTileData::Loc == TileType::Scaling, "Fp only support Scaling.");
     constexpr QuantMode_t quantPre = GetVectorPreQuantMode<typename SrcTileData::DType, typename DstTileData::DType>();
     SetFPCInsert<FpTileData>(fp.data());

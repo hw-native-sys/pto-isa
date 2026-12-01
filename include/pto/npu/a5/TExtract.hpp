@@ -64,21 +64,41 @@ __tf__ AICORE void TExtractMatToLeftSmallM(
             return;
         }
     }
-    PTO_ASSERT(validRow > 0 && validRow < FRACTAL_NZ_ROW, "TEXTRACT Mat->Left: valid rows must be in [1, 15].");
-    PTO_ASSERT(validCol > 0 && validCol <= DstTileData::Cols, "TEXTRACT Mat->Left: invalid valid columns.");
-    PTO_ASSERT(indexRow + validRow <= srcValidRow, "TEXTRACT Mat->Left: window exceeds source valid rows.");
-    PTO_ASSERT(indexCol + validCol <= srcValidCol, "TEXTRACT Mat->Left: window exceeds source valid columns.");
-    PTO_ASSERT(indexCol % c0Size == 0, "TEXTRACT Mat->Left: indexCol must be C0-aligned.");
+    PTO_ASSERT(
+        validRow > 0 && validRow < FRACTAL_NZ_ROW, "TEXTRACT Mat->Left: valid rows must be in [1, 15]. validRow=%u.",
+        validRow);
+    PTO_ASSERT(
+        validCol > 0 && validCol <= DstTileData::Cols,
+        "TEXTRACT Mat->Left: invalid valid columns. validCol=%u, limit=[1, %u].", validCol, DstTileData::Cols);
+    PTO_ASSERT(
+        indexRow + validRow <= srcValidRow,
+        "TEXTRACT Mat->Left: window exceeds source valid rows. indexRow=%u, validRow=%u, srcValidRow=%u.", indexRow,
+        validRow, srcValidRow);
+    PTO_ASSERT(
+        indexCol + validCol <= srcValidCol,
+        "TEXTRACT Mat->Left: window exceeds source valid columns. indexCol=%u, validCol=%u, srcValidCol=%u.", indexCol,
+        validCol, srcValidCol);
+    PTO_ASSERT(
+        indexCol % c0Size == 0, "TEXTRACT Mat->Left: indexCol must be C0-aligned. indexCol=%u, c0Size=%u.", indexCol,
+        c0Size);
     uint32_t copyCols =
         DstTileData::Compact == CompactMode::Normal ? CeilDivision(validCol, c0Size) * c0Size : DstTileData::Cols;
-    PTO_ASSERT(indexCol + copyCols <= SrcTileData::Cols, "TEXTRACT Mat->Left: copy exceeds source physical columns.");
+    PTO_ASSERT(
+        indexCol + copyCols <= SrcTileData::Cols,
+        "TEXTRACT Mat->Left: copy exceeds source physical columns. indexCol=%u, copyCols=%u, srcCols=%u.", indexCol,
+        copyCols, SrcTileData::Cols);
     // load2d reads a full 512B fractal even when only its first few rows are valid.
     uint64_t srcEndBytes = static_cast<uint64_t>(indexCol + copyCols - c0Size) * SrcTileData::Rows * sizeof(half) +
                            static_cast<uint64_t>(indexRow) * BLOCK_BYTE_SIZE + CUBE_BLOCK_SIZE;
     PTO_ASSERT(
         srcEndBytes <= static_cast<uint64_t>(SrcTileData::Numel) * sizeof(half),
-        "TEXTRACT Mat->Left: full-fractal read exceeds source storage; reserve physical column padding.");
-    PTO_ASSERT(copyCols <= DstTileData::Cols, "TEXTRACT Mat->Left: copy exceeds destination storage.");
+        "TEXTRACT Mat->Left: full-fractal read exceeds source storage; reserve physical column padding. "
+        "srcEndBytes=%lu, srcCapacityBytes=%lu.",
+        static_cast<unsigned long>(srcEndBytes),
+        static_cast<unsigned long>(static_cast<uint64_t>(SrcTileData::Numel) * sizeof(half)));
+    PTO_ASSERT(
+        copyCols <= DstTileData::Cols, "TEXTRACT Mat->Left: copy exceeds destination storage. copyCols=%u, dstCols=%u.",
+        copyCols, DstTileData::Cols);
     uint32_t srcOffset = static_cast<uint32_t>(indexCol / c0Size) * SrcTileData::Rows * c0Size +
                          static_cast<uint32_t>(indexRow) * c0Size;
     srcAddr += srcOffset;
@@ -356,8 +376,14 @@ PTO_INTERNAL void TExtractVecToVecNDDispatch(DstTileData& dst, SrcTileData& src,
     uint16_t validRow = static_cast<uint16_t>(dst.GetValidRow());
     uint16_t validCol = static_cast<uint16_t>(dst.GetValidCol());
 
-    PTO_ASSERT(indexRow + validRow <= SrcTileData::Rows, "TEXTRACT ND_VEC : indexRow + dstValidRows exceeds srcRows!");
-    PTO_ASSERT(indexCol + validCol <= SrcTileData::Cols, "TEXTRACT ND_VEC : indexCol + dstValidCols exceeds srcCols!");
+    PTO_ASSERT(
+        indexRow + validRow <= SrcTileData::Rows,
+        "TEXTRACT ND_VEC : indexRow + dstValidRows exceeds srcRows! indexRow=%u, dstValidRows=%u, srcRows=%u.",
+        indexRow, validRow, SrcTileData::Rows);
+    PTO_ASSERT(
+        indexCol + validCol <= SrcTileData::Cols,
+        "TEXTRACT ND_VEC : indexCol + dstValidCols exceeds srcCols! indexCol=%u, dstValidCols=%u, srcCols=%u.",
+        indexCol, validCol, SrcTileData::Cols);
 
     if (validRow == 0 || validCol == 0) {
         return;
@@ -382,7 +408,8 @@ PTO_INTERNAL void TExtractVecToVecNDDispatch(DstTileData& dst, SrcTileData& src,
             "TEXTRACT ND Vec\u2192Vec fp4: DstTile ValidCol must be 32-byte aligned.");
         PTO_ASSERT(
             indexCol * sizeof(T) % BLOCK_BYTE_SIZE == 0,
-            "TEXTRACT ND Vec\u2192Vec fp4: indexCol must be 32-byte aligned.");
+            "TEXTRACT ND Vec\u2192Vec fp4: indexCol must be 32-byte aligned. indexCol=%u, alignment=%u.", indexCol,
+            BLOCK_BYTE_SIZE);
         TExtractVecToVecNDImpl<T, DstTileData, SrcTileData>(
             dst.data(), src.data(), indexRow, indexCol, validRow, validCol);
         return;
@@ -582,16 +609,20 @@ PTO_INTERNAL void TEXTRACT_ND2XNZ_IMPL(
 
     PTO_ASSERT(
         indexRow0 + validRow0 <= SrcTileData::Rows,
-        "TEXTRACT A5 ND->2xNZ : window0 indexRow + validRow exceeds srcRows!");
+        "TEXTRACT A5 ND->2xNZ : window0 indexRow + validRow exceeds srcRows! indexRow=%u, validRow=%u, srcRows=%u.",
+        indexRow0, validRow0, SrcTileData::Rows);
     PTO_ASSERT(
         indexCol0 + validCol0 <= SrcTileData::Cols,
-        "TEXTRACT A5 ND->2xNZ : window0 indexCol + validCol exceeds srcCols!");
+        "TEXTRACT A5 ND->2xNZ : window0 indexCol + validCol exceeds srcCols! indexCol=%u, validCol=%u, srcCols=%u.",
+        indexCol0, validCol0, SrcTileData::Cols);
     PTO_ASSERT(
         indexRow1 + validRow1 <= SrcTileData::Rows,
-        "TEXTRACT A5 ND->2xNZ : window1 indexRow + validRow exceeds srcRows!");
+        "TEXTRACT A5 ND->2xNZ : window1 indexRow + validRow exceeds srcRows! indexRow=%u, validRow=%u, srcRows=%u.",
+        indexRow1, validRow1, SrcTileData::Rows);
     PTO_ASSERT(
         indexCol1 + validCol1 <= SrcTileData::Cols,
-        "TEXTRACT A5 ND->2xNZ : window1 indexCol + validCol exceeds srcCols!");
+        "TEXTRACT A5 ND->2xNZ : window1 indexCol + validCol exceeds srcCols! indexCol=%u, validCol=%u, srcCols=%u.",
+        indexCol1, validCol1, SrcTileData::Cols);
 
     if (validRow0 == 1 && validCol0 == 1) {
         TExtractNdToNzScalar<T, Dst0TileData, SrcTileData>(dst0.data(), src.data(), indexRow0, indexCol0);
@@ -632,8 +663,14 @@ PTO_INTERNAL void TEXTRACT_IMPL(DstTileData& dst, SrcTileData& src, uint16_t ind
             uint32_t idxRow = static_cast<uint32_t>(indexRow);
             uint32_t idxCol = static_cast<uint32_t>(indexCol);
             if constexpr (DstTileData::ValidRow == 1 && DstTileData::ValidCol == 1) {
-                PTO_ASSERT(idxRow < SrcTileData::Rows, "TEXTRACT ND Vec→Vec : indexRow exceeds srcRows!");
-                PTO_ASSERT(idxCol < SrcTileData::Cols, "TEXTRACT ND Vec→Vec : indexCol exceeds srcCols!");
+                PTO_ASSERT(
+                    idxRow < SrcTileData::Rows,
+                    "TEXTRACT ND Vec→Vec : indexRow exceeds srcRows! indexRow=%u, srcRows=%u.", idxRow,
+                    SrcTileData::Rows);
+                PTO_ASSERT(
+                    idxCol < SrcTileData::Cols,
+                    "TEXTRACT ND Vec→Vec : indexCol exceeds srcCols! indexCol=%u, srcCols=%u.", idxCol,
+                    SrcTileData::Cols);
                 TExtractVecToVecNDScalarImpl<T, DstTileData, SrcTileData>(dst.data(), src.data(), idxRow, idxCol);
             } else {
                 TExtractVecToVecNDDispatch<T, DstTileData, SrcTileData>(dst, src, idxRow, idxCol);
@@ -645,8 +682,14 @@ PTO_INTERNAL void TEXTRACT_IMPL(DstTileData& dst, SrcTileData& src, uint16_t ind
                 DstTileData::Cols <= SrcTileData::Cols,
                 "TEXTRACT NZ Vec→Vec : Destination cols must not exceed source cols");
             if constexpr (DstTileData::ValidRow == 1 && DstTileData::ValidCol == 1) {
-                PTO_ASSERT(indexRow < SrcTileData::Rows, "TEXTRACT NZ Vec→Vec : indexRow exceeds srcRows!");
-                PTO_ASSERT(indexCol < SrcTileData::Cols, "TEXTRACT NZ Vec→Vec : indexCol exceeds srcCols!");
+                PTO_ASSERT(
+                    indexRow < SrcTileData::Rows,
+                    "TEXTRACT NZ Vec→Vec : indexRow exceeds srcRows! indexRow=%u, srcRows=%u.", indexRow,
+                    SrcTileData::Rows);
+                PTO_ASSERT(
+                    indexCol < SrcTileData::Cols,
+                    "TEXTRACT NZ Vec→Vec : indexCol exceeds srcCols! indexCol=%u, srcCols=%u.", indexCol,
+                    SrcTileData::Cols);
                 TExtractVecToVecNZScalarImpl<T, DstTileData, SrcTileData>(
                     dst.data(), src.data(), static_cast<uint32_t>(indexRow), static_cast<uint32_t>(indexCol));
             } else {
@@ -654,10 +697,14 @@ PTO_INTERNAL void TEXTRACT_IMPL(DstTileData& dst, SrcTileData& src, uint16_t ind
                 uint16_t validCol = static_cast<uint16_t>(dst.GetValidCol());
                 PTO_ASSERT(
                     indexRow + validRow <= SrcTileData::Rows,
-                    "TEXTRACT NZ Vec→Vec : indexRow + validRow exceeds source rows!");
+                    "TEXTRACT NZ Vec→Vec : indexRow + validRow exceeds source rows! indexRow=%u, validRow=%u, "
+                    "srcRows=%u.",
+                    indexRow, validRow, SrcTileData::Rows);
                 PTO_ASSERT(
                     indexCol + validCol <= SrcTileData::Cols,
-                    "TEXTRACT NZ Vec→Vec : indexCol + validCol exceeds source cols!");
+                    "TEXTRACT NZ Vec→Vec : indexCol + validCol exceeds source cols! indexCol=%u, validCol=%u, "
+                    "srcCols=%u.",
+                    indexCol, validCol, SrcTileData::Cols);
                 TExtractVecToVecNZImpl<T, DstTileData, SrcTileData>(
                     dst.data(), src.data(), validRow, validCol, static_cast<uint16_t>(SrcTileData::Rows), indexRow,
                     indexCol);

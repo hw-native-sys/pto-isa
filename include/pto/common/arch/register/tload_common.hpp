@@ -221,7 +221,6 @@ PTO_INTERNAL void TLoadCubeCheck()
         (GlobalData::layout == pto::Layout::ND || GlobalData::layout == pto::Layout::DN) &&
         (!TileData::isRowMajor && (TileData::SFractal == SLayout::RowMajor))) {
         static_assert(TileData::SFractalSize == 512, "Fix: TileData SFractalSize must be 512 of NZ format in L1");
-        static_assert(sizeof(typename TileData::DType) != 8, "Fix: DType not support b64 in ND2NZ or DN2NZ");
         // GlobalTensor is 2 dim, or 3 dim with DIM_2 mapped onto the hardware nd-matrix loop (ndNum).
         static_assert(
             GlobalData::staticShape[0] == 1 && GlobalData::staticShape[1] == 1,
@@ -293,6 +292,9 @@ PTO_INTERNAL void TLoadCubeND2NZ(
     uint32_t dValue = isZn ? validRow : validCol;
     if constexpr (caps::IsFP4<typename TileData::DType>()) {
         dValue = (dValue + 1) >> 1; // move fp4 as b8, ceil division to include last nibble for odd counts
+    }
+    if constexpr (sizeof(typename TileData::DType) == sizeof(uint64_t)) {
+        dValue = dValue << 1; // move b64 as b32
     }
 
     uint64_t loop1SrcStride = GetByteSize<typename TileData::DType>(gStride3);

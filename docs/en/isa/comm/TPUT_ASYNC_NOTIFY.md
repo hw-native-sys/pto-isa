@@ -153,10 +153,10 @@ PTO_INTERNAL bool BuildAsyncSession(
 | `session` | — | Output `AsyncSession`. |
 | `syncId` | `0` | MTE3/MTE2 pipeline synchronization event ID in the range 0-7. |
 | `baseConfig` | `{kDefaultSdmaBlockBytes, 0, 1}` | SDMA block bytes, communication-block offset, and queue count. |
-| `channelGroupIdx` | `kAutoChannelGroupIdx` | SDMA channel-group index; defaults to `get_block_idx()`. |
+| `channelGroupIdx` | `kAutoChannelGroupIdx` | SDMA channel-group index; defaults to `get_block_idx() * get_subblockdim() + get_subblockid()`. |
 
 On A2/A3, concurrent AIVs must build separate sessions and use distinct Channel Groups. The default
-`kAutoChannelGroupIdx` selects a group from `get_block_idx()`; callers that pass explicit groups must likewise give
+`kAutoChannelGroupIdx` selects a group from `get_block_idx() * get_subblockdim() + get_subblockid()`; callers that pass explicit groups must likewise give
 each concurrent AIV exclusive ownership of one group. `queue_num` may be greater than one, but one
 `TPUT_ASYNC_NOTIFY` call submits its payload and signal only through queue 0 of that group to preserve payload-before-
 signal ordering. Increasing `queue_num` does not stripe that notify payload across queues.

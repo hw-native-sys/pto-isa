@@ -346,7 +346,8 @@ PTO_INTERNAL void TMATMUL_ACC_IMPL(TileRes& cOutMatrix, TileRes& cInMatrix, Tile
 {
     PTO_ASSERT(
         cOutMatrix.data() == cInMatrix.data(),
-        "TMATMUL_ACC: cOutMatrix and cInMatrix must reference the same accumulator tile.");
+        "TMATMUL_ACC: cOutMatrix and cInMatrix must reference the same accumulator tile. sameAddress=%u.",
+        cOutMatrix.data() == cInMatrix.data());
     (void)cInMatrix;
     RunA6Matmul<false, Phase>(cOutMatrix, aMatrix, bMatrix);
 }

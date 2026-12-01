@@ -86,7 +86,11 @@ __tf__ AICORE void TMovCcToUb(
 
     // HW: validRow <= 128 when rowmax_en, or when groupmax_en && NZ2DN.
     if constexpr (rowMaxEn || (groupMaxEn && enableNz2Dn)) {
-        PTO_ASSERT(validRow <= 128, "Fix: MaxTrack srcTile validRow must be <= 128 when rowmax_en=1 or NZ2DN.");
+        PTO_ASSERT(
+            validRow <= 128,
+            "Fix: MaxTrack srcTile validRow must be <= 128 when rowmax_en=1 or NZ2DN. validRow=%u, "
+            "limit=128.",
+            validRow);
     }
 
     if constexpr (enableNz2Nz) {

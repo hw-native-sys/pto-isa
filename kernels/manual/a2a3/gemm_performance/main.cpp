@@ -8,11 +8,7 @@ INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A
 See LICENSE in the root of the software repository for the full text of the License.
 */
 
-#ifdef __CPU_SIM
-#include <pto/common/cpu_stub.hpp>
-#else
 #include "acl/acl.h"
-#endif
 #include "test_common.h"
 using namespace std;
 using namespace PtoTestCommon;
@@ -77,9 +73,9 @@ void GemmE2E()
 
     bool ret = ResultCmp(golden, devFinal, 0.001f);
     if (ret) {
-        printf("test success\n");
+        printf("test success: GEMM result precision comparison passed\n");
     } else {
-        printf("test failed\n");
+        printf("test failed: GEMM result precision comparison failed\n");
     }
 }
 

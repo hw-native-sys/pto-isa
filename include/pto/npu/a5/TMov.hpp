@@ -292,7 +292,7 @@ PTO_INTERNAL uint32_t GetTMovConvTileDstStride(DstTileData& dst, uint16_t validR
     uint32_t dstStride = 0;
     if constexpr (DstTileData::layout == Layout::NCHW) {
         // NCHW is represented as <1, N, C, H, W>.
-        PTO_ASSERT(dst.GetShape(0) == 1, "TMov NCHW: shape0 must be 1.");
+        PTO_ASSERT(dst.GetShape(0) == 1, "TMov NCHW: shape0 must be 1. shape0=%d.", dst.GetShape(0));
         n = dst.GetShape(1);
         c = dst.GetShape(2);
         h = dst.GetShape(3);
@@ -306,8 +306,12 @@ PTO_INTERNAL uint32_t GetTMovConvTileDstStride(DstTileData& dst, uint16_t validR
         w = dst.GetShape(4);
         dstStride = static_cast<uint32_t>(dst.GetShape(2) * h * w);
     }
-    PTO_ASSERT(validRow == n * h * w, "TMov ConvTile: validRow must be N * H * W.");
-    PTO_ASSERT(validCol == c, "TMov ConvTile: validCol must be C.");
+    PTO_ASSERT(
+        validRow == n * h * w, "TMov ConvTile: validRow must be N * H * W. validRow=%u, nTimesHtimesW=%lu.",
+        static_cast<unsigned>(validRow), static_cast<unsigned long>(n * h * w));
+    PTO_ASSERT(
+        validCol == c, "TMov ConvTile: validCol must be C. validCol=%u, c=%lu.", static_cast<unsigned>(validCol),
+        static_cast<unsigned long>(c));
     return dstStride;
 }
 
@@ -631,8 +635,11 @@ __tf__ PTO_INTERNAL void TMovToVecNd2Nz(
     // The dst fractal geometry above is derived from validRow, so the row walk must stay
     // within it: a source with more valid rows than the destination would spill into the
     // next fractal panel.
-    PTO_ASSERT(srcValidRow > 0, "Fix: TMOV ND->NZ source validRow is 0.");
-    PTO_ASSERT(srcValidRow <= validRow, "Fix: TMOV ND->NZ source validRow exceeds destination validRow.");
+    PTO_ASSERT(srcValidRow > 0, "Fix: TMOV ND->NZ source validRow is 0. srcValidRow=%u.", srcValidRow);
+    PTO_ASSERT(
+        srcValidRow <= validRow,
+        "Fix: TMOV ND->NZ source validRow exceeds destination validRow. srcValidRow=%u, validRow=%u.",
+        static_cast<unsigned>(srcValidRow), static_cast<unsigned>(validRow));
     uint16_t moveRow = static_cast<uint16_t>((srcValidRow < validRow) ? srcValidRow : validRow);
     __VEC_SCOPE__
     {

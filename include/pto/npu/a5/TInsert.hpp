@@ -14,12 +14,6 @@ See LICENSE in the root of the software repository for the full text of the Lice
 #include "utils.hpp"
 #include "pto/common/arch/register/tinsert_common.hpp"
 
-#ifndef COPY_CC_TO_CUBF
-#define COPY_CC_TO_CUBF(dst, src, nSize, srcRow, dstStride, srcStride, QuantPre, reluMode, channelSplitEnable)       \
-    copy_matrix_cc_to_cbuf(                                                                                          \
-        dst, src, 0, nSize, srcRow, dstStride, srcStride, 0, 0, 0, QuantPre, reluMode, channelSplitEnable, false, 0, \
-        0, false, false, 0, false, false, false, false, false, false)
-#endif
 namespace pto {
 template <
     typename DstTileData, typename SrcTileData, QuantMode_t QuantPre, ReluPreMode reluMode,
@@ -66,8 +60,12 @@ __tf__ PTO_INTERNAL void TInsertAccToVec(
     uint32_t dstOffset;
     if constexpr (enableNz2Nd) {
         dstOffset = static_cast<uint32_t>(indexRow) * DstTileData::Cols + indexCol;
+        constexpr int32_t c0Size = BLOCK_BYTE_SIZE / sizeof(dstType);
+        validCol = (validCol + c0Size - 1) / c0Size * c0Size;
     } else if constexpr (enableNz2Dn) {
         dstOffset = static_cast<uint32_t>(indexCol) * DstTileData::Rows + indexRow;
+        constexpr int32_t c0Size = BLOCK_BYTE_SIZE / sizeof(dstType);
+        validRow = (validRow + c0Size - 1) / c0Size * c0Size;
     } else {
         constexpr int32_t c0Size = (!channelSplitEnable) && (DstTileData::SFractalSize == 2 * CUBE_BLOCK_SIZE) ?
                                        2 * C0_SIZE_BYTE / sizeof(dstType) :
@@ -150,10 +148,20 @@ PTO_INTERNAL uint32_t GetTInsertConvTileDstStride(
         w = dst.GetShape(4);
         dstStride = static_cast<uint32_t>(dst.GetShape(2) * h * w);
     }
-    PTO_ASSERT(validRow <= n * h * w, "TINSERT ConvTile: validRow must not exceed N * H * W.");
-    PTO_ASSERT(validCol <= c, "TINSERT ConvTile: validCol must not exceed C.");
-    PTO_ASSERT(indexRow + validRow <= n * h * w, "TINSERT ConvTile: inserted rows are out of range.");
-    PTO_ASSERT(indexCol + validCol <= c, "TINSERT ConvTile: inserted cols are out of range.");
+    PTO_ASSERT(
+        validRow <= n * h * w,
+        "TINSERT ConvTile: validRow must not exceed N * H * W. validRow=%u, N=%lu, H=%lu, W=%lu.", validRow,
+        static_cast<unsigned long>(n), static_cast<unsigned long>(h), static_cast<unsigned long>(w));
+    PTO_ASSERT(
+        validCol <= c, "TINSERT ConvTile: validCol must not exceed C. validCol=%u, C=%lu.", validCol,
+        static_cast<unsigned long>(c));
+    PTO_ASSERT(
+        indexRow + validRow <= n * h * w,
+        "TINSERT ConvTile: inserted rows are out of range. indexRow=%u, validRow=%u, N=%lu, H=%lu, W=%lu.", indexRow,
+        validRow, static_cast<unsigned long>(n), static_cast<unsigned long>(h), static_cast<unsigned long>(w));
+    PTO_ASSERT(
+        indexCol + validCol <= c, "TINSERT ConvTile: inserted cols are out of range. indexCol=%u, validCol=%u, C=%lu.",
+        indexCol, validCol, static_cast<unsigned long>(c));
     return dstStride;
 }
 
@@ -176,7 +184,9 @@ __tf__ PTO_INTERNAL void TInsertAccToVec(
 
     PTO_ASSERT(
         ((dstStride * sizeof(dstType) % C0_SIZE_BYTE == 0) && (dstStride > 0)),
-        "TINSERT ConvTile dstStride * sizeof(dstType) must be a non-zero multiple of 32 bytes.");
+        "TINSERT ConvTile dstStride * sizeof(dstType) must be a non-zero multiple of 32 bytes. dstStride=%u, "
+        "typeSize=%lu.",
+        dstStride, static_cast<unsigned long>(sizeof(dstType)));
     validCol = (validCol + c0Size - 1) / c0Size * c0Size;
     SetLoop3Para();
     constexpr uint64_t channelPara = static_cast<uint64_t>(1) << 48;
@@ -354,7 +364,15 @@ __tf__ PTO_INTERNAL void TInsertSplitImpl(
     uint16_t burstLen = (alignedRow * c0Size * typeSize) / BLOCK_BYTE_SIZE;
     uint16_t partBurstNum = totalBurstNum / SplitCount;
     uint16_t lastBurstNum = totalBurstNum - partBurstNum * (SplitCount - 1);
-    uint16_t srcGap = static_cast<uint16_t>(SrcTileData::Rows - alignedRow);
+    uint32_t srcStrideRows;
+    if constexpr (SrcTileData::Compact == CompactMode::Null) {
+        srcStrideRows = SrcTileData::Rows;
+    } else if constexpr (SrcTileData::Compact == CompactMode::RowPlusOne) {
+        srcStrideRows = alignedRow + 1;
+    } else {
+        srcStrideRows = alignedRow;
+    }
+    uint16_t srcGap = static_cast<uint16_t>(srcStrideRows - alignedRow);
     uint16_t dstGap = static_cast<uint16_t>(DstTileData::Rows - alignedRow);
     uint32_t srcBlockSize = (burstLen + srcGap) * BLOCK_BYTE_SIZE / typeSize;
     uint32_t dstBlockSize = DstTileData::Rows * c0Size;
@@ -506,8 +524,16 @@ PTO_INTERNAL void TInsertVecToMatImpl(DstTileData& dst, SrcTileData& src, uint16
             "TINSERT ZN : Destination must be ZN format (row-major, ColMajor fractal)");
         constexpr uint16_t irSize = static_cast<uint16_t>(BLOCK_BYTE_SIZE / sizeof(T));
         constexpr uint16_t dstCol = static_cast<uint16_t>(DstTileData::Cols);
-        PTO_ASSERT(indexRow % irSize == 0, "TINSERT ZN : indexRow must be aligned to the fractal row size!");
-        PTO_ASSERT(validRow % irSize == 0, "TINSERT ZN : validRow must be aligned to the fractal row size!");
+        PTO_ASSERT(
+            indexRow % irSize == 0,
+            "TINSERT ZN : indexRow must be aligned to the fractal row size! indexRow=%u, "
+            "fractalRowSize=%u.",
+            indexRow, irSize);
+        PTO_ASSERT(
+            validRow % irSize == 0,
+            "TINSERT ZN : validRow must be aligned to the fractal row size! validRow=%u, "
+            "fractalRowSize=%u.",
+            validRow, irSize);
         TInsertZNImpl<T, DstTileData, SrcTileData>(
             dst.data(), src.data(), validRow, validCol, dstCol, indexRow, indexCol);
     } else if constexpr (SrcTileData::isRowMajor) {
@@ -517,7 +543,10 @@ PTO_INTERNAL void TInsertVecToMatImpl(DstTileData& dst, SrcTileData& src, uint16
     } else if constexpr (!SrcTileData::isRowMajor && (SrcTileData::SFractal == SLayout::RowMajor)) {
         constexpr uint16_t dstRow =
             static_cast<uint16_t>(DstTileData::BFractal == BLayout::ColMajor ? DstTileData::Rows : DstTileData::Cols);
-        PTO_ASSERT(indexRow + validRow <= dstRow, "TINSERT NZ : indexRow + validRow exceeds destination rows!");
+        PTO_ASSERT(
+            indexRow + validRow <= dstRow,
+            "TINSERT NZ : indexRow + validRow exceeds destination rows! indexRow=%u, validRow=%u, dstRows=%u.",
+            indexRow, validRow, dstRow);
         TInsertImpl<T, DstTileData, SrcTileData>(
             dst.data(), src.data(), validRow, validCol, dstRow, indexRow, indexCol);
     }
@@ -577,8 +606,14 @@ PTO_INTERNAL void TINSERT_IMPL(DstTileData& dst, SrcTileData& src, uint16_t inde
 
     uint16_t validRow = static_cast<uint16_t>(src.GetValidRow());
     uint16_t validCol = static_cast<uint16_t>(src.GetValidCol());
-    PTO_ASSERT(indexRow + validRow <= DstTileData::Rows, "TINSERT : indexRow + validRow exceeds destination rows!");
-    PTO_ASSERT(indexCol + validCol <= DstTileData::Cols, "TINSERT : indexCol + validCol exceeds destination cols!");
+    PTO_ASSERT(
+        indexRow + validRow <= DstTileData::Rows,
+        "TINSERT : indexRow + validRow exceeds destination rows! indexRow=%u, validRow=%u, dstRows=%u.", indexRow,
+        validRow, DstTileData::Rows);
+    PTO_ASSERT(
+        indexCol + validCol <= DstTileData::Cols,
+        "TINSERT : indexCol + validCol exceeds destination cols! indexCol=%u, validCol=%u, dstCols=%u.", indexCol,
+        validCol, DstTileData::Cols);
 
     if constexpr (mode == TInsertMode::SPLIT2) {
         TInsertSplitImpl<2, T, DstTileData, SrcTileData>(
@@ -590,7 +625,4 @@ PTO_INTERNAL void TINSERT_IMPL(DstTileData& dst, SrcTileData& src, uint16_t inde
 }
 
 } // namespace pto
-#ifdef COPY_CC_TO_CUBF
-#undef COPY_CC_TO_CUBF
-#endif
 #endif // TInsert_HPP

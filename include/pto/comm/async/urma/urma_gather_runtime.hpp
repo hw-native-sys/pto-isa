@@ -66,7 +66,8 @@ AICORE inline bool GetUrmaGatherRuntime(const AsyncSession& session, UrmaGatherR
         return false;
     }
     const uint64_t runtimeAddress =
-        info->gatherRuntimeBase + static_cast<uint64_t>(get_block_idx()) * info->gatherRuntimeStride;
+        info->gatherRuntimeBase +
+        (static_cast<uint64_t>(get_block_idx()) * get_subblockdim() + get_subblockid()) * info->gatherRuntimeStride;
     __gm__ uint8_t* cursor = reinterpret_cast<__gm__ uint8_t*>(runtimeAddress);
     runtime.header = reinterpret_cast<__gm__ UrmaGatherAivRuntimeHeader*>(cursor);
     if (runtime.header->queueStageCapacity != info->gatherQueueStageCapacity) {
