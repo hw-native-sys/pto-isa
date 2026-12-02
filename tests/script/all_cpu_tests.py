@@ -265,6 +265,9 @@ def run_binaries(repo_root: Path, args: argparse.Namespace) -> int:
 
     summary = f"SUMMARY: TOTAL:{total} PASSED:{total - failed} FAILED:{failed}"
     print(green(summary) if failed == 0 else red(summary))
+    if total == 0:
+        print(red("[ERROR] No CPU test binaries were executed."))
+        return 1
     return 0 if failed == 0 else 1
 
 
