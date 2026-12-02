@@ -20,7 +20,7 @@
 
 ## Introduction
 
-Elementwise floor with a scalar: `fmod(src, scalar)`.
+Elementwise remainder with a scalar: `fmod(src, scalar)`, with the remainder having the same sign as the dividend.
 
 ## Math Interpretation
 

@@ -20,7 +20,7 @@
 
 ## Introduction
 
-Elementwise floor of two tiles.
+Elementwise remainder of two tiles, with the remainder having the same sign as the dividend.
 
 ## Math Interpretation
 

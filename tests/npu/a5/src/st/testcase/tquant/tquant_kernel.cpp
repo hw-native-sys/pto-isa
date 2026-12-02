@@ -494,6 +494,127 @@ void LaunchTQuantMXFP8_BF16(uint8_t* dst, uint16_t* src, uint8_t* dst_exp, void*
     runTQuantBF16<validRows, validCols, mode, scaleAlg><<<1, nullptr, stream>>>(dst_exp, dst, (bfloat16_t*)src);
 }
 
+// Issue #466 regression (for board runs): the max/scaling scratch starts as BF16
+// NaN/Inf bytes and SPR.CTRL carries a caller pattern before TQUANT. TQUANT must
+// return the exact golden and leave CTRL untouched. The ctrl tile holds 32-bit
+// halves of: slot 0 = CTRL at entry, then per iteration [set, read after TQUANT].
+template <typename MaxTile, typename ScalingTile>
+__tf__ PTO_INTERNAL void tfPoisonScratch(
+    typename MaxTile::TileDType __out__ max, typename ScalingTile::TileDType __out__ scaling, uint32_t count)
+{
+    __ubuf__ uint16_t* maxRaw = (__ubuf__ uint16_t*)__cce_get_tile_ptr(max);
+    __ubuf__ uint16_t* scalingRaw = (__ubuf__ uint16_t*)__cce_get_tile_ptr(scaling);
+    for (uint32_t i = 0; i < count; ++i) {
+        maxRaw[i] = (i & 1) ? 0x7FC0 : 0x7F80; // BF16 NaN / +Inf left by an earlier kernel
+        scalingRaw[i] = (i & 1) ? 0x7FC0 : 0x7F80;
+    }
+    set_flag(PIPE_S, PIPE_V, EVENT_ID0);
+    wait_flag(PIPE_S, PIPE_V, EVENT_ID0);
+}
+
+template <typename CtrlTile>
+__tf__ PTO_INTERNAL void tfCtrlRecord(typename CtrlTile::TileDType __out__ ctrl, uint32_t slot)
+{
+    __ubuf__ uint32_t* ctrlRaw = (__ubuf__ uint32_t*)__cce_get_tile_ptr(ctrl);
+    const uint64_t value = get_ctrl();
+    ctrlRaw[2 * slot] = (uint32_t)value;
+    ctrlRaw[2 * slot + 1] = (uint32_t)(value >> 32);
+}
+
+template <typename CtrlTile>
+__tf__ PTO_INTERNAL void tfCtrlRestoreSlot(typename CtrlTile::TileDType __out__ ctrl, uint32_t slot)
+{
+    __ubuf__ uint32_t* ctrlRaw = (__ubuf__ uint32_t*)__cce_get_tile_ptr(ctrl);
+    set_ctrl((uint64_t)ctrlRaw[2 * slot] | ((uint64_t)ctrlRaw[2 * slot + 1] << 32));
+}
+
+template <int validRows, int validCols, pto::QuantScaleAlg scaleAlg = pto::QuantScaleAlg::OCP>
+__global__ AICORE void runTQuantBF16ScratchProbe(
+    __gm__ uint8_t __out__* out_e8m0, __gm__ uint8_t __out__* out_fp8, __gm__ bfloat16_t __in__* src,
+    __gm__ uint32_t* ctrlOut)
+{
+    constexpr int paddedCols = PTO_CEIL(validCols, 32);
+    constexpr int groups = validRows * (paddedCols / 32);
+    constexpr uint32_t scratchBytes = PTO_CEIL(groups, 16) * sizeof(bfloat16_t);
+    constexpr uint32_t maxOff = PTO_CEIL(validRows * paddedCols * sizeof(bfloat16_t), 32);
+    constexpr uint32_t scalingOff = maxOff + scratchBytes;
+    constexpr uint32_t e8Off = scalingOff + scratchBytes;
+    constexpr uint32_t fp8Off = e8Off + PTO_CEIL(groups, 32);
+    constexpr uint32_t ctrlOff = fp8Off + validRows * paddedCols;
+    constexpr uint64_t kCtrlPattern = (1ULL << 60) | (1ULL << 48);
+    using SrcGlobal =
+        GlobalTensor<bfloat16_t, Shape<1, 1, 1, validRows, validCols>, pto::Stride<1, 1, 1, validCols, 1>>;
+    using DstE8Global = GlobalTensor<uint8_t, Shape<1, 1, 1, 1, groups>, pto::Stride<1, 1, 1, groups, 1>>;
+    using DstFP8Global = GlobalTensor<int8_t, Shape<1, 1, 1, validRows, validCols>, pto::Stride<1, 1, 1, validCols, 1>>;
+    // 16 words: slot 0 = entry, then [set, after] for each of the 2 iterations
+    using CtrlGlobal = GlobalTensor<uint32_t, Shape<1, 1, 1, 1, 16>, pto::Stride<1, 1, 1, 16, 1>>;
+    using SrcTile = Tile<
+        TileType::Vec, bfloat16_t, validRows, paddedCols, BLayout::RowMajor, -1, -1, SLayout::NoneBox, 512,
+        PadValue::Zero>;
+    using DstE8Tile = Tile<
+        TileType::Vec, uint8_t, 1, PTO_CEIL(groups, 32), BLayout::RowMajor, -1, -1, SLayout::NoneBox, 512,
+        PadValue::Zero>;
+    // valid col = GM row width, so TSTORE packs the 512-wide UB tile into 500-byte rows
+    using DstFP8Tile = Tile<
+        TileType::Vec, int8_t, validRows, paddedCols, BLayout::RowMajor, validRows, -1, SLayout::NoneBox, 512,
+        PadValue::Zero>;
+    using MaxTile = Tile<TileType::Vec, bfloat16_t, 1, PTO_CEIL(groups, 16), BLayout::RowMajor, -1, -1>;
+    using ScalingTile = Tile<TileType::Vec, bfloat16_t, 1, PTO_CEIL(groups, 16), BLayout::RowMajor, -1, -1>;
+    using CtrlTile = Tile<TileType::Vec, uint32_t, 1, 16, BLayout::RowMajor, -1, -1>;
+    SrcTile srcTile(validRows, validCols);
+    ScalingTile scalingTile(1, groups);
+    DstFP8Tile fp8Tile(validCols);
+    DstE8Tile e8Tile(1, groups);
+    MaxTile maxPerGpTile(1, groups);
+    CtrlTile ctrlTile(1, 16);
+    SrcGlobal srcGlobal(src);
+    DstE8Global e8Global(out_e8m0);
+    DstFP8Global fp8Global((__gm__ int8_t*)out_fp8);
+    CtrlGlobal ctrlGlobal(ctrlOut);
+    TASSIGN(srcTile, 0x0);
+    TASSIGN(maxPerGpTile, maxOff);
+    TASSIGN(scalingTile, scalingOff);
+    TASSIGN(e8Tile, e8Off);
+    TASSIGN(fp8Tile, fp8Off);
+    TASSIGN(ctrlTile, ctrlOff);
+    TLOAD(srcTile, srcGlobal);
+#ifndef __PTO_AUTO__
+    set_flag(PIPE_MTE2, PIPE_V, EVENT_ID0);
+    wait_flag(PIPE_MTE2, PIPE_V, EVENT_ID0);
+#endif
+    tfCtrlRecord<CtrlTile>(ctrlTile.data(), 0);
+    for (uint32_t iter = 0; iter < 2; ++iter) {
+        tfPoisonScratch<MaxTile, ScalingTile>(maxPerGpTile.data(), scalingTile.data(), (uint32_t)PTO_CEIL(groups, 16));
+        set_ctrl(kCtrlPattern);
+        tfCtrlRecord<CtrlTile>(ctrlTile.data(), 1 + 2 * iter);
+        TQUANT<pto::QuantType::MXFP8, DstFP8Tile, SrcTile, DstE8Tile, MaxTile, ScalingTile, scaleAlg>(
+            fp8Tile, srcTile, &e8Tile, &maxPerGpTile, &scalingTile);
+        tfCtrlRecord<CtrlTile>(ctrlTile.data(), 2 + 2 * iter);
+#ifndef __PTO_AUTO__
+        // the scratch is rewritten by the scalar unit below: drain the vector pipe first
+        set_flag(PIPE_V, PIPE_S, EVENT_ID0);
+        wait_flag(PIPE_V, PIPE_S, EVENT_ID0);
+#endif
+    }
+    tfCtrlRestoreSlot<CtrlTile>(ctrlTile.data(), 0);
+#ifndef __PTO_AUTO__
+    set_flag(PIPE_V, PIPE_MTE3, EVENT_ID0);
+    wait_flag(PIPE_V, PIPE_MTE3, EVENT_ID0);
+    set_flag(PIPE_S, PIPE_MTE3, EVENT_ID0);
+    wait_flag(PIPE_S, PIPE_MTE3, EVENT_ID0);
+#endif
+    TSTORE(e8Global, e8Tile);
+    TSTORE(fp8Global, fp8Tile);
+    TSTORE(ctrlGlobal, ctrlTile);
+}
+
+template <int validRows, int validCols, pto::QuantScaleAlg scaleAlg = pto::QuantScaleAlg::OCP>
+void LaunchTQuantBF16ScratchProbe(uint8_t* dst, uint16_t* src, uint8_t* dst_exp, uint32_t* ctrlOut, void* stream)
+{
+    runTQuantBF16ScratchProbe<validRows, validCols, scaleAlg>
+        <<<1, nullptr, stream>>>(dst_exp, dst, (bfloat16_t*)src, ctrlOut);
+}
+
 // FP16 --> MXFP8
 template <int validRows, int validCols, int mode, pto::QuantScaleAlg scaleAlg = pto::QuantScaleAlg::OCP>
 __global__ AICORE void runTQuantFP16(
@@ -1161,3 +1282,7 @@ template void TQuantTest::LaunchTQuantMXFP8_FP16<64, 128, 1>(
     uint8_t* dst, uint16_t* src, uint8_t* dst_exp, void* stream);
 template void TQuantTest::LaunchTQuantMXFP8_FP16<128, 128, 1>(
     uint8_t* dst, uint16_t* src, uint8_t* dst_exp, void* stream);
+template void TQuantTest::LaunchTQuantBF16ScratchProbe<80, 512>(
+    uint8_t* dst, uint16_t* src, uint8_t* dst_exp, uint32_t* ctrlOut, void* stream);
+template void TQuantTest::LaunchTQuantBF16ScratchProbe<80, 500>(
+    uint8_t* dst, uint16_t* src, uint8_t* dst_exp, uint32_t* ctrlOut, void* stream);

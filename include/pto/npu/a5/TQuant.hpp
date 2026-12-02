@@ -811,11 +811,16 @@ PTO_INTERNAL void ExtractB8ExponentAndScaling_2D(
     uint32_t groupsPerRow = srcCols / 32; // srcCols is 32-aligned
     uint32_t validGroupsPerRow = CeilDivision((uint32_t)validCols, 32u);
     uint16_t loopsPerRow = CeilDivision(validGroupsPerRow, elementsPerVL);
-    for (uint16_t row = 0; row < (uint16_t)validRows; ++row) {
+    // The exponent row is groupsPerRow bytes: below 32 B (srcCols == 512) whole rows are
+    // extracted per pass, so the packed exponent store stays 32-byte aligned.
+    const uint32_t rowsPerPass = groupsPerRow < 32u ? 32u / groupsPerRow : 1u;
+    for (uint16_t row = 0; row < (uint16_t)validRows; row += rowsPerPass) {
         uint32_t rowOff = row * groupsPerRow; // group-indexed offset into packed buffers
+        uint32_t passRows = (validRows - row) < rowsPerPass ? (validRows - row) : rowsPerPass;
+        uint32_t groupsInPass = passRows > 1u ? passRows * groupsPerRow : validGroupsPerRow;
         for (uint16_t i = 0; i < loopsPerRow; ++i) {
             uint32_t off = i * elementsPerVL;
-            uint32_t rem = (validGroupsPerRow > off) ? (validGroupsPerRow - off) : 0;
+            uint32_t rem = (groupsInPass > off) ? (groupsInPass - off) : 0;
             if (rem > elementsPerVL)
                 rem = elementsPerVL;
             ExtractB8ExponentAndScalingVL<OcpF8E4M3Alg, T>(
@@ -1812,7 +1817,6 @@ __tf__ PTO_INTERNAL void TQuant_MXFP8_Impl(
     __ubuf__ T* scalingPtr = (__ubuf__ T*)__cce_get_tile_ptr(scaling);
     __ubuf__ OutT* dstPtr = (__ubuf__ OutT*)__cce_get_tile_ptr(dst);
 
-    set_ctrl(static_cast<uint64_t>(1) << 50);
     __VEC_SCOPE__
     {
         ZeroPadSourceTile<T, TileDataSrc::Cols>(srcPtr, validRows, validCols);
@@ -1862,7 +1866,6 @@ __tf__ PTO_INTERNAL void TQuant_MXFP4_E2M1_Impl(
     __ubuf__ T* maxPtr = (__ubuf__ T*)__cce_get_tile_ptr(max);
     __ubuf__ T* scalingPtr = (__ubuf__ T*)__cce_get_tile_ptr(scaling);
 
-    set_ctrl(static_cast<uint64_t>(1) << 50);
     __VEC_SCOPE__
     {
         ZeroPadSourceTile<T, TileDataSrc::Cols>(srcPtr, validRows, validCols);
@@ -2535,7 +2538,6 @@ __tf__ PTO_INTERNAL void TQuant_MXFP8_Impl_DN(
     // expDn was dropped: the caller owns the E8 reshape via
     // TMOV(e8DnTile, exp).
 
-    set_ctrl(static_cast<uint64_t>(1) << 50);
     __VEC_SCOPE__
     {
         ZeroPadSourceTile<T, TileDataSrc::Cols>(srcPtr, validRows, validCols);
@@ -2589,7 +2591,6 @@ __tf__ PTO_INTERNAL void TQuant_MXFP4_E2M1_Impl_DN(
     // the E8 reshape via TMOV(e8DnTile, exp) so TQUANT only
     // writes the exponent into exp.
 
-    set_ctrl(static_cast<uint64_t>(1) << 50);
     __VEC_SCOPE__
     {
         ZeroPadSourceTile<T, TileDataSrc::Cols>(srcPtr, validRows, validCols);
@@ -2696,6 +2697,10 @@ PTO_INTERNAL void TQUANT_IMPL(
     constexpr int scalN = TileDataScaling::Rows * TileDataScaling::Cols;
     FlatTile1D<TileDataScaling> flatScaling(1, scalN);
     TRESHAPE_IMPL(flatScaling, *scaling);
+    // The CTRL write below is temporary: keep the caller's register and put it
+    // back after quantization.
+    const uint64_t savedCtrl = get_ctrl();
+    set_ctrl(static_cast<uint64_t>(1) << 50);
     if constexpr (exp2D) {
         // Pass exp as-is (2D) so the kernel can write at
         // `row * TileDataExp::Cols`.
@@ -2731,6 +2736,7 @@ PTO_INTERNAL void TQUANT_IMPL(
         }
         TRESHAPE_IMPL(*exp, flatExp);
     }
+    set_ctrl(savedCtrl);
 }
 
 // Generic grp_axis + mx_alg dispatch (5-tile). grp_axis=0
@@ -2769,6 +2775,10 @@ PTO_INTERNAL void TQUANT_IMPL(
                     exp->GetValidCol() == src.GetValidCol() * 2,
                 "Fix: DN interleaved exponent valid shape must be [ceil(validM/64), 2*validN].");
         }
+        // The CTRL write below is temporary: keep the caller's register and put it
+        // back after quantization.
+        const uint64_t savedCtrl = get_ctrl();
+        set_ctrl(static_cast<uint64_t>(1) << 50);
         if constexpr (quant_type == QuantType::MXFP8) {
             TQuant_MXFP8_Impl_DN<
                 scale_alg, interleave, TileDataOut, TileDataSrc, TileDataExp, TileDataMax, TileDataScaling>(
@@ -2780,6 +2790,7 @@ PTO_INTERNAL void TQUANT_IMPL(
                 dst.data(), exp->data(), max->data(), scaling->data(), src.data(), src.GetValidRow(),
                 src.GetValidCol());
         }
+        set_ctrl(savedCtrl);
     } else {
         static_assert(grp_axis == 1, "Fix: grp_axis must be 0 (DN) or 1 (ND).");
         static_assert(!interleave, "Fix: exponent interleave is only supported for DN (grp_axis=0).");
