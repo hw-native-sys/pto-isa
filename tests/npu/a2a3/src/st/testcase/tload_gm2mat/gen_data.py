@@ -135,6 +135,8 @@ if __name__ == "__main__":
         "TLoadGM2L1Test.ND2NZ_int16_t_1_1_1_155_250_1_1_1_752_1000",
         "TLoadGM2L1Test.ND2NZ_int8_t_1_1_1_1023_511_1_1_1_1024_1024",
         "TLoadGM2L1Test.ND2NZ_bfloat16_t_1_1_1_1023_51_1_1_1_1024_1024",
+        "TLoadGM2L1Test.ND2NZ_float_t_1_1_1_32_16_1_1_1_32_65536",
+        "TLoadGM2L1Test.ND2NZ_float_t_1_1_1_32_16_1_1_1_32_65712",
         "TLoadGM2L1Test.ND_bfloat16_t_1_1_1_128_128_1_1_1_256_256",
         "TLoadGM2L1Test.DN_bfloat16_t_1_2_2_128_311_4_3_3_256_400",
         "TLoadGM2L1Test.NZ_bfloat16_t_2_4_5_16_16_7_7_7_16_16",
@@ -179,6 +181,8 @@ if __name__ == "__main__":
         "TLoadGM2L1Test.NDC1HWC02NDC1HWC0_bfloat16_1_1_10_16_2_2_2_256_16_100",  # cut N D C1 W
         "TLoadGM2L1Test.NDC1HWC02NDC1HWC0_bfloat16_1_1_1_1_8192_2_8_16_16_8192",  # cut N D C1 H
         "TLoadGM2L1Test.NDC1HWC02NDC1HWC0_float_1_1_1_112_112_2_2_3_224_224",  # cut N D C1 H W
+        "TLoadGM2L1Test.DN2ZN_float_column_stride_65536",
+        "TLoadGM2L1Test.DN2ZN_float_column_stride_65712",
     ]
 
     case_params_list = [
@@ -204,6 +208,8 @@ if __name__ == "__main__":
         GlobalTensorInfo(np.int16, "ND2NZ", 1, 1, 1, 155, 250, 1, 1, 1, 752, 1000),
         GlobalTensorInfo(np.int8, "ND2NZ", 1, 1, 1, 1023, 511, 1, 1, 1, 1024, 1024),
         GlobalTensorInfo(np.float16, "ND2NZ", 1, 1, 1, 1023, 51, 1, 1, 1, 1024, 1024),
+        GlobalTensorInfo(np.float32, "ND2NZ", 1, 1, 1, 32, 16, 1, 1, 1, 32, 65536),
+        GlobalTensorInfo(np.float32, "ND2NZ", 1, 1, 1, 32, 16, 1, 1, 1, 32, 65712),
         GlobalTensorInfo(np.float16, "ND", 1, 1, 1, 128, 128, 1, 1, 1, 256, 256),
         GlobalTensorInfo(np.float16, "DN", 1, 2, 2, 128, 311, 4, 3, 3, 256, 400),
         GlobalTensorInfo(np.float16, "NZ", 2, 4, 5, 16, 16, 7, 7, 7, 16, 16),
@@ -248,6 +254,8 @@ if __name__ == "__main__":
         GlobalTensorInfo(np.float16, "NDC1HWC02NDC1HWC0", 1, 1, 10, 16, 2, 2, 2, 256, 16, 100),
         GlobalTensorInfo(np.float16, "NDC1HWC02NDC1HWC0", 1, 1, 1, 1, 8192, 2, 8, 16, 16, 8192),
         GlobalTensorInfo(np.float32, "NDC1HWC02NDC1HWC0", 1, 1, 1, 112, 112, 2, 2, 3, 224, 224),
+        GlobalTensorInfo(np.float32, "DN2ZN", 1, 1, 1, 32, 16, 1, 1, 1, 65536, 16),
+        GlobalTensorInfo(np.float32, "DN2ZN", 1, 1, 1, 32, 16, 1, 1, 1, 65712, 16),
     ]
 
     for i, case_name in enumerate(case_name_list):
