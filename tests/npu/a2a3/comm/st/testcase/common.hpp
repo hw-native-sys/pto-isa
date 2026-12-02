@@ -441,10 +441,7 @@ struct TestContext {
 
     bool Finalize()
     {
-        if (ownsDeviceCtx && deviceCtx != nullptr) {
-            aclrtFree(deviceCtx);
-            deviceCtx = nullptr;
-        }
+        ReleaseOwnedDeviceCtx();
         if (comm != nullptr) {
             HcclCommDestroy(comm);
             comm = nullptr;
@@ -457,9 +454,22 @@ struct TestContext {
     }
 
 private:
+    // Free the device context only when this instance allocated it, and keep the
+    // pointer and the ownership flag in sync so a later Init cannot free memory
+    // owned by HCCL.
+    void ReleaseOwnedDeviceCtx()
+    {
+        if (ownsDeviceCtx && deviceCtx != nullptr) {
+            aclrtFree(deviceCtx);
+        }
+        deviceCtx = nullptr;
+        ownsDeviceCtx = false;
+    }
+
     // MESH: HCCL returns HcclCombinOpParamA5 whose first fields match CommDeviceContext.
     bool InitMeshPath(int rankId, void* ctxPtr)
     {
+        ReleaseOwnedDeviceCtx();
         deviceCtx = reinterpret_cast<CommDeviceContext*>(ctxPtr);
         aclError aRet = aclrtMemcpy(&hostCtx, sizeof(hostCtx), deviceCtx, sizeof(hostCtx), ACL_MEMCPY_DEVICE_TO_HOST);
         COMM_LOG("[INIT] Rank " << rankId << ": MESH path — aclrtMemcpy -> " << static_cast<int>(aRet));
@@ -590,6 +600,7 @@ private:
             return false;
         }
 
+        ReleaseOwnedDeviceCtx();
         deviceCtx = reinterpret_cast<CommDeviceContext*>(newDevMem);
         ownsDeviceCtx = true;
 
