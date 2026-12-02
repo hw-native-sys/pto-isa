@@ -44,6 +44,7 @@ PTO 相关文档主要覆盖以下几类内容：
 ### 3. 入门、测试与文档构建
 
 - [快速开始指南](getting-started.md)：环境准备、CPU / NPU 运行说明
+- [Linx PTO-C CPU 仿真](linx-cpu-sim.md)
 - [测试说明](../../tests/README.md)：测试入口、测试脚本与常用命令
 - [文档构建说明](website.md)：MkDocs 文档本地构建说明
 

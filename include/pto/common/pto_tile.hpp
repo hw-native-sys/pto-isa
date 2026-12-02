@@ -13,6 +13,8 @@ See LICENSE in the root of the software repository for the full text of the Lice
 
 #include <pto/cpu/target_config.hpp>
 
+#if !defined(PTO_CPU_SIM_TARGET_LINX)
+
 #include <type_traits>
 
 #include <pto/common/arch_macro.hpp>
@@ -2090,5 +2092,9 @@ PTO_INTERNAL size_t GetTileOffset(int row, int col)
 
 PTO_CPU_TARGET_NAMESPACE_END
 } // namespace pto
+
+#else
+#include <pto/cpu/linx/pto_tile.hpp>
+#endif // Linx CPU type routing
 
 #endif
