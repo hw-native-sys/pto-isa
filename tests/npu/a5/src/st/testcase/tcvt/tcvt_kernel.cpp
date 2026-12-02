@@ -345,3 +345,72 @@ template void launchTCVTSaturationTest<int32_t, int64_t, 1, 32, 1, 32>(
     int32_t* dstSat, int32_t* dstTrunc, int32_t* dstDefault, int64_t* src, void* stream);
 template void launchTCVTSaturationTest<int16_t, int32_t, 1, 32, 1, 32>(
     int16_t* dstSat, int16_t* dstTrunc, int16_t* dstDefault, int32_t* src, void* stream);
+
+// ============================================================================
+// BF16 -> FP16 saturation regression (pto-isa#461)
+// ============================================================================
+// TCVT(BF16 -> FP16, SaturationMode::ON) must saturate overflowing inputs to
+// ±65504 even when SPR.CTRL[60] (USE_API) is 0 on entry, and must restore
+// CTRL[60] to 0 on exit. Before the fix, SaturationCtrlTraits left useCtrl60
+// false for the fp16/bf16 pair, so clearing CTRL[60] silently disabled the
+// saturation and produced ±inf. Fixed 1x32 shape to match the golden generator.
+__global__ AICORE void runTCVTBF16FP16SatCtrl60Test(
+    __gm__ half* outSaturated, __gm__ half* outTruncated, __gm__ uint32_t* outCtrl60After, __gm__ bfloat16_t* src)
+{
+    constexpr int kRows = 1;
+    constexpr int kCols = 32;
+    using DynShapeDim4 = pto::Shape<1, 1, 1, kRows, kCols>;
+    using DynStridDim4 = pto::Stride<1, 1, 1, kCols, 1>;
+    using GlobalData_src = GlobalTensor<bfloat16_t, DynShapeDim4, DynStridDim4>;
+    using GlobalData_dst = GlobalTensor<half, DynShapeDim4, DynStridDim4>;
+
+    using TileDataSrc = Tile<TileType::Vec, bfloat16_t, kRows, kCols, BLayout::RowMajor>;
+    using TileDataDst = Tile<TileType::Vec, half, kRows, kCols, BLayout::RowMajor>;
+
+    TileDataSrc srcTile;
+    TileDataDst dstTileSat;
+    TileDataDst dstTileTrunc;
+
+    TASSIGN(srcTile, 0x0);
+    TASSIGN(dstTileSat, 0x1000);
+    TASSIGN(dstTileTrunc, 0x2000);
+
+    GlobalData_src srcGlobal(src);
+    GlobalData_dst dstGlobalSat(outSaturated);
+    GlobalData_dst dstGlobalTrunc(outTruncated);
+
+    TLOAD(srcTile, srcGlobal);
+#ifndef __PTO_AUTO__
+    set_flag(PIPE_MTE2, PIPE_V, EVENT_ID0);
+    wait_flag(PIPE_MTE2, PIPE_V, EVENT_ID0);
+#endif
+
+    // Simulate a kernel running under USE_API saturation mode (CTRL[60] = 0).
+    set_ctrl(sbitset0(get_ctrl(), 60));
+
+    TCVT(dstTileSat, srcTile, RoundMode::CAST_RINT, SaturationMode::ON);
+    TCVT(dstTileTrunc, srcTile, RoundMode::CAST_RINT, SaturationMode::OFF);
+
+    // TCVT must restore CTRL[60] to its entry value (0) on exit. Publish via a
+    // scalar GM store with explicit dcci + dsb so the host D2H copy sees it
+    // (mirrors the CkeTrigger/syncall scalar-store idiom).
+    *outCtrl60After = static_cast<uint32_t>((get_ctrl() >> 60) & 1ULL);
+    dcci(static_cast<__gm__ void*>(outCtrl60After), cache_line_t::SINGLE_CACHE_LINE);
+    dsb(DSB_DDR);
+
+#ifndef __PTO_AUTO__
+    set_flag(PIPE_V, PIPE_MTE3, EVENT_ID1);
+    wait_flag(PIPE_V, PIPE_MTE3, EVENT_ID1);
+#endif
+
+    TSTORE(dstGlobalSat, dstTileSat);
+    TSTORE(dstGlobalTrunc, dstTileTrunc);
+}
+
+void launchTCVTBF16FP16SatCtrl60Test(
+    aclFloat16* dstSaturated, aclFloat16* dstTruncated, uint32_t* ctrl60After, bf16_wrapper* src, void* stream)
+{
+    runTCVTBF16FP16SatCtrl60Test<<<1, nullptr, stream>>>(
+        reinterpret_cast<half*>(dstSaturated), reinterpret_cast<half*>(dstTruncated), ctrl60After,
+        reinterpret_cast<bfloat16_t*>(src));
+}

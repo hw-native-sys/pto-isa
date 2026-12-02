@@ -402,6 +402,37 @@ def gen_saturation_golden(case_name, param):
     golden_truncated.tofile("./golden_truncated.bin")
 
 
+def gen_bf16_fp16_saturation_golden(case_name, param):
+    """Golden for pto-isa#461: BF16 -> FP16 with SPR.CTRL[60] cleared to 0.
+
+    Inputs are true BF16 bit patterns (not the np.float16 stand-in used by the
+    generic generator), chosen so overflow forces the ON/OFF difference:
+      - SaturationMode::ON  saturates |v| > 65504 to +/-65504
+      - SaturationMode::OFF maps overflow to +/-inf
+    Writes x1_gm.bin (BF16 source), golden_saturated.bin, golden_truncated.bin.
+    """
+    m, n = param.m, param.n
+    specials = np.array(
+        [-70000.0, 70000.0, -65536.0, 65536.0, -65504.0, 65504.0, -1.5, 1.5, 1.0e10, -1.0e10, 0.0], dtype=np.float32
+    )
+    assert len(specials) <= m * n, "specials list exceeds tile element count"
+    x1_f32 = np.zeros(m * n, dtype=np.float32)
+    x1_f32[: len(specials)] = specials
+    x1_f32 = x1_f32.reshape(m, n)
+
+    x1_bits = _float32_to_bf16_bits(x1_f32)  # uint16 BF16 bit patterns (RNE)
+    x1_vals = _bf16_bits_to_float32(x1_bits)  # decode back to float32
+
+    fp16_max = float(np.finfo(np.float16).max)  # 65504.0, exact in fp16
+    with np.errstate(over="ignore", invalid="ignore"):
+        golden_truncated = x1_vals.astype(np.float16)  # overflow -> +/-inf
+        golden_saturated = np.clip(x1_vals, -fp16_max, fp16_max).astype(np.float16)
+
+    x1_bits.tofile("./x1_gm.bin")
+    golden_saturated.tofile("./golden_saturated.bin")
+    golden_truncated.tofile("./golden_truncated.bin")
+
+
 class tcvtParams:
     def __init__(self, srctype, dsttype, m, n, mode, valid_m=None, valid_n=None):
         self.srctype = srctype
@@ -541,3 +572,17 @@ if __name__ == "__main__":
         os.chdir(case_name)
         gen_saturation_golden(case_name, param)
         os.chdir(original_dir)
+
+    # BF16 -> FP16 saturation under CTRL[60] == 0 (pto-isa#461). Always generated
+    # because the matching TEST_F is always compiled (unlike ENABLE_SATURATION_TESTS).
+    bf16_fp16_saturation_case = (
+        "TCVTTest.bf16_fp16_saturation_ctrl60_zero_1x32",
+        tcvtParams(bfloat16, np.float16, 1, 32, "RoundMode::CAST_RINT"),
+    )
+    case_name, param = bf16_fp16_saturation_case
+    if not os.path.exists(case_name):
+        os.makedirs(case_name)
+    original_dir = os.getcwd()
+    os.chdir(case_name)
+    gen_bf16_fp16_saturation_golden(case_name, param)
+    os.chdir(original_dir)
