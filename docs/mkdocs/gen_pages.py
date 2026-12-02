@@ -121,7 +121,9 @@ def _rewrite_rel_imgs_for_build(text: str, src_rel: str) -> str:
 
     MkDocs serves foo/bar.md at /foo/bar/, so a relative image path that
     works when browsing the repo (relative to foo/) needs to be adjusted
-    to be relative to /foo/bar/ instead.
+    to be relative to /foo/bar/ instead.  A README.md or index.md is served
+    as its directory index, so foo/README.md maps to /foo/ rather than
+    /foo/README/.
 
     Example:
       src_rel = "docs/en/getting-started.md"
@@ -134,8 +136,10 @@ def _rewrite_rel_imgs_for_build(text: str, src_rel: str) -> str:
     src_dir = Path(src_rel).parent.as_posix()  # e.g. "docs"
 
     # Virtual page directory (where MkDocs serves the page).
-    # For foo/bar.md -> /foo/bar/  so page_dir = "foo/bar"
-    page_dir = Path(src_rel).with_suffix("").as_posix()  # e.g. "docs/getting-started"
+    # Derive it from MkDocs's own URL conversion so README.md/index.md are
+    # treated as their directory index: foo/bar.md -> "foo/bar", but
+    # foo/README.md -> "foo" (not "foo/README").
+    page_dir = _md_to_url(src_rel).strip("/")
 
     def replace(m: re.Match) -> str:
         prefix, img_path, suffix = m.group(1), m.group(2), m.group(3)
