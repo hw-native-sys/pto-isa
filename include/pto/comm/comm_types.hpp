@@ -221,6 +221,7 @@ struct AsyncEvent {
     uint16_t urmaJettyBase{0};
     uint16_t urmaJettyCount{0};
     bool postFailed{false};
+    uint32_t urmaBeginCqePerJetty[urma::kUrmaMaxJettiesPerCore]{};
 
     AICORE constexpr AsyncEvent() = default;
     AICORE constexpr AsyncEvent(uint64_t h, DmaEngine e, uint32_t targetCqe = 0U)

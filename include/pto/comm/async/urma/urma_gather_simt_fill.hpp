@@ -444,7 +444,7 @@ AICORE inline void FillUrmaGatherSimtSqes(
         __gm__ UrmaWQCtx* workQueue = GetWqContextAt(session, queueSubmission->peer, queueSubmission->jettyIndex);
         __gm__ UrmaMemInfo* remoteMem = GetRemoteMemInfo(info, queueSubmission->peer, queueSubmission->jettyIndex);
         if (queueSubmission->finalizeOnly != 0U) {
-            FillUrmaGatherFinalNopScalar(workQueue, remoteMem, queueSubmission->beginBbSequence);
+            FillUrmaGatherFinalNop(workQueue, remoteMem, queueSubmission->beginBbSequence);
             continue;
         }
         __ubuf__ UrmaGatherSimtQueueEntry* queue = scratch->queues + queueIndex;

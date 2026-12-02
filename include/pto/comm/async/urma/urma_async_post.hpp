@@ -316,8 +316,8 @@ AICORE inline UrmaMultiPostResult UrmaPostSend(
     result.jettyBase = session.qpIdxBase;
 
     if (!ValidateUrmaSession(session, peer) || session.rt.urma.batchStagedWqeCount != 0U ||
-        (opcode != UrmaOpcode::WRITE && opcode != UrmaOpcode::READ) || !PublishQueuedUrmaFinals(session) ||
-        !ValidateUrmaSubmissionTransition(session, UrmaBatchKind::Continuous, UrmaCqePolicy::OneCqe)) {
+        (opcode != UrmaOpcode::WRITE && opcode != UrmaOpcode::READ) || !PublishQueuedUrmaFinals(session, peer) ||
+        !ValidateUrmaSubmissionTransition(session, UrmaBatchKind::Continuous, UrmaCqePolicy::OneCqe, peer)) {
         result.failed = true;
         return result;
     }
@@ -496,16 +496,18 @@ AICORE inline UrmaPostResult UrmaPostNotify(
 {
     UrmaPostResult result{};
     result.jetty = session.qpIdxBase;
+    __gm__ auto* info = reinterpret_cast<__gm__ UrmaInfo*>(session.contextGm);
+    const auto& runtime = session.rt.urma;
 
     // Validate the AIV's complete queue run before selecting one slot for the
     // ordered payload-and-signal pair.
-    if (!ValidateUrmaSession(session, peer) || session.rt.urma.batchStagedWqeCount != 0U ||
-        !PublishQueuedUrmaFinals(session) ||
-        !ValidateUrmaSubmissionTransition(session, UrmaBatchKind::Continuous, UrmaCqePolicy::OneCqe)) {
+    if (!ValidateUrmaSession(session, peer) ||
+        (runtime.batchStagedWqeCount != 0U && UrmaPeersUseSameQueues(info, runtime.batchPeer, peer)) ||
+        !PublishQueuedUrmaFinals(session, peer) ||
+        !ValidateUrmaSubmissionTransition(session, UrmaBatchKind::Continuous, UrmaCqePolicy::OneCqe, peer)) {
         result.failed = true;
         return result;
     }
-    __gm__ UrmaInfo* info = reinterpret_cast<__gm__ UrmaInfo*>(session.contextGm);
     if (info->notifyPoolPtr == 0U) {
         result.failed = true;
         return result;

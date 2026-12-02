@@ -24,35 +24,55 @@ namespace comm {
 namespace urma {
 namespace detail {
 
+// Source segments, or a slice of a single segment, described by one SQE.
+struct UrmaGatherSqeGroup {
+    uint32_t firstSegmentIndex;
+    uint32_t firstSegmentByteOffset;
+    uint32_t segmentCount = 0U;
+    uint64_t byteCount = 0U;
+};
+
 template <typename RemoteList, typename LocalList>
-AICORE inline bool ReadUrmaGatherScalarGroup(
-    const LocalList& sourceSegments, uint32_t firstSourceSegment, uint32_t consumedForDestination,
-    uint32_t destinationSegmentCount, uint32_t& groupSegmentCount, uint64_t& groupBytes)
+AICORE inline bool CollectUrmaGatherSqeGroup(
+    const LocalList& sourceSegments, uint32_t endSegment, uint32_t& segmentIndex, uint32_t& segmentOffset,
+    UrmaGatherSqeGroup& group, bool validateLocalAddress = false)
 {
-    while (consumedForDestination + groupSegmentCount < destinationSegmentCount &&
-           groupSegmentCount < RemoteList::kMaxSges) {
-        const uint32_t sourceSegmentIndex = firstSourceSegment + groupSegmentCount;
-        const uint64_t segmentBytes = sourceSegments.GetLengthBytes(sourceSegmentIndex);
-        const uint64_t localAddress = reinterpret_cast<uint64_t>(sourceSegments.GetLocalAddress(sourceSegmentIndex));
-        if (!UrmaLocalSegmentValid(localAddress, segmentBytes)) {
+    while (segmentIndex < endSegment && group.segmentCount < RemoteList::kMaxSges) {
+        const uint64_t segmentBytes = sourceSegments.GetLengthBytes(segmentIndex);
+        if (segmentOffset >= segmentBytes) {
             return false;
         }
-        if (groupSegmentCount != 0U && groupBytes > kUrmaMaxWqeTransferBytes - segmentBytes) {
+        const uint64_t remaining = segmentBytes - segmentOffset;
+        if (group.segmentCount != 0U && remaining > kUrmaMaxWqeTransferBytes - group.byteCount) {
             break;
         }
-        groupBytes += segmentBytes;
-        ++groupSegmentCount;
+        if (validateLocalAddress && segmentOffset == 0U &&
+            !UrmaLocalSegmentValid(
+                reinterpret_cast<uint64_t>(sourceSegments.GetLocalAddress(segmentIndex)), segmentBytes)) {
+            return false;
+        }
+
+        // Keep chunks of an oversized descriptor in single-SGE WQEs.
+        ++group.segmentCount;
+        if (remaining > kUrmaMaxWqeTransferBytes) {
+            group.byteCount = kUrmaMaxWqeTransferBytes;
+            segmentOffset += static_cast<uint32_t>(kUrmaMaxWqeTransferBytes);
+            break;
+        }
+        group.byteCount += remaining;
+        ++segmentIndex;
+        segmentOffset = 0U;
+        if (group.firstSegmentByteOffset != 0U) {
+            break;
+        }
     }
-    if (groupSegmentCount == 0U) {
-        return false;
-    }
-    return true;
+    return group.segmentCount != 0U;
 }
 
-AICORE inline bool AppendUrmaGatherScalarGroup(
+AICORE inline bool AppendUrmaGatherSqeToPlan(
     const AsyncSession& session, UrmaGatherRuntimeView& runtime, UrmaGatherSubmissionPlan& submissionPlan,
     __gm__ UrmaInfo* info, uint32_t peer, __gm__ uint8_t* remoteBase, uint32_t groupSegmentCount, uint64_t groupBytes,
-    uint32_t& consumedForDestination, uint64_t& destinationBytes)
+    uint64_t& destinationBytes)
 {
     const uint32_t queueSlot = (session.rt.urma.nextWqeSeq + submissionPlan.payloadSqeCount) % session.cfg.urma.qpCount;
     uint32_t queueSubmissionIndex = 0U;
@@ -75,13 +95,12 @@ AICORE inline bool AppendUrmaGatherScalarGroup(
     queueSubmission->remainingSqeCount += 1U;
     queueSubmission->payloadBbCount += bbCount;
     submissionPlan.payloadSqeCount += 1U;
-    consumedForDestination += groupSegmentCount;
     destinationBytes += groupBytes;
     return true;
 }
 
 template <typename RemoteList, typename LocalList>
-AICORE inline bool PlanUrmaGatherScalarDestination(
+AICORE inline bool PlanUrmaGatherDestination(
     const RemoteList& destinations, uint32_t destinationIndex, const LocalList& sourceSegments,
     uint32_t sourceSegmentCount, const AsyncSession& session, UrmaGatherRuntimeView& runtime,
     UrmaGatherSubmissionPlan& submissionPlan, __gm__ UrmaInfo* info, uint32_t& sourceSegmentCursor)
@@ -106,35 +125,33 @@ AICORE inline bool PlanUrmaGatherScalarDestination(
 
     __gm__ uint8_t* remoteBase = destinations.GetRemoteAddress(destinationIndex);
     uint64_t destinationBytes = 0U;
-    uint32_t consumedForDestination = 0U;
-    while (consumedForDestination < destinationSegmentCount) {
-        const uint32_t firstSourceSegment = sourceSegmentCursor + consumedForDestination;
-        uint32_t groupSegmentCount = 0U;
-        uint64_t groupBytes = 0U;
-        if (!ReadUrmaGatherScalarGroup<RemoteList>(
-                sourceSegments, firstSourceSegment, consumedForDestination, destinationSegmentCount, groupSegmentCount,
-                groupBytes)) {
+    const uint32_t endSegment = sourceSegmentCursor + destinationSegmentCount;
+    uint32_t segmentOffset = 0U;
+    while (sourceSegmentCursor < endSegment) {
+        UrmaGatherSqeGroup group{sourceSegmentCursor, segmentOffset};
+        if (!CollectUrmaGatherSqeGroup<RemoteList>(
+                sourceSegments, endSegment, sourceSegmentCursor, segmentOffset, group, true)) {
             return false;
         }
 
-        if (!AppendUrmaGatherScalarGroup(
-                session, runtime, submissionPlan, info, peer, remoteBase, groupSegmentCount, groupBytes,
-                consumedForDestination, destinationBytes)) {
+        if (!AppendUrmaGatherSqeToPlan(
+                session, runtime, submissionPlan, info, peer, remoteBase, group.segmentCount, group.byteCount,
+                destinationBytes)) {
             return false;
         }
     }
-    sourceSegmentCursor += destinationSegmentCount;
     return true;
 }
 
-AICORE inline bool FinalizeUrmaGatherScalarPlan(
+AICORE inline bool FinalizeUrmaGatherPlan(
     const AsyncSession& session, UrmaGatherRuntimeView& runtime, UrmaGatherSubmissionPlan& submissionPlan,
-    __gm__ UrmaInfo* info)
+    __gm__ UrmaInfo* info, uint32_t peerScope)
 {
     if (session.cfg.urma.cqePolicy == UrmaCqePolicy::Final) {
         for (uint32_t stageIndex = 0U; stageIndex < info->gatherQueueStageCapacity; ++stageIndex) {
             __gm__ const UrmaGatherQueueStage* stage = runtime.queueStages + stageIndex;
-            if (stage->initialized == 0U || stage->state != UrmaGatherQueueState::OpenNoCqePrefix) {
+            if (stage->initialized == 0U || stage->state != UrmaGatherQueueState::OpenNoCqePrefix ||
+                !UrmaGatherStageInPeerScope(session, info, stageIndex, peerScope)) {
                 continue;
             }
             uint32_t peer = stage->lastPeer;
@@ -164,7 +181,6 @@ AICORE inline bool FinalizeUrmaGatherScalarPlan(
                 runtime.queueSubmissions[queueIndex].remainingSqeCount;
         }
     }
-    submissionPlan.nextWqeSeq = session.rt.urma.nextWqeSeq + submissionPlan.payloadSqeCount;
     return true;
 }
 
@@ -172,7 +188,7 @@ template <typename RemoteList, typename LocalList>
 AICORE inline bool BuildUrmaGatherSubmissionPlan(
     const RemoteList& destinations, uint32_t destinationCount, const LocalList& sourceSegments,
     uint32_t sourceSegmentCount, const AsyncSession& session, UrmaGatherRuntimeView& runtime,
-    UrmaGatherSubmissionPlan& submissionPlan)
+    UrmaGatherSubmissionPlan& submissionPlan, uint32_t peerScope)
 {
     if (!session.valid || session.engine != DmaEngine::URMA || session.cfg.urma.qpCount == 0U ||
         session.cfg.urma.qpCount > kUrmaMaxJettiesPerCore) {
@@ -194,7 +210,7 @@ AICORE inline bool BuildUrmaGatherSubmissionPlan(
 
     uint32_t sourceSegmentCursor = 0U;
     for (uint32_t destinationIndex = 0U; destinationIndex < destinationCount; ++destinationIndex) {
-        if (!PlanUrmaGatherScalarDestination(
+        if (!PlanUrmaGatherDestination(
                 destinations, destinationIndex, sourceSegments, sourceSegmentCount, session, runtime, submissionPlan,
                 info, sourceSegmentCursor)) {
             return false;
@@ -204,17 +220,16 @@ AICORE inline bool BuildUrmaGatherSubmissionPlan(
         return false;
     }
 
-    return FinalizeUrmaGatherScalarPlan(session, runtime, submissionPlan, info);
+    return FinalizeUrmaGatherPlan(session, runtime, submissionPlan, info, peerScope);
 }
 
 template <UrmaOpcode opcode = UrmaOpcode::WRITE, typename LocalList>
-AICORE inline void FillOneUrmaGatherSqeScalar(
+AICORE inline void WriteUrmaGatherSqe(
     __gm__ UrmaWQCtx* workQueue, __gm__ UrmaMemInfo* remoteMem, __gm__ uint8_t* remoteAddress,
-    uint32_t firstSourceSegment, uint32_t sourceSegmentCount, uint32_t bbSequence, uint32_t flags,
-    const LocalList& sourceSegments)
+    const UrmaGatherSqeGroup& group, uint32_t bbSequence, uint32_t flags, const LocalList& sourceSegments)
 {
     constexpr uint32_t kWordsPerBb = 8U;
-    const uint32_t bbCount = (kUrmaSqeSizeBytes + sourceSegmentCount * kUrmaSgeSizeBytes + 63U) / 64U;
+    const uint32_t bbCount = (kUrmaSqeSizeBytes + group.segmentCount * kUrmaSgeSizeBytes + 63U) / 64U;
     const uint32_t ringWordCount = workQueue->depth * kWordsPerBb;
     __gm__ uint64_t* sqWords = reinterpret_cast<__gm__ uint64_t*>(workQueue->bufAddr);
     for (uint32_t word = 0U; word < bbCount * kWordsPerBb; ++word) {
@@ -226,15 +241,18 @@ AICORE inline void FillOneUrmaGatherSqeScalar(
         reinterpret_cast<__gm__ UrmaSqeCtx*>(firstBb), remoteMem, remoteAddress, opcode, bbSequence, workQueue->depth);
     __gm__ UrmaSqeCtx* header = reinterpret_cast<__gm__ UrmaSqeCtx*>(firstBb);
     header->flag = flags;
-    header->sgeNum = sourceSegmentCount;
-    for (uint32_t segment = 0U; segment < sourceSegmentCount; ++segment) {
-        const uint32_t sourceSegmentIndex = firstSourceSegment + segment;
-        const uint64_t lengthAndToken = (static_cast<uint64_t>(remoteMem->localTokenId) << 32U) |
-                                        static_cast<uint32_t>(sourceSegments.GetLengthBytes(sourceSegmentIndex));
+    header->sgeNum = group.segmentCount;
+    for (uint32_t segment = 0U; segment < group.segmentCount; ++segment) {
+        const uint32_t sourceSegmentIndex = group.firstSegmentIndex + segment;
+        const uint64_t length =
+            group.segmentCount == 1U ? group.byteCount : sourceSegments.GetLengthBytes(sourceSegmentIndex);
+        const uint64_t lengthAndToken =
+            (static_cast<uint64_t>(remoteMem->localTokenId) << 32U) | static_cast<uint32_t>(length);
         const uint32_t firstWord = 6U + 2U * segment;
         sqWords[(bbSequence * kWordsPerBb + firstWord) & (ringWordCount - 1U)] = lengthAndToken;
         sqWords[(bbSequence * kWordsPerBb + firstWord + 1U) & (ringWordCount - 1U)] =
-            reinterpret_cast<uint64_t>(sourceSegments.GetLocalAddress(sourceSegmentIndex));
+            reinterpret_cast<uint64_t>(sourceSegments.GetLocalAddress(sourceSegmentIndex)) +
+            group.firstSegmentByteOffset;
     }
     for (uint32_t bb = 0U; bb < bbCount; ++bb) {
         __gm__ uint8_t* bbAddress = reinterpret_cast<__gm__ uint8_t*>(
@@ -243,7 +261,7 @@ AICORE inline void FillOneUrmaGatherSqeScalar(
     }
 }
 
-AICORE inline void InitializeUrmaGatherScalarFill(
+AICORE inline void InitializeUrmaGatherSqeFill(
     const AsyncSession& session, UrmaGatherRuntimeView& runtime, const UrmaGatherSubmissionPlan& submissionPlan,
     __gm__ UrmaInfo* info)
 {
@@ -253,18 +271,17 @@ AICORE inline void InitializeUrmaGatherScalarFill(
         if (queueSubmission->finalizeOnly != 0U) {
             __gm__ UrmaWQCtx* workQueue = GetWqContextAt(session, queueSubmission->peer, queueSubmission->jettyIndex);
             __gm__ UrmaMemInfo* remoteMem = GetRemoteMemInfo(info, queueSubmission->peer, queueSubmission->jettyIndex);
-            FillUrmaGatherFinalNopScalar(workQueue, remoteMem, queueSubmission->beginBbSequence);
+            FillUrmaGatherFinalNop(workQueue, remoteMem, queueSubmission->beginBbSequence);
             queueSubmission->nextBbSequence = queueSubmission->endBbSequence;
         }
     }
 }
 
 template <UrmaOpcode opcode, typename LocalList>
-AICORE inline bool FillUrmaGatherScalarGroup(
+AICORE inline bool FillUrmaGatherPayloadSqe(
     const LocalList& sourceSegments, const AsyncSession& session, UrmaGatherRuntimeView& runtime,
     const UrmaGatherSubmissionPlan& submissionPlan, __gm__ UrmaInfo* info, uint32_t peer, __gm__ uint8_t* remoteBase,
-    uint32_t firstSourceSegment, uint32_t groupSegmentCount, uint64_t groupBytes, uint32_t& consumedForDestination,
-    uint64_t& destinationBytes, uint32_t& payloadSqeIndex)
+    const UrmaGatherSqeGroup& group, uint64_t& destinationBytes, uint32_t& payloadSqeIndex)
 {
     const uint32_t queueSlot = (session.rt.urma.nextWqeSeq + payloadSqeIndex) % session.cfg.urma.qpCount;
     const int32_t foundQueue = FindUrmaGatherQueueSubmission(session, runtime, submissionPlan, peer, queueSlot);
@@ -284,66 +301,53 @@ AICORE inline bool FillUrmaGatherScalarGroup(
                  kUrmaGatherFinalFlags :
                  kUrmaGatherNoCqeFlags);
     const uint32_t bbSequence = queueSubmission->nextBbSequence;
-    FillOneUrmaGatherSqeScalar<opcode>(
-        workQueue, remoteMem, remoteBase + destinationBytes, firstSourceSegment, groupSegmentCount, bbSequence, flags,
-        sourceSegments);
-    queueSubmission->nextBbSequence += (kUrmaSqeSizeBytes + groupSegmentCount * kUrmaSgeSizeBytes + 63U) / 64U;
+    WriteUrmaGatherSqe<opcode>(
+        workQueue, remoteMem, remoteBase + destinationBytes, group, bbSequence, flags, sourceSegments);
+    queueSubmission->nextBbSequence += (kUrmaSqeSizeBytes + group.segmentCount * kUrmaSgeSizeBytes + 63U) / 64U;
     queueSubmission->remainingSqeCount -= 1U;
-    consumedForDestination += groupSegmentCount;
-    destinationBytes += groupBytes;
+    destinationBytes += group.byteCount;
     ++payloadSqeIndex;
     return true;
 }
 
 template <UrmaOpcode opcode, typename RemoteList, typename LocalList>
-AICORE inline bool FillUrmaGatherScalarDestination(
+AICORE inline bool FillUrmaGatherDestinationSqes(
     const RemoteList& destinations, uint32_t destinationIndex, const LocalList& sourceSegments,
     const AsyncSession& session, UrmaGatherRuntimeView& runtime, const UrmaGatherSubmissionPlan& submissionPlan,
     __gm__ UrmaInfo* info, uint32_t& sourceSegmentCursor, uint32_t& payloadSqeIndex)
 {
     const uint32_t peer = destinations.GetPeer(destinationIndex);
-    const uint32_t destinationSegmentCount = destinations.GetSourceSegmentCount(destinationIndex);
     __gm__ uint8_t* remoteBase = destinations.GetRemoteAddress(destinationIndex);
-    uint32_t consumedForDestination = 0U;
+    const uint32_t endSegment = sourceSegmentCursor + destinations.GetSourceSegmentCount(destinationIndex);
+    uint32_t segmentOffset = 0U;
     uint64_t destinationBytes = 0U;
-    while (consumedForDestination < destinationSegmentCount) {
-        const uint32_t firstSourceSegment = sourceSegmentCursor + consumedForDestination;
-        uint32_t groupSegmentCount = 0U;
-        uint64_t groupBytes = 0U;
-        while (consumedForDestination + groupSegmentCount < destinationSegmentCount &&
-               groupSegmentCount < RemoteList::kMaxSges) {
-            const uint64_t segmentBytes = sourceSegments.GetLengthBytes(firstSourceSegment + groupSegmentCount);
-            if (groupSegmentCount != 0U && groupBytes > kUrmaMaxWqeTransferBytes - segmentBytes) {
-                break;
-            }
-            groupBytes += segmentBytes;
-            ++groupSegmentCount;
-        }
-        if (groupSegmentCount == 0U) {
+    while (sourceSegmentCursor < endSegment) {
+        UrmaGatherSqeGroup group{sourceSegmentCursor, segmentOffset};
+        if (!CollectUrmaGatherSqeGroup<RemoteList>(
+                sourceSegments, endSegment, sourceSegmentCursor, segmentOffset, group)) {
             return false;
         }
-        if (!FillUrmaGatherScalarGroup<opcode>(
-                sourceSegments, session, runtime, submissionPlan, info, peer, remoteBase, firstSourceSegment,
-                groupSegmentCount, groupBytes, consumedForDestination, destinationBytes, payloadSqeIndex)) {
+        if (!FillUrmaGatherPayloadSqe<opcode>(
+                sourceSegments, session, runtime, submissionPlan, info, peer, remoteBase, group, destinationBytes,
+                payloadSqeIndex)) {
             return false;
         }
     }
-    sourceSegmentCursor += destinationSegmentCount;
     return true;
 }
 
 template <UrmaOpcode opcode = UrmaOpcode::WRITE, typename RemoteList, typename LocalList>
-AICORE inline bool FillUrmaGatherSqesScalar(
+AICORE inline bool FillUrmaGatherSqes(
     const RemoteList& destinations, uint32_t destinationCount, const LocalList& sourceSegments,
     const AsyncSession& session, UrmaGatherRuntimeView& runtime, const UrmaGatherSubmissionPlan& submissionPlan)
 {
     __gm__ UrmaInfo* info = reinterpret_cast<__gm__ UrmaInfo*>(session.contextGm);
-    InitializeUrmaGatherScalarFill(session, runtime, submissionPlan, info);
+    InitializeUrmaGatherSqeFill(session, runtime, submissionPlan, info);
 
     uint32_t sourceSegmentCursor = 0U;
     uint32_t payloadSqeIndex = 0U;
     for (uint32_t destinationIndex = 0U; destinationIndex < destinationCount; ++destinationIndex) {
-        if (!FillUrmaGatherScalarDestination<opcode>(
+        if (!FillUrmaGatherDestinationSqes<opcode>(
                 destinations, destinationIndex, sourceSegments, session, runtime, submissionPlan, info,
                 sourceSegmentCursor, payloadSqeIndex)) {
             return false;
@@ -364,26 +368,26 @@ AICORE inline bool FillUrmaGatherSqesScalar(
 }
 
 template <UrmaOpcode opcode = UrmaOpcode::WRITE, typename RemoteDescriptor, typename LocalDescriptor>
-AICORE inline AsyncEvent SubmitUrmaGatherScalar(
+AICORE inline AsyncEvent SubmitUrmaGatherSequential(
     const UrmaRawRemoteList<RemoteDescriptor>& destinations, uint32_t destinationCount,
     const UrmaRawLocalSegmentList<LocalDescriptor>& sourceSegments, uint32_t sourceSegmentCount,
-    const AsyncSession& session, UrmaGatherRuntimeView& runtime)
+    const AsyncSession& session, UrmaGatherRuntimeView& runtime, uint32_t peerScope = kUrmaAllPeers)
 {
     UrmaGatherSubmissionPlan submissionPlan{};
     if (!BuildUrmaGatherSubmissionPlan(
-            destinations, destinationCount, sourceSegments, sourceSegmentCount, session, runtime, submissionPlan) ||
-        !ReserveUrmaGatherSubmissionResources(session, runtime, submissionPlan)) {
-        PTO_ASSERT(false, "URMA gather/scatter: validation or resource reservation failed.");
+            destinations, destinationCount, sourceSegments, sourceSegmentCount, session, runtime, submissionPlan,
+            peerScope) ||
+        !ReserveUrmaGatherSubmissionResources(session, runtime, submissionPlan, peerScope)) {
+        PTO_ASSERT(false, "URMA gather: validation or resource reservation failed.");
         return AsyncEvent::Failed(DmaEngine::URMA);
     }
-    if (!FillUrmaGatherSqesScalar<opcode>(
-            destinations, destinationCount, sourceSegments, session, runtime, submissionPlan)) {
+    if (!FillUrmaGatherSqes<opcode>(destinations, destinationCount, sourceSegments, session, runtime, submissionPlan)) {
         AbortUrmaGatherSlot(
             reinterpret_cast<__gm__ UrmaGatherCompletionSlotHeader*>(submissionPlan.completionSlotAddress));
-        PTO_ASSERT(false, "URMA gather/scatter: scalar SQE fill failed.");
+        PTO_ASSERT(false, "URMA gather: SQE fill failed.");
         return AsyncEvent::Failed(DmaEngine::URMA);
     }
-    return CommitUrmaGatherSubmission(session, runtime, submissionPlan);
+    return CommitUrmaGatherSubmission(session, runtime, submissionPlan, peerScope);
 }
 
 #if defined(PTO_URMA_GATHER_SIMT_AVAILABLE)
@@ -391,7 +395,7 @@ template <UrmaOpcode opcode = UrmaOpcode::WRITE, typename RemoteDescriptor, type
 AICORE inline bool TrySubmitUrmaGatherSimt(
     const UrmaRawRemoteList<RemoteDescriptor>& destinations, uint32_t destinationCount,
     const UrmaRawLocalSegmentList<LocalDescriptor>& sourceSegments, uint32_t sourceSegmentCount,
-    const AsyncSession& session, UrmaGatherRuntimeView& runtime, AsyncEvent& event)
+    const AsyncSession& session, UrmaGatherRuntimeView& runtime, AsyncEvent& event, uint32_t peerScope = kUrmaAllPeers)
 {
     UrmaGatherSubmissionPlan submissionPlan{};
     if (session.tmpBufAddr == nullptr || session.tmpBufSize < sizeof(UrmaGatherSimtScratch)) {
@@ -406,68 +410,218 @@ AICORE inline bool TrySubmitUrmaGatherSimt(
     if (!splitPath) {
         built = TryBuildUrmaGatherSimtPlan(
             destinations.destinations, destinationCount, sourceSegments.sourceSegments, sourceSegmentCount, session,
-            runtime, submissionPlan, scratch, chunkSize, false);
+            runtime, submissionPlan, scratch, chunkSize, false, peerScope);
         splitPath = !built;
     }
     if (splitPath && !built) {
         built = TryBuildUrmaGatherSimtPlan(
             destinations.destinations, destinationCount, sourceSegments.sourceSegments, sourceSegmentCount, session,
-            runtime, submissionPlan, scratch, chunkSize, true);
+            runtime, submissionPlan, scratch, chunkSize, true, peerScope);
     }
     if (built) {
-        if (!ReserveUrmaGatherSubmissionResources(session, runtime, submissionPlan)) {
-            PTO_ASSERT(false, "URMA gather/scatter: validation or resource reservation failed.");
+        if (!ReserveUrmaGatherSubmissionResources(session, runtime, submissionPlan, peerScope)) {
+            PTO_ASSERT(false, "URMA gather: validation or resource reservation failed.");
             event = AsyncEvent::Failed(DmaEngine::URMA);
             return true;
         }
         FillUrmaGatherSimtSqes<opcode>(
             session, runtime, submissionPlan, scratch, destinations.destinations, destinationCount,
             sourceSegments.sourceSegments, chunkSize, splitPath);
-        event = CommitUrmaGatherSubmission(session, runtime, submissionPlan);
+        event = CommitUrmaGatherSubmission(session, runtime, submissionPlan, peerScope);
         return true;
     }
     return false;
 }
 #endif
 
+AICORE inline void StageUrmaGatherTarget(
+    __gm__ UrmaGatherTarget* target, __gm__ uint8_t* dst, uint32_t segCount, uint32_t peer)
+{
+    target->addr = dst;
+    target->segCount = segCount;
+    target->peer = peer;
+    DcciCachelines(reinterpret_cast<__gm__ uint8_t*>(target), sizeof(UrmaGatherTarget));
+    dsb(DSB_DDR);
+}
+
 template <UrmaOpcode opcode = UrmaOpcode::WRITE, typename RemoteDescriptor, typename LocalDescriptor>
 AICORE inline AsyncEvent SubmitUrmaGather(
     const UrmaRawRemoteList<RemoteDescriptor>& destinations, uint32_t destinationCount,
     const UrmaRawLocalSegmentList<LocalDescriptor>& sourceSegments, uint32_t sourceSegmentCount,
-    const AsyncSession& session)
+    const AsyncSession& session, UrmaGatherRuntimeView& runtime, uint32_t peerScope = kUrmaAllPeers)
 {
-    UrmaGatherRuntimeView runtime{};
-    if (!GetUrmaGatherRuntime(session, runtime)) {
-        PTO_ASSERT(false, "URMA gather/scatter: validation or resource reservation failed.");
-        return AsyncEvent::Failed(DmaEngine::URMA);
-    }
-
-#if defined(PTO_URMA_GATHER_FORCE_SCALAR)
-    return SubmitUrmaGatherScalar<opcode>(
-        destinations, destinationCount, sourceSegments, sourceSegmentCount, session, runtime);
-#elif defined(PTO_URMA_GATHER_SIMT_AVAILABLE)
+#if defined(PTO_URMA_GATHER_SIMT_AVAILABLE)
 #if defined(PTO_URMA_GATHER_FORCE_SIMT)
     const bool useSimt = destinationCount != 0U || sourceSegmentCount != 0U;
 #else
     const bool mayNeedMoreThanThresholdSqes =
-        sourceSegmentCount > kUrmaGatherScalarSqeThreshold * kUrmaDescriptorMaxSges<RemoteDescriptor>;
-    const bool useSimt = destinationCount > kUrmaGatherScalarSqeThreshold || mayNeedMoreThanThresholdSqes;
+        sourceSegmentCount > kUrmaGatherSimtDispatchThreshold * kUrmaDescriptorMaxSges<RemoteDescriptor>;
+    const bool useSimt = destinationCount > kUrmaGatherSimtDispatchThreshold || mayNeedMoreThanThresholdSqes;
 #endif
     if (useSimt) {
         AsyncEvent event{};
         if (TrySubmitUrmaGatherSimt<opcode>(
-                destinations, destinationCount, sourceSegments, sourceSegmentCount, session, runtime, event)) {
+                destinations, destinationCount, sourceSegments, sourceSegmentCount, session, runtime, event,
+                peerScope)) {
             return event;
         }
 #if defined(PTO_URMA_GATHER_FORCE_SIMT)
-        PTO_ASSERT(false, "URMA gather/scatter: forced SIMT path rejected the submission.");
+        // The sequential builder also accepts slices of oversized segments.
+        for (uint32_t segment = 0U; segment < sourceSegmentCount; ++segment) {
+            if (sourceSegments.GetLengthBytes(segment) > kUrmaMaxWqeTransferBytes) {
+                return SubmitUrmaGatherSequential<opcode>(
+                    destinations, destinationCount, sourceSegments, sourceSegmentCount, session, runtime, peerScope);
+            }
+        }
+        PTO_ASSERT(false, "URMA gather: forced SIMT path rejected the submission.");
         return AsyncEvent::Failed(DmaEngine::URMA);
 #endif
     }
 #endif
 
-    return SubmitUrmaGatherScalar<opcode>(
-        destinations, destinationCount, sourceSegments, sourceSegmentCount, session, runtime);
+    return SubmitUrmaGatherSequential<opcode>(
+        destinations, destinationCount, sourceSegments, sourceSegmentCount, session, runtime, peerScope);
+}
+
+// One PUT: local segments are concatenated into dst on a single peer.
+AICORE inline AsyncEvent SubmitUrmaGatherPut(
+    __gm__ uint8_t* dst, __gm__ const GatherSegment* segs, uint32_t segCount, uint32_t peer,
+    const AsyncSession& session)
+{
+    UrmaGatherRuntimeView runtime{};
+    if (!GetUrmaGatherRuntime(session, runtime) ||
+        peer >= reinterpret_cast<__gm__ const UrmaInfo*>(session.contextGm)->rankCount) {
+        PTO_ASSERT(false, "URMA gather: validation or resource reservation failed.");
+        return AsyncEvent::Failed(DmaEngine::URMA);
+    }
+    const uint32_t destinationCount = segCount == 0U ? 0U : 1U;
+    __gm__ auto* target = reinterpret_cast<__gm__ UrmaGatherTarget*>(&runtime.header->stagedTargetAddr);
+    if (destinationCount != 0U) {
+        StageUrmaGatherTarget(target, dst, segCount, peer);
+    }
+    const UrmaRawGatherDestinationList destinations{target};
+    const UrmaRawGatherSourceSegmentList sources{segs};
+    return SubmitUrmaGather(destinations, destinationCount, sources, segCount, session, runtime, peer);
+}
+
+// One contiguous READ. Chunks stay single-SGE and at most one WQE transfer.
+// cqePolicy and submitMode are the Gather submission rules.
+struct UrmaContiguousReadSource {
+    static constexpr uint32_t kMaxSges = 1U;
+    __gm__ uint8_t* remote;
+    uint32_t peer;
+    uint32_t chunks;
+    AICORE uint32_t GetPeer(uint32_t) const { return peer; }
+    AICORE uint32_t GetSourceSegmentCount(uint32_t) const { return chunks; }
+    AICORE __gm__ uint8_t* GetRemoteAddress(uint32_t) const { return remote; }
+};
+
+struct UrmaContiguousReadChunks {
+    __gm__ uint8_t* local;
+    uint64_t total;
+    AICORE uint64_t GetLengthBytes(uint32_t index) const
+    {
+        const uint64_t begin = static_cast<uint64_t>(index) * kUrmaMaxWqeTransferBytes;
+        if (begin >= total) {
+            return 0U;
+        }
+        const uint64_t remaining = total - begin;
+        return remaining < kUrmaMaxWqeTransferBytes ? remaining : kUrmaMaxWqeTransferBytes;
+    }
+    AICORE __gm__ uint8_t* GetLocalAddress(uint32_t index) const
+    {
+        return local + static_cast<uint64_t>(index) * kUrmaMaxWqeTransferBytes;
+    }
+};
+
+AICORE inline bool UrmaContiguousReadChunkCount(uint64_t bytes, uint32_t& chunkCount)
+{
+    if (bytes == 0U) {
+        chunkCount = 0U;
+        return true;
+    }
+    const uint64_t count = bytes / kUrmaMaxWqeTransferBytes + (bytes % kUrmaMaxWqeTransferBytes == 0U ? 0U : 1U);
+    if (count == 0U || count > UINT32_MAX) {
+        chunkCount = 0U;
+        return false;
+    }
+    chunkCount = static_cast<uint32_t>(count);
+    return true;
+}
+
+AICORE inline bool UrmaContiguousReadPublished(
+    const AsyncSession& session, const UrmaGatherRuntimeView& runtime, const UrmaGatherSubmissionPlan& plan)
+{
+    if (plan.queueCount == 0U) {
+        return false;
+    }
+    if (session.submitMode == AsyncSubmitMode::IMMEDIATE || session.submitMode == AsyncSubmitMode::DEFER_AND_SUBMIT) {
+        return true;
+    }
+    for (uint32_t queueIndex = 0U; queueIndex < plan.queueCount; ++queueIndex) {
+        __gm__ const UrmaGatherQueueSubmission* queueSubmission = runtime.queueSubmissions + queueIndex;
+        __gm__ const UrmaGatherQueueStage* stage = runtime.queueStages + queueSubmission->stageIndex;
+        if (stage->nextBbSequence != stage->publishedBbSequence) {
+            return false;
+        }
+    }
+    return true;
+}
+
+// OneCqe that has already rung the doorbell keeps the contiguous quiet event:
+// Wait on it drains every jetty of this peer, including earlier OneCqe reads.
+AICORE inline AsyncEvent MakeUrmaContiguousReadQuietEvent(const AsyncSession& session, uint32_t peer)
+{
+    UrmaMultiPostResult result{};
+    result.jettyBase = session.qpIdxBase;
+    result.jettyCount = session.cfg.urma.qpCount;
+    for (uint32_t slot = 0U; slot < session.cfg.urma.qpCount; ++slot) {
+        __gm__ UrmaWQCtx* workQueue = GetWqContextAt(session, peer, session.qpIdxBase + slot);
+        result.targetBb[slot] = ld_dev(reinterpret_cast<__gm__ uint32_t*>(workQueue->headAddr), 0);
+        result.targetCqe[slot] = workQueue->submittedWqeCount;
+    }
+    uint32_t markerTargetBb = result.targetBb[0];
+    for (uint32_t slot = 1U; peer == 0U && markerTargetBb == 0U && slot < result.jettyCount; ++slot) {
+        markerTargetBb = result.targetBb[slot];
+    }
+    result.handle = EncodeHandle(peer, markerTargetBb);
+    return ::pto::comm::urma::MakeUrmaMultiJettyEvent(result);
+}
+
+AICORE inline AsyncEvent SubmitUrmaContiguousRead(
+    __gm__ uint8_t* local, __gm__ uint8_t* remote, uint64_t bytes, uint32_t peer, const AsyncSession& session)
+{
+    UrmaGatherRuntimeView runtime{};
+    uint32_t chunkCount = 0U;
+    if (!GetUrmaGatherRuntime(session, runtime) ||
+        peer >= reinterpret_cast<__gm__ const UrmaInfo*>(session.contextGm)->rankCount ||
+        !UrmaContiguousReadChunkCount(bytes, chunkCount)) {
+        PTO_ASSERT(false, "URMA TGET_ASYNC: validation or resource reservation failed.");
+        return AsyncEvent::Failed(DmaEngine::URMA);
+    }
+
+    UrmaContiguousReadSource source{remote, peer, chunkCount};
+    UrmaContiguousReadChunks chunks{local, bytes};
+    UrmaGatherSubmissionPlan submissionPlan{};
+    const uint32_t destinationCount = chunkCount == 0U ? 0U : 1U;
+    if (!BuildUrmaGatherSubmissionPlan(
+            source, destinationCount, chunks, chunkCount, session, runtime, submissionPlan, peer) ||
+        !ReserveUrmaGatherSubmissionResources(session, runtime, submissionPlan, peer)) {
+        PTO_ASSERT(false, "URMA TGET_ASYNC: validation or resource reservation failed.");
+        return AsyncEvent::Failed(DmaEngine::URMA);
+    }
+    if (!FillUrmaGatherSqes<UrmaOpcode::READ>(source, destinationCount, chunks, session, runtime, submissionPlan)) {
+        AbortUrmaGatherSlot(
+            reinterpret_cast<__gm__ UrmaGatherCompletionSlotHeader*>(submissionPlan.completionSlotAddress));
+        PTO_ASSERT(false, "URMA TGET_ASYNC: SQE fill failed.");
+        return AsyncEvent::Failed(DmaEngine::URMA);
+    }
+    const AsyncEvent event = CommitUrmaGatherSubmission(session, runtime, submissionPlan, peer);
+    if (event.postFailed || session.cfg.urma.cqePolicy != UrmaCqePolicy::OneCqe ||
+        !UrmaContiguousReadPublished(session, runtime, submissionPlan)) {
+        return event;
+    }
+    return MakeUrmaContiguousReadQuietEvent(session, peer);
 }
 
 } // namespace detail

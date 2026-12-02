@@ -1,1 +1,2 @@
 pto_cpu_sim_comm_st(tget_async_urma)
+target_sources(tget_async_urma PRIVATE tget_async_urma_batch_test.cpp)

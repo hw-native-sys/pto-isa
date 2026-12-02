@@ -36,32 +36,139 @@ using namespace pto::comm;
 using namespace pto::comm::urma;
 namespace ud = pto::comm::urma::detail;
 
+struct GatherPutTarget {
+    __gm__ uint8_t* addr;
+    uint32_t segCount;
+    uint32_t peer;
+};
+struct ByteSegment {
+    __gm__ uint8_t* addr;
+    uint32_t length;
+};
+
+AICORE AsyncEvent SubmitContiguousRead(
+    __gm__ uint8_t* dst, __gm__ uint8_t* src, uint32_t bytes, uint32_t peer, const AsyncSession& session)
+{
+    using DynShape = pto::Shape<1, 1, 1, 1, pto::DYNAMIC>;
+    using DynStride = pto::Stride<pto::DYNAMIC, pto::DYNAMIC, pto::DYNAMIC, pto::DYNAMIC, pto::DYNAMIC>;
+    using Tensor = pto::GlobalTensor<uint8_t, DynShape, DynStride>;
+    DynShape shape(1, 1, 1, 1, bytes);
+    DynStride stride(bytes, bytes, bytes, bytes, 1);
+    Tensor local(dst, shape, stride);
+    Tensor remote(src, shape, stride);
+    return TGET_ASYNC<DmaEngine::URMA>(local, remote, session, peer);
+}
+
 template <bool Get>
 struct Descriptors {
-    using Remote = std::conditional_t<Get, ScatterSource, GatherDestination>;
-    using Local = std::conditional_t<Get, ScatterSegment, GatherSegment>;
-    __gm__ Remote* remote;
+    using Local = std::conditional_t<Get, ByteSegment, GatherSegment>;
+    __gm__ GatherPutTarget* remote;
     __gm__ Local* local;
+    __gm__ uint8_t* buffer;
+    __gm__ uint8_t* workspace;
+    uint32_t rankCount;
+    AICORE bool LocallyInvalid(uint32_t ranges, uint32_t segments) const
+    {
+        uint32_t cursor = 0U;
+        for (uint32_t index = 0U; index < ranges; ++index) {
+            const uint32_t segCount = remote[index].segCount;
+            const uint32_t peer = remote[index].peer;
+            if (remote[index].addr == nullptr || peer >= rankCount || segCount == 0U || segCount > segments - cursor) {
+                return true;
+            }
+            const uint64_t remoteAddr = reinterpret_cast<uint64_t>(remote[index].addr);
+            const uint64_t remoteBase = UrmaPeerMrBaseAddr(workspace, peer);
+            uint64_t remoteBytes = 0U;
+            for (uint32_t segment = 0U; segment < segCount; ++segment) {
+                const uint32_t length = local[cursor + segment].length;
+                const uint64_t localAddr = reinterpret_cast<uint64_t>(local[cursor + segment].addr);
+                if (local[cursor + segment].addr == nullptr || length == 0U || remoteBytes > UINT64_MAX - length) {
+                    return true;
+                }
+                remoteBytes += length;
+                const uint64_t bufferAddr = reinterpret_cast<uint64_t>(buffer);
+                if (localAddr < bufferAddr || localAddr + length > bufferAddr + kWorkspaceBytes) {
+                    return true;
+                }
+            }
+            if (remoteAddr < remoteBase || remoteAddr + remoteBytes > remoteBase + kWorkspaceBytes) {
+                return true;
+            }
+            cursor += segCount;
+        }
+        return cursor != segments;
+    }
     AICORE AsyncEvent Submit(uint32_t ranges, uint32_t segments, const AsyncSession& session)
     {
-        DcciCachelines(reinterpret_cast<__gm__ uint8_t*>(remote), ranges * sizeof(Remote));
+        DcciCachelines(reinterpret_cast<__gm__ uint8_t*>(remote), ranges * sizeof(GatherPutTarget));
         DcciCachelines(reinterpret_cast<__gm__ uint8_t*>(local), segments * sizeof(Local));
         dsb(DSB_DDR);
         if constexpr (Get) {
-            return TGET_ASYNC<DmaEngine::URMA>(local, segments, remote, ranges, session);
+            if (ranges != 0U && LocallyInvalid(ranges, segments)) {
+                return AsyncEvent::Failed(DmaEngine::URMA);
+            }
+            AsyncEvent event{};
+            uint32_t cursor = 0U;
+            for (uint32_t index = 0U; index < ranges; ++index) {
+                uint32_t remoteOffset = 0U;
+                for (uint32_t segment = 0U; segment < remote[index].segCount; ++segment) {
+                    const uint32_t length = local[cursor + segment].length;
+                    event = SubmitContiguousRead(
+                        local[cursor + segment].addr, remote[index].addr + remoteOffset, length, remote[index].peer,
+                        session);
+                    if (event.postFailed) {
+                        return event;
+                    }
+                    if (session.cfg.urma.cqePolicy == UrmaCqePolicy::NoCqe) {
+                        if (!event.valid() || event.Test(session) || event.Wait(session)) {
+                            return AsyncEvent::Failed(DmaEngine::URMA);
+                        }
+                    } else if (!event.Wait(session)) {
+                        return AsyncEvent::Failed(DmaEngine::URMA);
+                    }
+                    remoteOffset += length;
+                }
+                cursor += remote[index].segCount;
+            }
+            return AsyncEvent{};
         } else {
-            return TPUT_ASYNC<DmaEngine::URMA>(remote, ranges, local, segments, session);
+            if (ranges == 0U) {
+                return TPUT_ASYNC<DmaEngine::URMA>(nullptr, nullptr, 0U, session, remote[0].peer);
+            }
+            uint32_t describedSegments = 0U;
+            for (uint32_t index = 0U; index < ranges; ++index) {
+                if (remote[index].segCount > segments - describedSegments) {
+                    return AsyncEvent::Failed(DmaEngine::URMA);
+                }
+                describedSegments += remote[index].segCount;
+            }
+            if (describedSegments != segments) {
+                return AsyncEvent::Failed(DmaEngine::URMA);
+            }
+            AsyncEvent event{};
+            uint32_t cursor = 0U;
+            for (uint32_t index = 0U; index < ranges; ++index) {
+                event = TPUT_ASYNC<DmaEngine::URMA>(
+                    remote[index].addr, local + cursor, remote[index].segCount, session, remote[index].peer);
+                if (event.postFailed) {
+                    return event;
+                }
+                cursor += remote[index].segCount;
+            }
+            return event;
         }
     }
-    AICORE void Set(uint32_t index, TransferRecord record, __gm__ uint8_t* buffer, __gm__ uint8_t* workspace)
+    AICORE void Set(uint32_t index, TransferRecord record, __gm__ uint8_t* bufferIn, __gm__ uint8_t* workspaceIn)
     {
-        remote[index].addr = reinterpret_cast<decltype(remote[0].addr)>(
-            UrmaPeerMrBaseAddr(workspace, record.peer) + (Get ? kSourceOffset : kDestinationOffset) + record.offset);
+        buffer = bufferIn;
+        workspace = workspaceIn;
+        remote[index].addr = reinterpret_cast<__gm__ uint8_t*>(
+            UrmaPeerMrBaseAddr(workspaceIn, record.peer) + (Get ? kSourceOffset : kDestinationOffset) + record.offset);
         remote[index].segCount = record.segments;
         remote[index].peer = record.peer;
         for (uint32_t segment = 0U; segment < record.segments; ++segment) {
             local[index * record.segments + segment].addr =
-                buffer + (Get ? kDestinationOffset : kSourceOffset) + record.offset + segment * (record.length + 64U);
+                bufferIn + (Get ? kDestinationOffset : kSourceOffset) + record.offset + segment * (record.length + 64U);
             local[index * record.segments + segment].length = record.length;
         }
     }
@@ -93,8 +200,8 @@ AICORE bool RunDescriptors(
     using C = UrmaDescriptorCase;
     using D = Descriptors<Get>;
     D descriptors{
-        reinterpret_cast<__gm__ typename D::Remote*>(buffer + kRemoteOffset),
-        reinterpret_cast<__gm__ typename D::Local*>(buffer + kLocalOffset)};
+        reinterpret_cast<__gm__ GatherPutTarget*>(buffer + kRemoteOffset),
+        reinterpret_cast<__gm__ typename D::Local*>(buffer + kLocalOffset), buffer, workspace, ranks};
     __gm__ auto* records = reinterpret_cast<__gm__ TransferRecord*>(buffer + kRecordsOffset);
     AsyncSession session;
     pto::Tile<pto::TileType::Vec, uint8_t, 1, sizeof(UrmaGatherSimtScratch)> scratch;
@@ -109,9 +216,9 @@ AICORE bool RunDescriptors(
         static_assert(!ud::UrmaLocalSegmentValid(UINT64_MAX - 31U, 64U));
         AsyncEvent missing;
         if constexpr (Get) {
-            missing = TGET_ASYNC<DmaEngine::URMA>(nullptr, 1U, nullptr, 1U, session);
+            missing = SubmitContiguousRead(nullptr, nullptr, 64U, 1U, session);
         } else {
-            missing = TPUT_ASYNC<DmaEngine::URMA>(nullptr, 1U, nullptr, 1U, session);
+            missing = TPUT_ASYNC<DmaEngine::URMA>(nullptr, nullptr, 1U, session, 0U);
         }
         if (!missing.postFailed || missing.Wait(session) || missing.Test(session)) {
             return false;
@@ -131,7 +238,7 @@ AICORE bool RunDescriptors(
                 descriptors.remote[0].peer = ranks;
             }
             if (bad == 4U) {
-                descriptors.local[0].length = 256U * 1024U * 1024U + 1U;
+                descriptors.local[0].addr = reinterpret_cast<decltype(descriptors.local[0].addr)>(UINT64_MAX - 31U);
             }
             if (bad == 5U) {
                 descriptors.remote[0].addr = reinterpret_cast<decltype(descriptors.remote[0].addr)>(
@@ -195,7 +302,7 @@ AICORE bool RunDescriptors(
                 queueMask |= 1U << ((sharedPool ? 0U : record.peer - 1U) * session.cfg.urma.qpCount + queue);
             }
         }
-        if (ring && round == 0U) {
+        if (!Get && ring && round == 0U) {
             descriptors.Set(count, {1U, offset, 1U, 64U}, buffer, workspace);
             const auto rejected = descriptors.Submit(count + 1U, count + 1U, session);
             if (!rejected.postFailed || rejected.Wait(session) ||
@@ -207,7 +314,25 @@ AICORE bool RunDescriptors(
         if (event.postFailed) {
             return false;
         }
-        if (session.cfg.urma.cqePolicy == UrmaCqePolicy::NoCqe) {
+        if constexpr (Get) {
+            if (session.cfg.urma.cqePolicy == UrmaCqePolicy::NoCqe) {
+                continue;
+            }
+            if (session.cfg.urma.cqePolicy == UrmaCqePolicy::Final) {
+                // A shared pool closes its staged prefixes together. Per-peer queues
+                // need a separate empty Final for every peer with an open prefix.
+                const uint32_t peerLimit = sharedPool ? 2U : ranks;
+                for (uint32_t peer = 1U; peer < peerLimit; ++peer) {
+                    const auto finalEvent = SubmitContiguousRead(buffer, buffer, 0U, peer, session);
+                    if (finalEvent.postFailed || !finalEvent.Wait(session)) {
+                        return false;
+                    }
+                }
+            }
+            if (total != 0U && !CheckReads(buffer, records, total)) {
+                return false;
+            }
+        } else if (session.cfg.urma.cqePolicy == UrmaCqePolicy::NoCqe) {
             if (!event.valid() || event.Test(session) || event.Wait(session)) {
                 return false;
             }
@@ -230,15 +355,9 @@ AICORE bool RunDescriptors(
             if (!event.Wait(session)) {
                 return false;
             }
-            // Consume all READ results here, before a stream/MPI barrier can mask a missing fence.
-            if constexpr (Get) {
-                if (!CheckReads(buffer, records, total)) {
-                    return false;
-                }
-            }
         }
     }
-    if (ring) {
+    if (!Get && ring) {
         const uint32_t head = ld_dev(reinterpret_cast<__gm__ uint32_t*>(wq->headAddr), 0);
         const uint32_t recoveries = (rounds - 3U) / (depth - 1U);
         if (head != initialHead + total + recoveries + 1U ||

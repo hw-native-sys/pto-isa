@@ -52,32 +52,6 @@ PTO_INST AsyncEvent TGET_ASYNC(GlobalDstData &dstGlobalData, GlobalSrcData &srcG
                                WaitEvents &... events);
 ```
 
-### URMA Scatter Overload
-
-```cpp
-struct ScatterSegment {
-    __gm__ uint8_t *addr;        // local GM destination segment
-    uint32_t length;             // length in bytes
-};
-
-struct ScatterSource {
-    __gm__ const uint8_t *addr;  // contiguous remote GM source
-    uint32_t segCount;           // destination segments consumed
-    uint32_t peer;               // source rank
-};
-
-template <DmaEngine engine = DmaEngine::URMA, typename... WaitEvents>
-PTO_INST AsyncEvent TGET_ASYNC(
-    __gm__ const ScatterSegment *destinationSegments, uint32_t destinationSegmentCount,
-    __gm__ const ScatterSource *sources, uint32_t sourceCount,
-    const AsyncSession &session, WaitEvents &... events);
-```
-
-This URMA-only overload reads contiguous remote GM ranges into local GM segments on Ascend 950
-(no CPU simulation). Each `sources[i]` fills the next `segCount` destination segments in order;
-`peer` selects its source rank. Require `sum(sources[i].segCount) == destinationSegmentCount`.
-One call may read from multiple peers.
-
 `AsyncSession` is an engine-agnostic session object. Build once with
 `BuildAsyncSession<engine>()`, then pass to all async calls and event waits.
 The template `engine` parameter selects the DMA backend at compile time, making the
@@ -121,15 +95,8 @@ PTO_INTERNAL bool BuildAsyncSession(ScratchTile &scratchTile,
 
 ```cpp
 #ifdef PTO_URMA_SUPPORTED
-// No source rank bound; use with the tensor overload that takes `peer` or the Scatter overload.
 template <DmaEngine engine>
 PTO_INTERNAL bool BuildAsyncSession(__gm__ uint8_t *workspace,
-                                    AsyncSession &session);
-
-// Same, plus the UB scratch required by the Scatter SIMT path.
-template <DmaEngine engine, typename ScratchTile>
-PTO_INTERNAL bool BuildAsyncSession(__gm__ uint8_t *workspace,
-                                    ScratchTile &scratchTile,
                                     AsyncSession &session);
 
 // Binds the source rank; use with the instruction overload without `peer`.
@@ -142,14 +109,9 @@ PTO_INTERNAL bool BuildAsyncSession(__gm__ uint8_t *workspace,
 
 | Parameter | Description |
 |---|---|
-| `scratchTile` | UB scratch tile allocated by the kernel. Required only by the Scatter SIMT path. |
 | `workspace` | GM pointer allocated by the caller and initialized by host-side `UrmaWorkspaceManager`. |
 | `destRankId` | Remote PE rank id bound to this session. For `TGET_ASYNC` this is the source rank. |
 | `session` | Output `AsyncSession` object. |
-
-Contiguous tensor overloads do not require `scratchTile`. Scatter uses the rank-independent builders.
-The Scatter SIMT path needs at least `sizeof(urma::UrmaGatherSimtScratch)` bytes of UB;
-without it Scatter falls back to the scalar path.
 
 Construction divides the URMA queues available to the current AI core. It returns `false` when
 `workspace` is invalid, or when the current block count exceeds the queue capacity configured in the
@@ -211,18 +173,11 @@ Contiguous tensor overloads:
 - `GlobalSrcData::layout == GlobalDstData::layout`
 - Source and destination tensors must both be **flat contiguous logical 1D**, and the destination capacity must be no smaller than the source element count
 
-URMA Scatter overload:
-
-- GM descriptor, segment-length, MR-range, peer, session and lifetime requirements follow [Gather PUT constraints](TPUT_ASYNC.md#constraints), with source and destination roles reversed
-- Local destination segments may use writable device GM outside the local MR
-- GET currently uses one SGE (one destination segment) per READ SQE; PUT packs up to 12 SGEs per WRITE SQE. For the same segment count, SQE counts, scalar/SIMT path selection and `OneCqe` CQE counts may therefore differ
-- Outstanding destination ranges must not overlap
-- Validation or resource-reservation failure returns a failed event whose Wait/Test return `false`; do not judge success by `valid()` alone
-
 General constraints:
 
 - SDMA workspace must be a valid GM pointer allocated by the caller and initialized by host-side `SdmaWorkspaceManager`
 - URMA workspace must be a valid GM pointer allocated by the caller and initialized by host-side `UrmaWorkspaceManager`
+- The URMA source range must lie within the peer’s registered MR. The destination may use writable device GM outside the local MR
 - Keep the session and its workspace alive until all associated events have completed
 - URMA is only available on NPU_ARCH 3510 (Ascend950)
 - URMA requires CANN Toolkit **>= 9.1.0**
@@ -235,7 +190,7 @@ Violations of the tensor constraints above are caught by `PTO_ASSERT`.
 ## scratchTile Role
 
 `scratchTile` does not carry transferred data. It only serves as temporary UB workspace for SDMA
-control metadata and completion flag polling, URMA Scatter submission, and RDMA WQE/CQE control data. The
+control metadata and completion flag polling, and RDMA WQE/CQE control data. The
 payload always follows the remote GM -> DMA engine -> local GM path.
 
 Type requirement: must be a `pto::Tile` located in UB/Vec (`ScratchTile::Loc == TileType::Vec`). At
@@ -244,32 +199,22 @@ least 8 bytes for SDMA and 64 bytes for RDMA; `Tile<TileType::Vec, uint8_t, 1, c
 
 ## Batch Submission
 
-Contiguous-tensor `TGET_ASYNC` does not join an `AsyncSubmitMode` batch, but before issuing the read it submits any
-batch staged on the same session by `TPUT_ASYNC`. Under URMA, the target rank of that batch must
-match the peer of this call, otherwise a failed event is returned.
+SDMA and RDMA `TGET_ASYNC` do not join an `AsyncSubmitMode` batch. URMA `TGET_ASYNC` uses the same batching rules as Gather PUT. See [TPUT_ASYNC Batch Submission](TPUT_ASYNC.md#batch-submission).
+`Final` follows `submitMode`. `Wait`/`Test` does not submit a staged batch.
 
-URMA Scatter follows Gather PUT batching rules and may span multiple peers in one batch.
-Wait/Test does not submit a deferred batch. For the full semantics of `submitMode` and `batchSize`, see
-[TPUT_ASYNC Batch Submission](TPUT_ASYNC.md#batch-submission).
+Before reading, URMA `TGET_ASYNC` submits a pending contiguous tensor PUT batch on the same jetties. With non-shared jetties, it submits only the current peer’s batch. With shared jetties, it submits the PUT batch using its original target peer.
 
 ## Completion Semantics (Quiet Semantics)
 
 Contiguous tensor overloads:
 
 - **SDMA**: Each `TGET_ASYNC` submits data-transfer SQEs and flag SQEs that mark completion of that operation. `Wait` or `Test` on its returned event polls the corresponding flags to determine whether that `TGET_ASYNC` has completed; completion also guarantees that all earlier SDMA operations in the same session have completed.
-- **URMA**: `TGET_ASYNC` submits an RDMA READ WQE and rings the doorbell immediately. `Wait` polls the Completion Queue (CQ) until all expected CQEs have been consumed.
+- **URMA**: Completion follows `session.cfg.urma.cqePolicy`, default `OneCqe`. See [Gather PUT completion policies](TPUT_ASYNC.md#urma-gather-completion-policies). A published `OneCqe` event covers that peer’s reads submitted by the time of the call.
 - **RDMA**: `TGET_ASYNC` submits an RDMA READ WQE to the queue selected by `peer`. Completion is tracked independently for each peer/queue.
 
-`event.Wait(session)` waits for the operations covered by that event. A `true` return confirms completion of the covered reads into local memory; it does not guarantee completion of operations on other queues or submitted after that event.
+For URMA batch reads, wait on the event from the submitting call. `Wait`/`Test` returns `false` for a non-empty `NoCqe` event. Use a later `Final` to confirm it. Use zero-length tensors (shape `(1,1,1,1,0)`, strides `(0,0,0,0,1)`) with `DEFER_AND_SUBMIT + Final` to submit staged reads explicitly.
 
-For RDMA operations on different peers or QPs, wait for the last event of each queue using the session that issued it.
-
-The asynchronous SDMA path uses 64 completion-flag slots; submission waits before reusing a slot that is still in use. URMA and RDMA outstanding operations are limited by their respective queue capacities.
-
-URMA Scatter uses `session.cfg.urma.cqePolicy`, defaulting to `OneCqe`, with the same semantics as
-[Gather PUT completion policies](TPUT_ASYNC.md#urma-gather-completion-policies).
-A non-empty `NoCqe` event cannot be waited on; a later `Final` in the same session must confirm it.
-The `Final` call may be empty with both counts zero. Consume covered local read results only after successful Wait/Test.
+`event.Wait(session)` waits for the operations covered by that event. For non-shared URMA, wait on each peer’s event separately. For RDMA operations on different peers or QPs, wait for the last event of each queue using the session that issued it.
 
 ## SDMA Concurrency and Session Ownership
 

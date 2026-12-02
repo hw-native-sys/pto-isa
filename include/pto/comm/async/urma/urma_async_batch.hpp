@@ -13,7 +13,6 @@ See LICENSE in the root of the software repository for the full text of the Lice
 
 #ifdef PTO_URMA_SUPPORTED
 
-#include "pto/comm/async_common/TPutAsyncBatchCommonDetail.hpp"
 #include "pto/comm/async/urma/urma_async_intrin.hpp"
 
 namespace pto {
@@ -53,8 +52,7 @@ AICORE inline bool ValidateUrmaBatchPeer(const AsyncSession& session, uint32_t p
         return false;
     }
     const UrmaRuntimeContext& runtimeCtx = session.rt.urma;
-    return runtimeCtx.batchKind != UrmaBatchKind::Gather &&
-           (runtimeCtx.batchWqeCount == 0U || runtimeCtx.batchPeer == peer);
+    return runtimeCtx.batchWqeCount == 0U || runtimeCtx.batchPeer == peer;
 }
 
 AICORE inline bool EnsureUrmaBatchCapacityOnJetty(
@@ -99,7 +97,7 @@ AICORE inline AsyncEvent MakeUrmaBatchCompletionEvent(const AsyncSession& sessio
     result.jettyBase = session.qpIdxBase;
     result.jettyCount = session.cfg.urma.qpCount;
     const UrmaRuntimeContext& runtimeCtx = session.rt.urma;
-    const uint32_t stagedWqeBegin = runtimeCtx.nextWqeSeq - runtimeCtx.batchStagedWqeCount;
+    const uint32_t stagedWqeBegin = runtimeCtx.batchStagedStartWqeSeq;
     for (uint32_t slot = 0U; slot < session.cfg.urma.qpCount; ++slot) {
         const uint32_t physicalJetty = session.qpIdxBase + slot;
         __gm__ UrmaWQCtx* wq = GetWqContextAt(session, peer, physicalJetty);
@@ -124,12 +122,12 @@ AICORE inline bool PrepareUrmaBatchWqes(
     uint32_t* firstProducerPerJetty)
 {
     const UrmaRuntimeContext& runtimeCtx = session.rt.urma;
-    const uint32_t stagedWqeBegin = runtimeCtx.nextWqeSeq - runtimeCtx.batchStagedWqeCount;
+    const uint32_t stagedWqeBegin = runtimeCtx.batchStagedStartWqeSeq;
     for (uint32_t slot = 0U; slot < session.cfg.urma.qpCount; ++slot) {
         stagedPerJetty[slot] =
             UrmaBatchWqesOnJetty(stagedWqeBegin, runtimeCtx.batchStagedWqeCount, session.cfg.urma.qpCount, slot);
-        const uint32_t newOnJetty =
-            UrmaBatchWqesOnJetty(runtimeCtx.nextWqeSeq, newWqeCount, session.cfg.urma.qpCount, slot);
+        const uint32_t newOnJetty = UrmaBatchWqesOnJetty(
+            stagedWqeBegin + runtimeCtx.batchStagedWqeCount, newWqeCount, session.cfg.urma.qpCount, slot);
         const uint32_t physicalJetty = session.qpIdxBase + slot;
         if (!ValidateUrmaSessionAt(session, peer, physicalJetty) ||
             !EnsureUrmaBatchCapacityOnJetty(session, peer, physicalJetty, stagedPerJetty[slot], newOnJetty)) {
@@ -147,10 +145,12 @@ AICORE inline void FillUrmaBatchWqes(
     uint32_t peer, uint32_t newWqeCount, const uint32_t* firstProducerPerJetty)
 {
     __gm__ UrmaInfo* info = reinterpret_cast<__gm__ UrmaInfo*>(session.contextGm);
+    const UrmaRuntimeContext& runtimeCtx = session.rt.urma;
+    const uint32_t nextStagedWqe = runtimeCtx.batchStagedStartWqeSeq + runtimeCtx.batchStagedWqeCount;
     uint32_t postedPerJetty[kUrmaMaxJettiesPerCore]{};
     uint64_t offset = 0U;
     for (uint32_t index = 0U; index < newWqeCount; ++index) {
-        const uint32_t slot = (session.rt.urma.nextWqeSeq + index) % session.cfg.urma.qpCount;
+        const uint32_t slot = (nextStagedWqe + index) % session.cfg.urma.qpCount;
         const uint32_t physicalJetty = session.qpIdxBase + slot;
         __gm__ UrmaWQCtx* wq = GetWqContextAt(session, peer, physicalJetty);
         __gm__ UrmaMemInfo* remoteMem = GetRemoteMemInfo(info, peer, physicalJetty);
@@ -170,34 +170,38 @@ AICORE inline AsyncEvent UrmaDeferAsyncPut(
     uint32_t peer)
 {
     UrmaRuntimeContext& runtimeCtx = session.rt.urma;
-    if (!PublishQueuedUrmaFinals(session) ||
-        !ValidateUrmaSubmissionTransition(session, UrmaBatchKind::Continuous, UrmaCqePolicy::OneCqe)) {
+    if (!PublishQueuedUrmaFinals(session, peer) ||
+        !ValidateUrmaSubmissionTransition(session, UrmaBatchKind::Continuous, UrmaCqePolicy::OneCqe, peer)) {
         PTO_ASSERT(false, "TPUT_ASYNC(DEFER) URMA: incompatible pending gather batch or NoCqe prefix.");
         return AsyncEvent::Failed(DmaEngine::URMA);
     }
     if (!ValidateUrmaBatchPeer(session, peer)) {
-        ::pto::comm::detail::DiscardPendingAsyncPutBatch(session);
+        runtimeCtx.DiscardPendingBatch();
         PTO_ASSERT(false, "TPUT_ASYNC(DEFER) URMA: invalid session or peer changed within one logical batch.");
         return {};
     }
 
     uint32_t newWqeCount = 0U;
     if (!UrmaBatchWqeCount(messageLen, newWqeCount)) {
-        ::pto::comm::detail::DiscardPendingAsyncPutBatch(session);
+        runtimeCtx.DiscardPendingBatch();
         PTO_ASSERT(false, "TPUT_ASYNC(DEFER) URMA: invalid transfer size or WQE count overflow.");
         return {};
     }
     if (runtimeCtx.batchWqeCount > UINT32_MAX - newWqeCount ||
         runtimeCtx.batchStagedWqeCount > UINT32_MAX - newWqeCount) {
-        ::pto::comm::detail::DiscardPendingAsyncPutBatch(session);
+        runtimeCtx.DiscardPendingBatch();
         PTO_ASSERT(false, "TPUT_ASYNC(DEFER) URMA: batch WQE count overflow.");
         return {};
     }
 
+    if (runtimeCtx.batchStagedWqeCount == 0U) {
+        // An independent GET may advance the session sequence while this PUT batch stays staged.
+        runtimeCtx.batchStagedStartWqeSeq = runtimeCtx.nextWqeSeq;
+    }
     uint32_t stagedPerJetty[kUrmaMaxJettiesPerCore]{};
     uint32_t firstProducerPerJetty[kUrmaMaxJettiesPerCore]{};
     if (!PrepareUrmaBatchWqes(session, peer, newWqeCount, stagedPerJetty, firstProducerPerJetty)) {
-        ::pto::comm::detail::DiscardPendingAsyncPutBatch(session);
+        runtimeCtx.DiscardPendingBatch();
         PTO_ASSERT(false, "TPUT_ASYNC(DEFER) URMA: batch exceeds WQ/CQ capacity or completion polling failed.");
         return {};
     }
@@ -221,17 +225,17 @@ AICORE inline AsyncEvent UrmaFlushPendingAsyncPut(const AsyncSession& session, u
         return AsyncEvent::Failed(DmaEngine::URMA);
     }
     if (!ValidateUrmaBatchPeer(session, peer) || runtimeCtx.batchStagedWqeCount == 0U) {
-        ::pto::comm::detail::DiscardPendingAsyncPutBatch(session);
+        runtimeCtx.DiscardPendingBatch();
         PTO_ASSERT(false, "TPUT_ASYNC URMA: cannot submit an empty or invalid deferred batch.");
         return {};
     }
 
     const AsyncEvent event = MakeUrmaBatchCompletionEvent(session, peer, true);
     if (!event.valid()) {
-        ::pto::comm::detail::DiscardPendingAsyncPutBatch(session);
+        runtimeCtx.DiscardPendingBatch();
         return {};
     }
-    const uint32_t stagedWqeBegin = runtimeCtx.nextWqeSeq - runtimeCtx.batchStagedWqeCount;
+    const uint32_t stagedWqeBegin = runtimeCtx.batchStagedStartWqeSeq;
     for (uint32_t slot = 0U; slot < session.cfg.urma.qpCount; ++slot) {
         const uint32_t stagedWqeCount =
             UrmaBatchWqesOnJetty(stagedWqeBegin, runtimeCtx.batchStagedWqeCount, session.cfg.urma.qpCount, slot);
@@ -264,7 +268,30 @@ AICORE inline AsyncEvent FinishUrmaAsyncPutBatch(const AsyncSession& session, ui
     const uint32_t nextWqeSeq = session.rt.urma.nextWqeSeq;
     session.rt.urma = {};
     session.rt.urma.nextWqeSeq = nextWqeSeq;
+    RefreshUrmaBatchKind(session);
     return event;
+}
+
+AICORE inline bool PrepareUrmaFollowupSubmission(const AsyncSession& session, uint32_t peer)
+{
+    if (!session.valid || session.engine != DmaEngine::URMA || session.contextGm == nullptr) {
+        return false;
+    }
+    const UrmaRuntimeContext& runtime = session.rt.urma;
+    if (runtime.batchWqeCount == 0U) {
+        return true;
+    }
+    __gm__ const auto* info = reinterpret_cast<__gm__ const UrmaInfo*>(session.contextGm);
+    if (peer >= info->rankCount) {
+        return false;
+    }
+    const uint32_t pendingPeer = runtime.batchPeer;
+    if (!UrmaPeersUseSameQueues(info, pendingPeer, peer)) {
+        return true;
+    }
+    // Publish staged writes before the next operation reuses their SQs.
+    const AsyncEvent submitted = FinishUrmaAsyncPutBatch(session, pendingPeer);
+    return submitted.valid() && !submitted.postFailed;
 }
 
 } // namespace detail

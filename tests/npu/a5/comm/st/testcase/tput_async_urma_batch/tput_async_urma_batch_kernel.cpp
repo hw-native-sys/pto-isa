@@ -460,6 +460,8 @@ __global__ AICORE void TPutAsyncUrmaBatchPolicyKernel(
                     BatchGlobal getDst;
                     MakeUrmaPolicyGlobal(remoteSend + offset, kPolicyElementsPerOperation, getShape, getStride, getSrc);
                     MakeUrmaPolicyGlobal(recv + offset, kPolicyElementsPerOperation, getShape, getStride, getDst);
+                    // This immediate GET also publishes the preceding deferred PUT.
+                    session.submitMode = pto::comm::AsyncSubmitMode::IMMEDIATE;
                     event = pto::comm::TGET_ASYNC<pto::comm::DmaEngine::URMA>(getDst, getSrc, session, kTargetPeer);
                 } else if (scenario == 5U) {
                     BatchShape notifyShape;

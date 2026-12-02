@@ -24,9 +24,6 @@ See LICENSE in the root of the software repository for the full text of the Lice
 #error "PTO_URMA_GATHER_FORCE_SIMT needs a SIMT-capable toolchain (__CCE_AICORE_SUPPORT_SIMT__ is undefined)."
 #endif
 
-#include <type_traits>
-
-#include "pto/comm/async_common/TPutAsyncCommonDetail.hpp"
 #include "pto/comm/async/urma/urma_async_intrin.hpp"
 
 namespace pto {
@@ -43,7 +40,7 @@ constexpr uint32_t kUrmaGatherFinalFlags = 0x2dU;
 AICORE inline bool IsUrmaGatherEventKind(uint16_t eventKind)
 {
     return eventKind == kUrmaGatherInlineEvent || eventKind == kUrmaGatherNoCompletionEvent ||
-           eventKind == kUrmaGatherSlotEvent;
+           eventKind == kUrmaGatherSlotEvent || eventKind == kUrmaGatherMultiJettyEvent;
 }
 
 struct UrmaGatherRuntimeView {
@@ -101,10 +98,18 @@ AICORE PTO_INLINE uint32_t LoadUrmaGatherDescriptorDword(__gm__ const void* addr
     return ld_dev(reinterpret_cast<__gm__ uint32_t*>(const_cast<__gm__ void*>(address)), 0);
 }
 
-// Keep READ SQEs in the single-SGE format used by contiguous TGET_ASYNC.
-// Scatter descriptors still accept multiple local segments; each becomes a READ.
+// One PUT packs local segments into WRITE SQEs. Contiguous TGET_ASYNC stays single-SGE.
 template <typename RemoteDescriptor>
-constexpr uint32_t kUrmaDescriptorMaxSges = std::is_same_v<RemoteDescriptor, ScatterSource> ? 1U : kUrmaMaxSgesPerSqe;
+constexpr uint32_t kUrmaDescriptorMaxSges = kUrmaMaxSgesPerSqe;
+
+// Internal GM image of the one remote target for the current PUT. Layout matches the
+// stagedTarget* fields in UrmaGatherAivRuntimeHeader.
+struct UrmaGatherTarget {
+    __gm__ uint8_t* addr;
+    uint32_t segCount;
+    uint32_t peer;
+};
+static_assert(sizeof(UrmaGatherTarget) == 16U, "URMA gather target layout mismatch");
 
 template <typename RemoteDescriptor>
 struct UrmaRawRemoteList {
@@ -136,10 +141,8 @@ struct UrmaRawLocalSegmentList {
     }
 };
 
-using UrmaRawGatherDestinationList = UrmaRawRemoteList<GatherDestination>;
+using UrmaRawGatherDestinationList = UrmaRawRemoteList<UrmaGatherTarget>;
 using UrmaRawGatherSourceSegmentList = UrmaRawLocalSegmentList<GatherSegment>;
-using UrmaRawScatterSourceList = UrmaRawRemoteList<ScatterSource>;
-using UrmaRawScatterDestinationList = UrmaRawLocalSegmentList<ScatterSegment>;
 
 AICORE inline uint32_t UrmaGatherStageIndex(
     __gm__ UrmaInfo* info, uint32_t peer, uint32_t queueSlot, uint32_t queueCount)
@@ -212,7 +215,7 @@ AICORE inline bool UrmaGatherRemoteRangeValid(
 
 AICORE PTO_INLINE constexpr bool UrmaLocalSegmentValid(uint64_t address, uint64_t bytes)
 {
-    return address != 0U && bytes != 0U && bytes <= kUrmaMaxWqeTransferBytes && bytes <= UINT64_MAX - address;
+    return address != 0U && bytes != 0U && bytes <= UINT64_MAX - address;
 }
 
 AICORE inline void ReclaimRetiredUrmaGatherSlots(UrmaGatherRuntimeView& runtime)
@@ -365,10 +368,17 @@ AICORE inline bool DecodeUrmaGatherInlineHandle(uint64_t handle, uint32_t& peer,
     return policy == UrmaCqePolicy::OneCqe || policy == UrmaCqePolicy::Final;
 }
 
+// Packed jetty offsets preserve the order of the planned completion targets.
+constexpr uint32_t kUrmaInlineJettyBits = 3U;
+constexpr uint32_t kUrmaInlineJettyCountShift = kUrmaInlineJettyBits * kUrmaMaxJettiesPerCore;
+static_assert(kUrmaMaxJettiesPerCore <= (1U << kUrmaInlineJettyBits));
+static_assert(kUrmaInlineJettyCountShift <= 28U);
+
 AICORE inline AsyncEvent MakeUrmaGatherEvent(
-    const AsyncSession& session, UrmaGatherRuntimeView& runtime, UrmaGatherSubmissionPlan& submissionPlan)
+    const AsyncSession& session, UrmaGatherRuntimeView& runtime, const UrmaGatherSubmissionPlan& submissionPlan,
+    uint32_t peerScope)
 {
-    if (submissionPlan.queueCount == 0U) {
+    if (submissionPlan.completionQueueCount == 0U) {
         AsyncEvent event{};
         event.engine = DmaEngine::URMA;
         return event;
@@ -378,7 +388,7 @@ AICORE inline AsyncEvent MakeUrmaGatherEvent(
         event.urmaJettyCount = kUrmaGatherNoCompletionEvent;
         return event;
     }
-    if (submissionPlan.queueCount == 1U) {
+    if (submissionPlan.completionQueueCount == 1U) {
         __gm__ const UrmaGatherQueueSubmission* queueSubmission = runtime.queueSubmissions;
         AsyncEvent event(
             EncodeUrmaGatherInlineHandle(queueSubmission->peer, session.cfg.urma.cqePolicy), DmaEngine::URMA,
@@ -390,9 +400,27 @@ AICORE inline AsyncEvent MakeUrmaGatherEvent(
         return event;
     }
 
+    if (peerScope != kUrmaAllPeers) {
+        // A public operation addresses one peer. In a shared pool that peer selects the same physical
+        // SQ/CQ for every staged peer on a jetty.
+        AsyncEvent event(EncodeUrmaGatherInlineHandle(peerScope, session.cfg.urma.cqePolicy), DmaEngine::URMA);
+        event.urmaJettyCount = kUrmaGatherMultiJettyEvent;
+        event.urmaJettyBase = session.qpIdxBase;
+        event.urmaTargetCqe = submissionPlan.completionQueueCount << kUrmaInlineJettyCountShift;
+        for (uint32_t index = 0U; index < submissionPlan.completionQueueCount; ++index) {
+            __gm__ const auto* queue = runtime.queueSubmissions + index;
+            const uint32_t slot = queue->jettyIndex - session.qpIdxBase;
+            event.urmaTargetBbPerJetty[index] = queue->endBbSequence;
+            event.urmaBeginCqePerJetty[index] = queue->beginCqeSequence;
+            event.urmaTargetCqePerJetty[index] = queue->endCqeSequence;
+            event.urmaTargetCqe |= slot << (kUrmaInlineJettyBits * index);
+        }
+        return event;
+    }
+
     __gm__ auto* slot = reinterpret_cast<__gm__ UrmaGatherCompletionSlotHeader*>(submissionPlan.completionSlotAddress);
     __gm__ UrmaCompletionTarget* targets = UrmaGatherSlotTargets(slot);
-    for (uint32_t queueIndex = 0U; queueIndex < submissionPlan.queueCount; ++queueIndex) {
+    for (uint32_t queueIndex = 0U; queueIndex < submissionPlan.completionQueueCount; ++queueIndex) {
         __gm__ const UrmaGatherQueueSubmission* queueSubmission = runtime.queueSubmissions + queueIndex;
         targets[queueIndex].peer = queueSubmission->peer;
         targets[queueIndex].jettyIndex = queueSubmission->jettyIndex;

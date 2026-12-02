@@ -97,6 +97,11 @@ AICORE inline uint32_t UrmaCtxRow(__gm__ UrmaInfo* info, uint32_t peer, uint32_t
     return peer * peerStride + jettyIdx;
 }
 
+AICORE inline bool UrmaPeersUseSameQueues(__gm__ const UrmaInfo* info, uint32_t peer, uint32_t otherPeer)
+{
+    return info->layout == UrmaLayout::SHARED_POOL || peer == otherPeer;
+}
+
 AICORE inline uint32_t UrmaTargetRow(__gm__ UrmaInfo* info, uint32_t peer, uint32_t jettyIdx)
 {
     if (info->layout == UrmaLayout::SHARED_POOL) {
@@ -207,9 +212,16 @@ AICORE inline bool ResolveUrmaGatherStageQueue(
     return ValidateUrmaSessionAt(session, peer, jettyIndex);
 }
 
+AICORE inline bool UrmaGatherStageInPeerScope(
+    const AsyncSession& session, __gm__ const UrmaInfo* info, uint32_t stageIndex, uint32_t peerScope)
+{
+    return peerScope == kUrmaAllPeers || info->layout == UrmaLayout::SHARED_POOL ||
+           (session.cfg.urma.qpCount != 0U && stageIndex / session.cfg.urma.qpCount == peerScope);
+}
+
 AICORE inline void RefreshUrmaBatchKind(const AsyncSession& session);
 
-AICORE inline bool PublishQueuedUrmaFinals(const AsyncSession& session)
+AICORE inline bool PublishQueuedUrmaFinals(const AsyncSession& session, uint32_t peerScope = kUrmaAllPeers)
 {
     __gm__ UrmaInfo* info = nullptr;
     __gm__ UrmaGatherQueueStage* queueStages = nullptr;
@@ -218,7 +230,8 @@ AICORE inline bool PublishQueuedUrmaFinals(const AsyncSession& session)
     }
     for (uint32_t stageIndex = 0U; stageIndex < info->gatherQueueStageCapacity; ++stageIndex) {
         __gm__ UrmaGatherQueueStage* stage = queueStages + stageIndex;
-        if (stage->initialized == 0U || stage->state != UrmaGatherQueueState::FinalQueued) {
+        if (stage->initialized == 0U || stage->state != UrmaGatherQueueState::FinalQueued ||
+            !UrmaGatherStageInPeerScope(session, info, stageIndex, peerScope)) {
             continue;
         }
         uint32_t peer = 0U;
@@ -236,7 +249,6 @@ AICORE inline bool PublishQueuedUrmaFinals(const AsyncSession& session)
         stage->publishedBbSequence = stage->nextBbSequence;
         stage->publishedCqeSequence = stage->nextCqeSequence;
         stage->stagedOperationCount = 0U;
-        stage->noCqePrefixBbCount = 0U;
         stage->state = UrmaGatherQueueState::Clean;
         DcciCachelines(reinterpret_cast<__gm__ uint8_t*>(stage), sizeof(*stage));
     }
@@ -245,22 +257,25 @@ AICORE inline bool PublishQueuedUrmaFinals(const AsyncSession& session)
 }
 
 AICORE inline bool ValidateUrmaSubmissionTransition(
-    const AsyncSession& session, UrmaBatchKind requestedBatchKind, UrmaCqePolicy requestedCqePolicy)
+    const AsyncSession& session, UrmaBatchKind requestedBatchKind, UrmaCqePolicy requestedCqePolicy, uint32_t peerScope)
 {
-    if (session.rt.urma.batchKind != UrmaBatchKind::None && session.rt.urma.batchKind != requestedBatchKind) {
-        return false;
-    }
     __gm__ UrmaInfo* info = nullptr;
     __gm__ UrmaGatherQueueStage* queueStages = nullptr;
     if (!GetUrmaGatherQueueStages(session, info, queueStages)) {
         return false;
     }
+    const UrmaRuntimeContext& runtime = session.rt.urma;
+    if (requestedBatchKind == UrmaBatchKind::Gather && runtime.batchWqeCount != 0U &&
+        (peerScope == kUrmaAllPeers || UrmaPeersUseSameQueues(info, runtime.batchPeer, peerScope))) {
+        return false;
+    }
     for (uint32_t stageIndex = 0U; stageIndex < info->gatherQueueStageCapacity; ++stageIndex) {
         __gm__ UrmaGatherQueueStage* stage = queueStages + stageIndex;
-        if (stage->initialized == 0U) {
+        if (stage->initialized == 0U || !UrmaGatherStageInPeerScope(session, info, stageIndex, peerScope)) {
             continue;
         }
-        if (stage->state == UrmaGatherQueueState::FinalQueued) {
+        if (requestedBatchKind == UrmaBatchKind::Continuous && (stage->nextBbSequence != stage->publishedBbSequence ||
+                                                                stage->state == UrmaGatherQueueState::FinalQueued)) {
             return false;
         }
         if (requestedCqePolicy == UrmaCqePolicy::OneCqe && stage->state == UrmaGatherQueueState::OpenNoCqePrefix) {
@@ -273,6 +288,7 @@ AICORE inline bool ValidateUrmaSubmissionTransition(
 AICORE inline void RefreshUrmaBatchKind(const AsyncSession& session)
 {
     if (session.rt.urma.batchWqeCount != 0U) {
+        session.rt.urma.batchKind = UrmaBatchKind::Continuous;
         return;
     }
     __gm__ UrmaInfo* info = nullptr;
@@ -284,6 +300,7 @@ AICORE inline void RefreshUrmaBatchKind(const AsyncSession& session)
         __gm__ UrmaGatherQueueStage* stage = queueStages + stageIndex;
         if (stage->initialized != 0U && (stage->nextBbSequence != stage->publishedBbSequence ||
                                          stage->state == UrmaGatherQueueState::FinalQueued)) {
+            session.rt.urma.batchKind = UrmaBatchKind::Gather;
             return;
         }
     }

@@ -29,7 +29,7 @@
     - `DmaEngine::RDMA`：当前在 A2/A3 上支持板载 RoCE，在 Ascend950 上支持通过 UB 总线互联的 HNS1825 网卡。
 
 > **注意（布局约束）**
-> Tensor 传输要求源和目的均采用扁平、连续的逻辑一维布局。
+> 连续 Tensor 重载目前都**仅支持扁平连续的逻辑一维 tensor**，不支持非一维或非连续布局。URMA Gather 重载的远端仍是一段连续地址，本地源可以是多段。
 
 ## C++内建接口
 
@@ -57,15 +57,15 @@ PTO_INST AsyncEvent TPUT_ASYNC(GlobalDstData &dstGlobalData, GlobalSrcData &srcG
 ```cpp
 template <DmaEngine engine = DmaEngine::URMA, typename... WaitEvents>
 PTO_INST AsyncEvent TPUT_ASYNC(
-    __gm__ const GatherDestination *destinations,
-    uint32_t destinationCount,
-    __gm__ const GatherSegment *sourceSegments,
-    uint32_t sourceSegmentCount,
+    __gm__ uint8_t *dst,
+    __gm__ const GatherSegment *segs,
+    uint32_t segCount,
     const AsyncSession &session,
+    uint32_t peer,
     WaitEvents &... events);
 ```
 
-该重载将多个非连续本地GM段聚合后写入一个或多个远端连续区间，仅支持 `DmaEngine::URMA`。每个目标描述符自带 `peer`，因此一次调用可写入多个rank，且只返回一个 `AsyncEvent`。参数校验或资源预留失败时返回失败Event，其 `Wait`/`Test` 返回 `false`。须以 `Wait`/`Test` 的返回值判断结果，不能用 `event.valid()`：失败Event与空调用的 `valid()` 均为 `false`；含负载的 `NoCqe` Event 的 `valid()` 为 `true`，但其 `Wait`/`Test` 恒返回 `false`，须由后续 `Final` 调用确认。
+该重载将多个非连续本地GM段聚合后写入一个远端连续区间，仅支持 `DmaEngine::URMA`。参数校验或资源预留失败时返回失败 Event，其 `Wait`/`Test` 返回 `false`。须以 `Wait`/`Test` 的返回值判断结果，不能用 `event.valid()`：失败 Event 与空调用的 `valid()` 均为 `false`；含负载的 `NoCqe` Event 的 `valid()` 为 `true`，但其 `Wait`/`Test` 恒返回 `false`，须由后续 `Final` 调用确认。
 
 `AsyncSession` 是引擎无关的会话对象。使用 `BuildAsyncSession<engine>()` 构建一次后，传递给所有异步调用和事件等待。模板参数 `engine` 在编译期选择DMA后端，使代码对未来引擎（CCU等）保持前向兼容。
 
@@ -129,7 +129,7 @@ PTO_INTERNAL bool BuildAsyncSession(__gm__ uint8_t *workspace,
 | `destRankId` | 连续Tensor重载使用的远端PE rank id。|
 | `session` | 输出的 `AsyncSession` 对象。|
 
-连续Tensor重载使用带 `destRankId` 的构建接口；Gather重载使用不绑定rank的构建接口，目标rank由每个 `GatherDestination::peer` 指定。
+不带 `peer` 的连续 Tensor 重载使用带 `destRankId` 的构建接口。带 `peer` 的连续 Tensor 和 Gather 重载可使用不绑定 rank 的构建接口。
 
 连续Tensor传输不需要 `scratchTile`，轮询通过 `ld_dev`/`st_dev` 硬件原语直接操作；Gather SIMT路径要求容量不小于 `sizeof(urma::UrmaGatherSimtScratch)`，未提供时自动回退Scalar路径。
 
@@ -196,31 +196,24 @@ struct GatherSegment {
     __gm__ const uint8_t *addr;  // 本地GM段起始地址
     uint32_t length;             // 字节数
 };
-
-struct GatherDestination {
-    __gm__ uint8_t *addr;        // 远端连续目标区间起始地址
-    uint32_t segCount;           // 此目标消费的源段数量
-    uint32_t peer;               // 目标rank
-};
 ```
 
-`destinations` 按下标顺序连续消费 `sourceSegments`，并将每个目标消费的源段按顺序拼接到该目标的远端连续区间。例如 `segCount` 依次为2和1时：
+`segs` 按数组顺序拼进 `dst` 指向的远端连续区间：
 
 ```text
-destinations[0] <- sourceSegments[0], sourceSegments[1]
-destinations[1] <- sourceSegments[2]
+dst <- segs[0], segs[1], ..., segs[segCount - 1]
 ```
 
-因此必须满足 `sum(destinations[i].segCount) == sourceSegmentCount`。
+远端长度是各段 `length` 之和。目标 rank 只有调用参数里的那一个 `peer`。
 
 ## URMA Gather完成策略
 
-提交时机由 `submitMode` 和 `batchSize` 控制，语义同 [批量提交](#批量提交)，但Gather批次不受单一目标rank的限制。完成通知的粒度另由 `session.cfg.urma.cqePolicy` 控制，默认 `OneCqe`。
+提交时机由 `submitMode` 和 `batchSize` 控制，语义同 [批量提交](#批量提交)。完成通知的粒度另由 `session.cfg.urma.cqePolicy` 控制，默认 `OneCqe`。
 
 | `UrmaCqePolicy` | 行为 |
 |---|---|
 | `OneCqe` | 为本次操作保留完整完成通知，返回的Event可 `Wait`/`Test`。默认值。|
-| `Final` | 减少完成通知开销，返回的Event可 `Wait`/`Test`，并覆盖此前尚未确认的 `NoCqe` 操作。|
+| `Final` | 减少完成通知开销，返回的Event可 `Wait`/`Test`，并覆盖此前尚未确认的 `NoCqe` 操作。非共享模式按当前 peer，共享模式按当前 Session 的共享 jetty。|
 | `NoCqe` | 不请求完成通知。含负载调用返回的Event不可 `Wait`/`Test`，必须由后续 `Final` 确认。|
 
 ## 约束
@@ -233,13 +226,11 @@ destinations[1] <- sourceSegments[2]
 
 URMA Gather重载：
 
-- `destinations`、`sourceSegments` 位于GM；非零数量必须对应非空指针
-- 每个源段的 `addr` 非空且 `0 < length <= 256MB`。源段不会被拆分，超过256MB时本次调用返回失败Event
-- 本地源段可使用本地 MR 外的可读设备 GM。远端目标范围必须位于 Host 初始化阶段注册的对端 MR 内，否则本次调用返回失败 Event
-- 同一目标的源段按每个SQE最多12段、最多256MB打包，超出部分自动拆成多个SQE提交
-- 每个 `peer` 必须小于Host配置的rank数量
-- `sum(destinations[i].segCount) == sourceSegmentCount`
-- 同一Session中未结束的连续Tensor batch和Gather batch不能混用
+- `segCount` 非零时，`dst` 和 `segs` 必须非空，且 `segs` 位于 GM
+- 每个源段的 `addr` 非空且 `length > 0`
+- `peer` 必须小于 Host 配置的 rank 数量
+- 使用同一组 jetty 的连续 Tensor PUT 和 Gather PUT 批次须分别提交
+- 源段可使用本地 MR 外的可读设备 GM。远端区间 `[dst, dst + sum(length))` 必须位于该 `peer` 的已注册 MR 内，否则返回失败 Event
 - 同一个Session不能被多个执行流并发使用，多AIV须各自构建Session
 - 描述符数组必须在本次调用读取期间有效，源/目标数据必须存活到相关Event完成
 
@@ -280,14 +271,15 @@ Ascend 950上，`TPUT_ASYNC<DmaEngine::SDMA>` 是保持接口兼容的同步实�
 
 | `AsyncSubmitMode` | 含义 |
 |---|---|
-| `IMMEDIATE` | 立即提交本次传输。若存在暂存批次，先提交该批次。|
+| `IMMEDIATE` | 立即提交本次传输。支持批量的路径按对应队列范围提交暂存项。|
 | `DEFER` | 暂存本次传输，暂存数达到 `batchSize` 时自动提交。|
 | `DEFER_AND_SUBMIT` | 暂存本次传输并立即提交整个批次。|
 
 - 仅A2/A3的 `TPUT_ASYNC<SDMA>` 和Ascend 950的 `TPUT_ASYNC<URMA>` 支持批量；其余路径忽略 `submitMode`。
 - `batchSize` 为0表示禁用批量，此时使用非 `IMMEDIATE` 模式将返回失败Event。
-- URMA同一批次内的目标rank必须一致，否则返回失败Event。
-- `TGET_ASYNC` 和 `TPUT_ASYNC_NOTIFY` 不加入批次，但会先提交同一Session上已暂存的批次。
+- URMA 连续 Tensor PUT 的同一批次只允许一个 `peer`。A2/A3 SDMA 和 URMA 连续 Tensor PUT 的 `IMMEDIATE` 会先提交对应的暂存批次。
+- URMA Gather PUT 在非共享模式下按 peer 跨 jetty 累计并提交。共享模式按 jetty 累计，可暂存不同 peer 的操作。`DEFER_AND_SUBMIT` 提交当前 Session 中所有共享 jetty 的暂存操作。
+- URMA 连续 `TGET_ASYNC` 支持自己的批量读取，也会先提交占用同一组 jetty 的连续 Tensor PUT。详见 [TGET_ASYNC 批量提交](TGET_ASYNC.md#批量提交)。`TPUT_ASYNC_NOTIFY` 也会先提交占用同一组 jetty 的连续 Tensor PUT。非共享模式下，其他 peer 的批次继续暂存。
 - 应等待提交批次时返回的Event，`DEFER` 阶段返回的中间Event不代表批次已提交。
 
 ```cpp
@@ -308,17 +300,11 @@ auto event = comm::TPUT_ASYNC(dst1, src1, session);   // 暂存并提交整个�
 ## 完成语义（Quiet语义）
 
 - **SDMA**：每次`TPUT_ASYNC`都会提交数据传输SQE和用于标记本次操作完成的flag SQE。对其返回的Event调用`Wait`或`Test`时，通过轮询对应flag判断该次`TPUT_ASYNC`是否完成；完成后也能保证同一Session中此前提交的所有SDMA操作均已完成。
-- **URMA连续Tensor重载**：`TPUT_ASYNC` 立即提交RDMA WRITE WQE并敲门铃。`Wait` 通过轮询Completion Queue（CQ）等待所有预期的CQE被消费。
+- **URMA连续Tensor重载**：提交时机由 `submitMode` 控制，`Wait` 等待 Event 覆盖的该 peer 的写入。
 - **URMA Gather重载**：提交时机由 `submitMode` 控制，完成语义由 `cqePolicy` 控制。`OneCqe`和`Final`返回的Event可等待；含负载的`NoCqe` Event不可等待，必须由后续`Final`完成确认。
 - **RDMA**：`TPUT_ASYNC` 向 `peer` 选择的队列提交RDMA WRITE WQE；不同peer/queue分别跟踪完成状态。
 
-`event.Wait(session)` 等待该Event覆盖的操作完成；返回 `true` 表示所覆盖的写入已完成。它不保证其他队列或此后提交的操作已经完成。
-
-RDMA操作涉及不同peer或QP时，必须分别等待每条队列的最后一个Event，并使用发起该操作的Session。
-
-Gather重载改按其CQE策略：不能等待含负载的 `NoCqe` Event，需由后续 `Final` 确认Session中此前的 `NoCqe` 操作。
-
-异步SDMA路径使用64个完成标志槽位，复用尚未完成的槽位时提交会等待。URMA和RDMA的未完成操作数量受各自队列容量约束。
+`event.Wait(session)` 等待该 Event 覆盖的操作完成。非共享 URMA 涉及不同 peer 时，分别等待各 peer 的 Event。RDMA 涉及不同 peer 或 QP 时，使用发起操作的 Session 分别等待各队列的最后一个 Event。
 
 ## SDMA并发与Session所有权
 
@@ -430,7 +416,7 @@ __global__ AICORE void SimplePutUrma(__gm__ T *remoteDst, __gm__ T *localSrc,
 
 ### URMA Gather示例（NPU_ARCH 3510）
 
-下面的示例将四个本地非连续段分别拼接到两个远端连续区间。两个目标可以属于不同rank：
+下面的示例把四段本地 GM 按顺序拼进同一个远端连续地址。目标 rank 由 `peer` 指定：
 
 ```cpp
 #include <pto/comm/pto_comm_inst.hpp>
@@ -438,21 +424,16 @@ __global__ AICORE void SimplePutUrma(__gm__ T *remoteDst, __gm__ T *localSrc,
 using namespace pto;
 
 __global__ AICORE void GatherPutUrma(
-    __gm__ uint8_t *remote0, __gm__ uint8_t *remote1,
+    __gm__ uint8_t *remote,
     __gm__ const uint8_t *local0, __gm__ const uint8_t *local1,
     __gm__ const uint8_t *local2, __gm__ const uint8_t *local3,
-    __gm__ comm::GatherDestination *dsts, __gm__ comm::GatherSegment *segs,
-    __gm__ uint8_t *urmaWorkspace, uint32_t peer0, uint32_t peer1)
+    __gm__ comm::GatherSegment *segs,
+    __gm__ uint8_t *urmaWorkspace, uint32_t peer)
 {
-    dsts[0] = {remote0, 2, peer0};
-    dsts[1] = {remote1, 2, peer1};
-
     segs[0] = {local0, 4096};
     segs[1] = {local1, 1024};
     segs[2] = {local2, 2048};
     segs[3] = {local3, 3072};
-    comm::urma::DcciCachelines(
-        reinterpret_cast<__gm__ uint8_t *>(dsts), 2 * sizeof(comm::GatherDestination));
     comm::urma::DcciCachelines(
         reinterpret_cast<__gm__ uint8_t *>(segs), 4 * sizeof(comm::GatherSegment));
     dsb(DSB_DDR);
@@ -467,12 +448,12 @@ __global__ AICORE void GatherPutUrma(
     }
     session.cfg.urma.cqePolicy = comm::urma::UrmaCqePolicy::Final;
 
-    auto event = comm::TPUT_ASYNC<comm::DmaEngine::URMA>(dsts, 2, segs, 4, session);
+    auto event = comm::TPUT_ASYNC<comm::DmaEngine::URMA>(remote, segs, 4, session, peer);
     (void)event.Wait(session);
 }
 ```
 
-完成后，`remote0` 依次包含 `local0` 和 `local1` 的内容，`remote1` 依次包含 `local2` 和 `local3` 的内容。描述符写入后必须由提交该Session的执行流执行cache clean和 `dsb(DSB_DDR)`，保证URMA读取前描述符已对设备可见。
+完成后，`remote` 依次包含 `local0`、`local1`、`local2` 和 `local3` 的内容。描述符写入后必须由提交该 Session 的执行流执行 cache clean 和 `dsb(DSB_DDR)`，保证 URMA 读取前描述符已对设备可见。
 
 ### URMA Gather延迟提交与NoCqe前缀
 
@@ -483,14 +464,14 @@ session.submitMode = comm::AsyncSubmitMode::DEFER;
 session.batchSize = 4;
 session.cfg.urma.cqePolicy = comm::urma::UrmaCqePolicy::NoCqe;
 
-auto noCqeEvent = comm::TPUT_ASYNC<comm::DmaEngine::URMA>(dsts, 2, segs, 4, session);
+auto noCqeEvent = comm::TPUT_ASYNC<comm::DmaEngine::URMA>(dst, segs, 4, session, peer);
 // 含负载的NoCqe Event不可Wait/Test。
 
 session.submitMode = comm::AsyncSubmitMode::DEFER_AND_SUBMIT;
 session.cfg.urma.cqePolicy = comm::urma::UrmaCqePolicy::Final;
 auto finalEvent = comm::TPUT_ASYNC<comm::DmaEngine::URMA>(
-    nullptr, 0, nullptr, 0, session);
+    nullptr, nullptr, 0, session, peer);
 (void)finalEvent.Wait(session);
 ```
 
-`DEFER` 会根据 `batchSize` 自动提交已累积的操作；若需由调用方完全控制提交时机，可将 `batchSize` 设为 `UINT32_MAX`，再用 `DEFER_AND_SUBMIT` 提交。
+`batchSize = UINT32_MAX` 可避免按阈值自动提交，再用 `DEFER_AND_SUBMIT` 提交。队列空间不足时仍可能提前发布。
