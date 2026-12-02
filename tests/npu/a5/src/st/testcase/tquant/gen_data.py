@@ -1211,3 +1211,16 @@ if __name__ == "__main__":
             fp32_to_mxfp8(rows, cols, mode="nd")
         finally:
             os.chdir(original_dir)
+
+    # Issue #466 regression (board runs): NaN/Inf-filled scratch and SPR.CTRL preserved.
+    # Generated last, so the random inputs of every case above stay unchanged.
+    for rows, cols in ((80, 512), (80, 500)):
+        param = TQuantParams("mxfp8", rows, cols, mode="nd", dtype=bfloat16, case_suffix="scratch_ctrl")
+        case_name = generate_case_name(param)
+        os.makedirs(case_name, exist_ok=True)
+        original_dir = os.getcwd()
+        try:
+            os.chdir(case_name)
+            gen_golden_data_tquant(case_name, param)
+        finally:
+            os.chdir(original_dir)

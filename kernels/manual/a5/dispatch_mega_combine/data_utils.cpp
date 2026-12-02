@@ -14,6 +14,7 @@ See LICENSE in the root of the software repository for the full text of the Lice
 #include <cctype>
 #include <cmath>
 #include <cstring>
+#include <filesystem>
 #include <fstream>
 #include <limits>
 #include <stdexcept>
@@ -98,15 +99,31 @@ float Bf16ToFloat(uint16_t value)
 
 std::vector<uint8_t> ReadBinaryFile(const std::string& path)
 {
+    // Checked before opening: directories open fine but report a bogus size, and
+    // opening a FIFO would block until a writer appears.
+    std::error_code ec;
+    const std::filesystem::file_status status = std::filesystem::status(path, ec);
+    if (!std::filesystem::exists(status)) {
+        throw std::runtime_error("failed to open: " + path);
+    }
+    if (!std::filesystem::is_regular_file(status)) {
+        throw std::runtime_error("not a regular file: " + path);
+    }
     std::ifstream file(path, std::ios::binary);
     if (!file) {
         throw std::runtime_error("failed to open: " + path);
     }
     file.seekg(0, std::ios::end);
-    const size_t bytes = static_cast<size_t>(file.tellg());
+    const std::streamoff bytes = file.tellg();
+    if (!file || bytes < 0) {
+        throw std::runtime_error("failed to get size of: " + path);
+    }
     file.seekg(0, std::ios::beg);
-    std::vector<uint8_t> data(bytes);
+    std::vector<uint8_t> data(static_cast<size_t>(bytes));
     file.read(reinterpret_cast<char*>(data.data()), static_cast<std::streamsize>(bytes));
+    if (file.gcount() != static_cast<std::streamsize>(bytes)) {
+        throw std::runtime_error("short read: " + path);
+    }
     return data;
 }
 
@@ -117,6 +134,11 @@ void WriteBinaryFile(const std::string& path, const void* data, size_t bytes)
         throw std::runtime_error("failed to open for write: " + path);
     }
     file.write(reinterpret_cast<const char*>(data), static_cast<std::streamsize>(bytes));
+    // Buffered writes only surface disk errors once the stream is flushed.
+    file.close();
+    if (!file) {
+        throw std::runtime_error("failed to write: " + path);
+    }
 }
 
 CaseConfig LoadCaseConfig(const std::string& case_json_path)

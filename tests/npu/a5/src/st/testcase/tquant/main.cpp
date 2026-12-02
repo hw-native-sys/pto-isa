@@ -37,6 +37,9 @@ void LaunchTQuantInt8(
 template <int validRows, int validCols, int mode, pto::QuantScaleAlg scaleAlg = pto::QuantScaleAlg::OCP>
 void LaunchTQuantMXFP8_BF16(uint8_t* dst, uint16_t* src, uint8_t* dst_exp, void* stream);
 
+template <int validRows, int validCols, pto::QuantScaleAlg scaleAlg = pto::QuantScaleAlg::OCP>
+void LaunchTQuantBF16ScratchProbe(uint8_t* dst, uint16_t* src, uint8_t* dst_exp, uint32_t* ctrlOut, void* stream);
+
 template <int validRows, int validCols, int mode, pto::QuantScaleAlg scaleAlg = pto::QuantScaleAlg::OCP>
 void LaunchTQuantMXFP8_FP16(uint8_t* dst, uint16_t* src, uint8_t* dst_exp, void* stream);
 
@@ -491,6 +494,47 @@ TEST_F(TQUANTTEST, case_mxfp8_bf16_4x512_nd) { test_tquant_mxfp8_bf16<4, 512, 0>
 TEST_F(TQUANTTEST, case_mxfp8_bf16_3x256_nd) { test_tquant_mxfp8_bf16<3, 256, 0>(); }
 // 5x256 => padded 1280 elements => loop_num = 5 (odd), exercises more vstus iterations.
 TEST_F(TQUANTTEST, case_mxfp8_bf16_5x256_nd) { test_tquant_mxfp8_bf16<5, 256, 0>(); }
+
+// Issue #466 regression (for board runs): exact golden with NaN/Inf-filled
+// scratch, and the SPR.CTRL pattern set before TQUANT must still be set after.
+template <int validRows, int validCols, pto::QuantScaleAlg scaleAlg = pto::QuantScaleAlg::OCP>
+void test_tquant_mxfp8_bf16_scratch_ctrl()
+{
+    constexpr int paddedCols = ((validCols + 31) / 32) * 32;
+    constexpr size_t ctrlBytes = 16 * sizeof(uint32_t);
+    size_t srcFileSize = validRows * validCols * sizeof(uint16_t);
+    size_t dstExpFileSize = DIV_ROUNDUP(validRows * paddedCols, 32) * sizeof(uint8_t);
+    size_t dstFileSize = validRows * validCols * sizeof(uint8_t);
+
+    MxQuantBuffers<uint16_t> buffers;
+    InitMxQuantBuffers(buffers, srcFileSize, dstFileSize, dstExpFileSize);
+    LoadMxQuantInput(buffers, srcFileSize);
+    uint32_t *ctrlHost, *ctrlDevice;
+    aclrtMallocHost((void**)(&ctrlHost), ctrlBytes);
+    aclrtMalloc((void**)&ctrlDevice, ctrlBytes, ACL_MEM_MALLOC_HUGE_FIRST);
+    LaunchTQuantBF16ScratchProbe<validRows, validCols, scaleAlg>(
+        buffers.dstDevice, buffers.srcDevice, buffers.dstExpDevice, ctrlDevice, buffers.stream);
+    const bool stored = StoreMxQuantOutput(buffers, dstFileSize, dstExpFileSize, "output_e4m3.bin");
+    const aclError ctrlRet = aclrtMemcpy(ctrlHost, ctrlBytes, ctrlDevice, ctrlBytes, ACL_MEMCPY_DEVICE_TO_HOST);
+    ReleaseMxQuantBuffers(buffers);
+    aclrtFree(ctrlDevice);
+    ASSERT_TRUE(stored);
+    ASSERT_EQ(ctrlRet, ACL_SUCCESS) << aclGetRecentErrMsg();
+    for (int iter = 0; iter < 2; ++iter) {
+        const int setIdx = 2 * (1 + 2 * iter);
+        const int afterIdx = 2 * (2 + 2 * iter);
+        const uint64_t setTo = (uint64_t)ctrlHost[setIdx] | ((uint64_t)ctrlHost[setIdx + 1] << 32);
+        const uint64_t after = (uint64_t)ctrlHost[afterIdx] | ((uint64_t)ctrlHost[afterIdx + 1] << 32);
+        EXPECT_EQ(after, setTo) << "SPR.CTRL after TQUANT differs from the value set before it (iteration " << iter
+                                << ")";
+    }
+    aclrtFreeHost(ctrlHost);
+    CompareMxFp8Outputs(dstFileSize, dstExpFileSize);
+}
+
+// Issue #466 regression (for board runs): NaN/Inf-filled scratch and SPR.CTRL preserved
+TEST_F(TQUANTTEST, case_mxfp8_bf16_80x512_scratch_ctrl_nd) { test_tquant_mxfp8_bf16_scratch_ctrl<80, 512>(); }
+TEST_F(TQUANTTEST, case_mxfp8_bf16_80x500_scratch_ctrl_nd) { test_tquant_mxfp8_bf16_scratch_ctrl<80, 500>(); }
 // Additional padding coverage (non-multiple-of-32 cols / large padding).
 TEST_F(TQUANTTEST, case_mxfp8_bf16_1x192_nd) { test_tquant_mxfp8_bf16<1, 192, 0>(); }
 TEST_F(TQUANTTEST, case_mxfp8_bf16_1x198_nd) { test_tquant_mxfp8_bf16<1, 198, 0>(); }

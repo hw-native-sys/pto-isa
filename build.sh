@@ -103,7 +103,6 @@ checkopts() {
   ENABLE_SIMPLE_ST=FALSE
   ENABLE_BUILD_ALL=FALSE
   ENABLE_BUILD_ONLY=FALSE
-  ENABLE_RUN_EXAMPLE=FALSE
   ENABLE_PACKAGE=FALSE
   ENABLE_A3=FALSE
   ENABLE_A5=FALSE
@@ -111,10 +110,6 @@ checkopts() {
   ENABLE_CPU_BF16=FALSE
   ENABLE_COMM=FALSE
   RUN_TYPE="npu"
-  EXAMPLE_NAME=""
-  EXAMPLE_MODE=""
-  PLATFORM_MODE=""
-  INST_NAME=""
   AUTO_MODE=FALSE
   PACKAGE_TYPE="run"
   NPU_COUNT=""
@@ -338,14 +333,6 @@ build_package() {
   echo "---------------package end------------------"
 }
 
-run_example() {
-  echo $dotted_line
-  echo "Start to run example"
-  python3 tests/script/run_st.py -r $PLATFORM_MODE -v $EXAMPLE_MODE -t $INST_NAME -g $$EXAMPLE_NAME \
-    || { echo "execute samples failed"; exit 1; }
-  echo "execute samples success"
-}
-
 main() {
   checkopts "$@"
   if [ "$RUN_TYPE" == "sim" ]; then
@@ -356,9 +343,6 @@ main() {
   fi
   if [ "$ENABLE_BUILD_ALL" == "TRUE" ]; then
       run_all_st
-  fi
-  if [ "$ENABLE_RUN_EXAMPLE" == "TRUE" ]; then
-      run_example
   fi
   if [ "$ENABLE_PACKAGE" == "TRUE" ]; then
     build_package

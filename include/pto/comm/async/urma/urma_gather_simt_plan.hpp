@@ -96,7 +96,7 @@ __simt_callee__ AICORE PTO_INLINE void CountUrmaGatherSimtDestination(
         __gm__ const LocalDescriptor* sourceSegment = sourceSegments + firstSegment + laneIndex;
         segmentBytes = LoadUrmaGatherSimtWord(&sourceSegment->length);
         const uint64_t localAddress = LoadUrmaGatherSimtAddress(&sourceSegment->addr);
-        segmentAccepted = UrmaLocalSegmentValid(localAddress, segmentBytes);
+        segmentAccepted = segmentBytes <= kUrmaMaxWqeTransferBytes && UrmaLocalSegmentValid(localAddress, segmentBytes);
     }
     const uint32_t validSegments = __ballot(segmentAccepted);
     const uint32_t destinationBytes = __reduce_add(segmentBytes);
@@ -164,7 +164,7 @@ __simt_callee__ AICORE PTO_INLINE void MeasureUrmaGatherSimtSplitDestination(
         __gm__ const LocalDescriptor* sourceSegment = sourceSegments + firstSegment + segment;
         const uint32_t segmentBytes = LoadUrmaGatherSimtWord(&sourceSegment->length);
         const uint64_t localAddress = LoadUrmaGatherSimtAddress(&sourceSegment->addr);
-        accepted = UrmaLocalSegmentValid(localAddress, segmentBytes);
+        accepted = segmentBytes <= kUrmaMaxWqeTransferBytes && UrmaLocalSegmentValid(localAddress, segmentBytes);
         if (!accepted) {
             break;
         }
@@ -410,7 +410,7 @@ AICORE inline bool AppendUrmaGatherSimtPayloadQueues(
 AICORE inline bool AppendUrmaGatherSimtFinalizeQueues(
     const AsyncSession& session, __gm__ UrmaInfo* info, UrmaGatherRuntimeView& runtime,
     UrmaGatherSubmissionPlan& submissionPlan, __ubuf__ UrmaGatherSimtScratch* scratch, uint32_t qpCount,
-    UrmaCqePolicy cqePolicy, uint32_t queueLimit)
+    UrmaCqePolicy cqePolicy, uint32_t queueLimit, uint32_t peerScope)
 {
     if (cqePolicy == UrmaCqePolicy::Final) {
         for (uint32_t stageIndex = 0U; stageIndex < info->gatherQueueStageCapacity; ++stageIndex) {
@@ -421,7 +421,7 @@ AICORE inline bool AppendUrmaGatherSimtFinalizeQueues(
                 hasPayload = hasPayload || (active->stageKey == stageIndex + 1U && active->sqeCount != 0U);
             }
             if (queueStage->initialized == 0U || queueStage->state != UrmaGatherQueueState::OpenNoCqePrefix ||
-                hasPayload) {
+                hasPayload || !UrmaGatherStageInPeerScope(session, info, stageIndex, peerScope)) {
                 continue;
             }
             if (submissionPlan.queueCount >= queueLimit) {
@@ -454,7 +454,7 @@ AICORE inline bool TryBuildUrmaGatherSimtPlan(
     __gm__ const RemoteDescriptor* destinations, uint32_t destinationCount,
     __gm__ const LocalDescriptor* sourceSegments, uint32_t sourceSegmentCount, const AsyncSession& session,
     UrmaGatherRuntimeView& runtime, UrmaGatherSubmissionPlan& submissionPlan, __ubuf__ UrmaGatherSimtScratch* scratch,
-    uint32_t& chunkSize, bool splitPath)
+    uint32_t& chunkSize, bool splitPath, uint32_t peerScope)
 {
     __gm__ UrmaInfo* info = reinterpret_cast<__gm__ UrmaInfo*>(session.contextGm);
     const uint32_t qpCount = session.cfg.urma.qpCount;
@@ -496,10 +496,9 @@ AICORE inline bool TryBuildUrmaGatherSimtPlan(
     }
 
     if (!AppendUrmaGatherSimtFinalizeQueues(
-            session, info, runtime, submissionPlan, scratch, qpCount, cqePolicy, queueLimit)) {
+            session, info, runtime, submissionPlan, scratch, qpCount, cqePolicy, queueLimit, peerScope)) {
         return false;
     }
-    submissionPlan.nextWqeSeq = session.rt.urma.nextWqeSeq + submissionPlan.payloadSqeCount;
     return true;
 }
 } // namespace detail

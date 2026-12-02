@@ -30,7 +30,7 @@ Data flow:
     - `DmaEngine::RDMA`: Currently supports A2/A3 with on-board RoCE and Ascend950 with HNS1825 NICs connected through the UB interconnect.
 
 > **Important (layout constraint)**
-> Tensor transfers require flat, contiguous logical 1D layouts for both source and destination.
+> Contiguous tensor overloads currently support **only flat contiguous logical 1D tensors**; non-1D or non-contiguous layouts are not supported. The URMA Gather overload still writes one contiguous remote address, while its local sources may be multiple segments.
 
 
 ## C++ Intrinsic
@@ -59,21 +59,20 @@ PTO_INST AsyncEvent TPUT_ASYNC(GlobalDstData &dstGlobalData, GlobalSrcData &srcG
 ```cpp
 template <DmaEngine engine = DmaEngine::URMA, typename... WaitEvents>
 PTO_INST AsyncEvent TPUT_ASYNC(
-    __gm__ const GatherDestination *destinations,
-    uint32_t destinationCount,
-    __gm__ const GatherSegment *sourceSegments,
-    uint32_t sourceSegmentCount,
+    __gm__ uint8_t *dst,
+    __gm__ const GatherSegment *segs,
+    uint32_t segCount,
     const AsyncSession &session,
+    uint32_t peer,
     WaitEvents &... events);
 ```
 
-This overload gathers non-contiguous local GM segments into one or more contiguous remote ranges and
-supports only `DmaEngine::URMA`. Each destination descriptor carries its own `peer`, so one call may
-target multiple ranks and still returns a single `AsyncEvent`. Validation or resource-reservation
-failure returns a failed event, whose `Wait` and `Test` return `false`. Judge the outcome by the
-return value of `Wait` or `Test`, not by `event.valid()`: a failed event and an empty call both have
-`valid() == false`, while a non-empty `NoCqe` event has `valid() == true` but its `Wait` and `Test`
-always return `false` and it must be confirmed by a later `Final` call.
+This overload gathers non-contiguous local GM segments into one contiguous remote range and supports
+only `DmaEngine::URMA`. Validation or resource-reservation failure returns a failed event, whose
+`Wait` and `Test` return `false`. Judge the outcome by the return value of `Wait` or `Test`, not by
+`event.valid()`: a failed event and an empty call both have `valid() == false`, while a non-empty
+`NoCqe` event has `valid() == true` but its `Wait` and `Test` always return `false` and it must be
+confirmed by a later `Final` call.
 
 `AsyncSession` is an engine-agnostic session object. Build once with
 `BuildAsyncSession<engine>()`, then pass to all async calls and event waits.
@@ -145,8 +144,8 @@ PTO_INTERNAL bool BuildAsyncSession(__gm__ uint8_t *workspace,
 | `destRankId` | Remote PE rank id used by the contiguous-tensor overload. |
 | `session` | Output `AsyncSession` object. |
 
-The contiguous-tensor overload uses the builder that takes `destRankId`; the Gather overload uses the
-rank-independent builder, where each `GatherDestination::peer` names its own target rank.
+The contiguous tensor overload without `peer` uses the builder that takes `destRankId`. The
+contiguous tensor and Gather overloads with `peer` can use the rank-independent builder.
 
 Contiguous transfers do not require `scratchTile`, because polling uses `ld_dev`/`st_dev` hardware
 intrinsics directly. The Gather SIMT path needs at least `sizeof(urma::UrmaGatherSimtScratch)` bytes
@@ -219,35 +218,28 @@ struct GatherSegment {
     __gm__ const uint8_t *addr;  // start of a local GM segment
     uint32_t length;             // length in bytes
 };
-
-struct GatherDestination {
-    __gm__ uint8_t *addr;        // start of a contiguous remote range
-    uint32_t segCount;           // number of source segments consumed
-    uint32_t peer;               // destination rank
-};
 ```
 
-Entries in `destinations` consume consecutive entries from `sourceSegments` in index order. If
-the destination `segCount` values are 2 and 1:
+`segs` are concatenated into the contiguous remote range at `dst`, in array order:
 
 ```text
-destinations[0] <- sourceSegments[0], sourceSegments[1]
-destinations[1] <- sourceSegments[2]
+dst <- segs[0], segs[1], ..., segs[segCount - 1]
 ```
 
-The descriptors must therefore satisfy `sum(destinations[i].segCount) == sourceSegmentCount`.
+The remote length is the sum of the segment `length` fields. The only target rank is the `peer`
+argument.
 
 ## URMA Gather Completion Policies
 
 Submission timing follows `submitMode` and `batchSize` as described in
-[Batch Submission](#batch-submission), except that a Gather batch is not restricted to a single
-destination rank. Completion-notification granularity is controlled separately by
-`session.cfg.urma.cqePolicy`, which defaults to `OneCqe`.
+[Batch Submission](#batch-submission).
+Completion-notification granularity is controlled separately by `session.cfg.urma.cqePolicy`, which
+defaults to `OneCqe`.
 
 | `UrmaCqePolicy` | Behavior |
 |---|---|
 | `OneCqe` | Keep full completion notifications for this operation; the returned event supports `Wait`/`Test`. The default. |
-| `Final` | Reduce completion-notification overhead; the returned event supports `Wait`/`Test` and also covers preceding unconfirmed `NoCqe` operations. |
+| `Final` | Reduce completion-notification overhead. The returned event supports `Wait`/`Test` and covers preceding unconfirmed `NoCqe` operations for the selected peer on non-shared jetties or across the session’s shared jetties. |
 | `NoCqe` | Do not request a completion notification. An event returned by a non-empty call does not support `Wait`/`Test` and must be confirmed by a later `Final`. |
 
 ## Constraints
@@ -260,15 +252,13 @@ Contiguous tensor overload:
 
 URMA Gather overload:
 
-- `destinations` and `sourceSegments` reside in GM; a nonzero count requires a non-null pointer
-- Each source segment has a non-null `addr` and `0 < length <= 256MB`. Source segments are never split; a segment larger than 256MB makes the call return a failed event
-- Local source segments may use readable device GM outside the local MR. Each remote destination range must lie within the peer's MR registered during host initialization, or the call returns a failed event
-- Source segments of one destination are packed into SQEs of at most 12 segments and at most 256MB each; longer destinations are submitted as multiple SQEs automatically
-- Every `peer` is less than the host-configured rank count
-- `sum(destinations[i].segCount) == sourceSegmentCount`
-- Do not mix an unfinished contiguous-tensor batch with a Gather batch in one session
+- If `segCount` is nonzero, `dst` and `segs` must be non-null and `segs` must reside in GM
+- Each source segment has a non-null `addr` and `length > 0`
+- `peer` must be less than the rank count configured by the host
+- Finish a contiguous tensor PUT batch before starting a Gather PUT batch on the same jetties
+- Source segments may use readable device GM outside the local MR. The remote range `[dst, dst + sum(length))` must lie within the peer’s registered MR, or the call returns a failed event
 - Do not use one session concurrently from multiple execution flows; each AIV must build its own session
-- Keep descriptor arrays valid while the call reads them, and source/destination data alive until the associated event completes
+- Keep the descriptor array valid while the call reads it, and keep source and destination data alive until the associated event completes
 
 General constraints:
 
@@ -315,14 +305,15 @@ one operation at a time.
 
 | `AsyncSubmitMode` | Meaning |
 |---|---|
-| `IMMEDIATE` | Submit this transfer immediately. A staged batch, if any, is submitted first. |
+| `IMMEDIATE` | Submit this transfer immediately. Paths that support batching also submit staged operations for the applicable queues. |
 | `DEFER` | Stage this transfer; submit automatically once the staged count reaches `batchSize`. |
 | `DEFER_AND_SUBMIT` | Stage this transfer and submit the whole batch immediately. |
 
 - Batching is supported only by `TPUT_ASYNC<SDMA>` on A2/A3 and `TPUT_ASYNC<URMA>` on Ascend 950; other paths ignore `submitMode`.
 - `batchSize` of 0 disables batching; using a non-`IMMEDIATE` mode then returns a failed event.
-- All operations in one URMA batch must target the same rank, otherwise a failed event is returned.
-- `TGET_ASYNC` and `TPUT_ASYNC_NOTIFY` do not join a batch, but they do submit any batch already staged on the same session.
+- A contiguous URMA tensor PUT batch targets one `peer`. A2/A3 SDMA and contiguous URMA tensor PUT submit the applicable staged batch first in `IMMEDIATE` mode.
+- Gather PUT counts and submits operations across a peer’s non-shared jetties. In shared mode, each jetty counts its own calls and can stage operations for different peers. `DEFER_AND_SUBMIT` submits staged operations on all shared jetties in the session.
+- Contiguous URMA `TGET_ASYNC` can batch its reads. It first submits a contiguous tensor PUT batch staged on the same jetties. See [TGET_ASYNC batch submission](TGET_ASYNC.md#batch-submission). `TPUT_ASYNC_NOTIFY` also submits a contiguous tensor PUT batch on the same jetties first. With non-shared jetties, batches for other peers stay staged.
 - Wait on the event returned by the submitting call; an intermediate event returned during the `DEFER` stage does not mean the batch has been submitted.
 
 ```cpp
@@ -343,17 +334,11 @@ auto event = comm::TPUT_ASYNC(dst1, src1, session);   // staged, then the whole 
 ## Completion Semantics (Quiet Semantics)
 
 - **SDMA**: Each `TPUT_ASYNC` submits data-transfer SQEs and flag SQEs that mark completion of that operation. `Wait` or `Test` on its returned event polls the corresponding flags to determine whether that `TPUT_ASYNC` has completed; completion also guarantees that all earlier SDMA operations in the same session have completed.
-- **URMA contiguous tensor overload**: `TPUT_ASYNC` submits an RDMA WRITE WQE and rings the doorbell immediately. `Wait` polls the Completion Queue (CQ) until all expected CQEs have been consumed.
+- **URMA contiguous tensor overload**: Submission follows `submitMode`. `Wait` waits for the selected peer’s writes covered by the event.
 - **URMA Gather overload**: `submitMode` controls submission, and `cqePolicy` controls completion semantics. Events returned with `OneCqe` or `Final` support waiting. A non-empty `NoCqe` event does not; use a later `Final` to confirm completion.
 - **RDMA**: `TPUT_ASYNC` submits an RDMA WRITE WQE to the queue selected by `peer`. Completion is tracked independently for each peer/queue.
 
-`event.Wait(session)` waits for the operations covered by that event. A `true` return confirms completion of the covered writes; it does not guarantee completion of operations on other queues or submitted after that event.
-
-For RDMA operations on different peers or QPs, wait for the last event of each queue using the session that issued it.
-
-The Gather overload follows its CQE policy instead: never wait on a non-empty `NoCqe` event, and use a later `Final` to confirm the preceding `NoCqe` operations in the session.
-
-The asynchronous SDMA path uses 64 completion-flag slots; submission waits before reusing a slot that is still in use. URMA and RDMA outstanding operations are limited by their respective queue capacities.
+`event.Wait(session)` waits for the operations covered by that event. For non-shared URMA, wait on each peer’s event separately. For RDMA operations on different peers or QPs, wait for the last event of each queue using the session that issued it.
 
 ## SDMA Concurrency and Session Ownership
 
@@ -465,8 +450,8 @@ __global__ AICORE void SimplePutUrma(__gm__ T *remoteDst, __gm__ T *localSrc,
 
 ### URMA Gather Example (NPU_ARCH 3510)
 
-This example concatenates four non-contiguous local segments into two contiguous remote ranges.
-The destinations may belong to different ranks:
+This example concatenates four local GM segments into one contiguous remote address. `peer` selects
+the target rank:
 
 ```cpp
 #include <pto/comm/pto_comm_inst.hpp>
@@ -474,21 +459,16 @@ The destinations may belong to different ranks:
 using namespace pto;
 
 __global__ AICORE void GatherPutUrma(
-    __gm__ uint8_t *remote0, __gm__ uint8_t *remote1,
+    __gm__ uint8_t *remote,
     __gm__ const uint8_t *local0, __gm__ const uint8_t *local1,
     __gm__ const uint8_t *local2, __gm__ const uint8_t *local3,
-    __gm__ comm::GatherDestination *dsts, __gm__ comm::GatherSegment *segs,
-    __gm__ uint8_t *urmaWorkspace, uint32_t peer0, uint32_t peer1)
+    __gm__ comm::GatherSegment *segs,
+    __gm__ uint8_t *urmaWorkspace, uint32_t peer)
 {
-    dsts[0] = {remote0, 2, peer0};
-    dsts[1] = {remote1, 2, peer1};
-
     segs[0] = {local0, 4096};
     segs[1] = {local1, 1024};
     segs[2] = {local2, 2048};
     segs[3] = {local3, 3072};
-    comm::urma::DcciCachelines(
-        reinterpret_cast<__gm__ uint8_t *>(dsts), 2 * sizeof(comm::GatherDestination));
     comm::urma::DcciCachelines(
         reinterpret_cast<__gm__ uint8_t *>(segs), 4 * sizeof(comm::GatherSegment));
     dsb(DSB_DDR);
@@ -503,14 +483,14 @@ __global__ AICORE void GatherPutUrma(
     }
     session.cfg.urma.cqePolicy = comm::urma::UrmaCqePolicy::Final;
 
-    auto event = comm::TPUT_ASYNC<comm::DmaEngine::URMA>(dsts, 2, segs, 4, session);
+    auto event = comm::TPUT_ASYNC<comm::DmaEngine::URMA>(remote, segs, 4, session, peer);
     (void)event.Wait(session);
 }
 ```
 
-On completion, `remote0` contains `local0` followed by `local1`, while `remote1` contains `local2`
-followed by `local3`. After writing descriptors, the execution flow that submits the session must
-clean their cache lines and issue `dsb(DSB_DDR)` so they are visible before URMA reads them.
+On completion, `remote` contains `local0`, `local1`, `local2`, and `local3` in that order. After
+writing the descriptors, the execution flow that submits the session must clean their cache lines and
+issue `dsb(DSB_DDR)` so they are visible before URMA reads them.
 
 ### URMA Gather Deferred Submission with a NoCqe Prefix
 
@@ -522,15 +502,14 @@ session.submitMode = comm::AsyncSubmitMode::DEFER;
 session.batchSize = 4;
 session.cfg.urma.cqePolicy = comm::urma::UrmaCqePolicy::NoCqe;
 
-auto noCqeEvent = comm::TPUT_ASYNC<comm::DmaEngine::URMA>(dsts, 2, segs, 4, session);
+auto noCqeEvent = comm::TPUT_ASYNC<comm::DmaEngine::URMA>(dst, segs, 4, session, peer);
 // Do not call Wait/Test on a non-empty NoCqe event.
 
 session.submitMode = comm::AsyncSubmitMode::DEFER_AND_SUBMIT;
 session.cfg.urma.cqePolicy = comm::urma::UrmaCqePolicy::Final;
 auto finalEvent = comm::TPUT_ASYNC<comm::DmaEngine::URMA>(
-    nullptr, 0, nullptr, 0, session);
+    nullptr, nullptr, 0, session, peer);
 (void)finalEvent.Wait(session);
 ```
 
-`DEFER` automatically submits accumulated operations according to `batchSize`. Set `batchSize`
-to `UINT32_MAX` when submission should occur only through an explicit `DEFER_AND_SUBMIT` call.
+Set `batchSize` to `UINT32_MAX` to avoid threshold-triggered submission, then use `DEFER_AND_SUBMIT`. Queue pressure can still trigger an earlier submission.

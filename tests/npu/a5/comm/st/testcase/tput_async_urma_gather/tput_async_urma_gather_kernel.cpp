@@ -28,19 +28,70 @@ using UrmaGatherScratchTile = pto::Tile<pto::TileType::Vec, uint8_t, 1, sizeof(p
 // TPUT_ASYNC gather via URMA — device kernels.
 // ============================================================================
 
+// One remote address. Layout matches urma::detail::UrmaGatherTarget so engine tests can
+// submit a descriptor array through SubmitUrmaGather.
+struct GatherPutTarget {
+    __gm__ uint8_t* addr;
+    uint32_t segCount;
+    uint32_t peer;
+};
+static_assert(sizeof(GatherPutTarget) == 16U, "gather PUT target layout");
+
 #ifdef PTO_URMA_SUPPORTED
 __global__ AICORE void TPutAsyncUrmaRawGatherCompileKernel(
-    __gm__ const pto::comm::GatherDestination* destinations, uint32_t destinationCount,
-    __gm__ const pto::comm::GatherSegment* sourceSegments, uint32_t sourceSegmentCount, __gm__ uint8_t* urmaWorkspace)
+    __gm__ uint8_t* dst, __gm__ const pto::comm::GatherSegment* segs, uint32_t segCount, uint32_t peer,
+    __gm__ uint8_t* urmaWorkspace)
 {
     UrmaGatherScratchTile scratchTile;
     TASSIGN(scratchTile, 0x0);
     pto::comm::AsyncSession session;
     if (pto::comm::BuildAsyncSession<pto::comm::DmaEngine::URMA>(urmaWorkspace, scratchTile, session)) {
-        auto event = pto::comm::TPUT_ASYNC<pto::comm::DmaEngine::URMA>(
-            destinations, destinationCount, sourceSegments, sourceSegmentCount, session);
+        auto event = pto::comm::TPUT_ASYNC<pto::comm::DmaEngine::URMA>(dst, segs, segCount, session, peer);
         (void)event.Wait(session);
     }
+}
+
+// One public TPUT_ASYNC per remote address. Earlier OneCqe/Final events are waited here so the
+// returned event is the last one the caller waits. NoCqe events stay unwaited.
+AICORE pto::comm::AsyncEvent SubmitGatherTargets(
+    __gm__ const GatherPutTarget* targets, uint32_t targetCount, __gm__ const pto::comm::GatherSegment* segments,
+    uint32_t /*segmentCount*/, const pto::comm::AsyncSession& session)
+{
+    if (targetCount == 0U) {
+        return pto::comm::TPUT_ASYNC<pto::comm::DmaEngine::URMA>(nullptr, nullptr, 0U, session, 0U);
+    }
+    const bool waitEarlier = session.cfg.urma.cqePolicy != pto::comm::urma::UrmaCqePolicy::NoCqe;
+    pto::comm::AsyncEvent event{};
+    uint32_t cursor = 0U;
+    for (uint32_t index = 0U; index < targetCount; ++index) {
+        event = pto::comm::TPUT_ASYNC<pto::comm::DmaEngine::URMA>(
+            targets[index].addr, segments + cursor, targets[index].segCount, session, targets[index].peer);
+        if (event.postFailed) {
+            return event;
+        }
+        cursor += targets[index].segCount;
+        if (waitEarlier && index + 1U < targetCount && !event.Wait(session)) {
+            return pto::comm::AsyncEvent::Failed(pto::comm::DmaEngine::URMA);
+        }
+    }
+    return event;
+}
+
+// Engine entry that still posts several remote addresses in one submission. Ring, slot-reuse,
+// and multi-AIV checks depend on that single event.
+AICORE pto::comm::AsyncEvent SubmitGatherEngine(
+    __gm__ const GatherPutTarget* targets, uint32_t targetCount, __gm__ const pto::comm::GatherSegment* segments,
+    uint32_t segmentCount, const pto::comm::AsyncSession& session)
+{
+    pto::comm::urma::detail::UrmaGatherRuntimeView runtime{};
+    if (!pto::comm::urma::detail::GetUrmaGatherRuntime(session, runtime)) {
+        return pto::comm::AsyncEvent::Failed(pto::comm::DmaEngine::URMA);
+    }
+    pto::comm::urma::detail::UrmaRawGatherDestinationList destinations{
+        reinterpret_cast<__gm__ const pto::comm::urma::detail::UrmaGatherTarget*>(targets)};
+    pto::comm::urma::detail::UrmaRawGatherSourceSegmentList sources{segments};
+    return pto::comm::urma::detail::SubmitUrmaGather(
+        destinations, targetCount, sources, segmentCount, session, runtime);
 }
 
 #endif
@@ -61,7 +112,7 @@ __global__ AICORE void TPutAsyncUrmaGatherKernel(
 {
     pipe_barrier(PIPE_ALL);
 #ifdef PTO_URMA_SUPPORTED
-    static_assert(sizeof(pto::comm::GatherDestination) == 16U);
+    static_assert(sizeof(GatherPutTarget) == 16U);
     static_assert(sizeof(pto::comm::GatherSegment) == 16U);
     if (rank == rootRank && rankCount <= static_cast<int>(kGatherMaxRanks)) {
         __gm__ int32_t* status = reinterpret_cast<__gm__ int32_t*>(localBuffer);
@@ -74,8 +125,7 @@ __global__ AICORE void TPutAsyncUrmaGatherKernel(
             return;
         }
 
-        __gm__ auto* destinations =
-            reinterpret_cast<__gm__ pto::comm::GatherDestination*>(localBuffer + kGatherDestinationOffset);
+        __gm__ auto* destinations = reinterpret_cast<__gm__ GatherPutTarget*>(localBuffer + kGatherDestinationOffset);
         __gm__ auto* sourceSegments =
             reinterpret_cast<__gm__ pto::comm::GatherSegment*>(localBuffer + kGatherSourceSegmentOffset);
         __gm__ const uint8_t* hidden = localBuffer + kGatherPayloadOffset;
@@ -97,13 +147,13 @@ __global__ AICORE void TPutAsyncUrmaGatherKernel(
             ++destinationIndex;
         }
         pto::comm::urma::DcciCachelines(
-            reinterpret_cast<__gm__ uint8_t*>(destinations), destinationIndex * sizeof(pto::comm::GatherDestination));
+            reinterpret_cast<__gm__ uint8_t*>(destinations), destinationIndex * sizeof(GatherPutTarget));
         pto::comm::urma::DcciCachelines(
             reinterpret_cast<__gm__ uint8_t*>(sourceSegments),
             2U * destinationIndex * sizeof(pto::comm::GatherSegment));
         dsb(DSB_DDR);
-        auto event = pto::comm::TPUT_ASYNC<pto::comm::DmaEngine::URMA>(
-            destinations, destinationIndex, sourceSegments, 2U * destinationIndex, session);
+        auto event =
+            SubmitGatherTargets(destinations, destinationIndex, sourceSegments, 2U * destinationIndex, session);
         status[0] = !event.valid() ? -2 : (!event.Wait(session) ? -3 : 1);
     }
 #endif
@@ -187,8 +237,7 @@ __global__ AICORE void TPutAsyncUrmaGatherMixedKernel(
             return;
         }
 
-        __gm__ auto* destinations =
-            reinterpret_cast<__gm__ pto::comm::GatherDestination*>(localBuffer + kMixedDestinationOffset);
+        __gm__ auto* destinations = reinterpret_cast<__gm__ GatherPutTarget*>(localBuffer + kMixedDestinationOffset);
         __gm__ auto* sourceSegments =
             reinterpret_cast<__gm__ pto::comm::GatherSegment*>(localBuffer + kMixedSourceSegmentOffset);
         __gm__ const uint8_t* hidden = localBuffer + kMixedPayloadOffset;
@@ -223,12 +272,11 @@ __global__ AICORE void TPutAsyncUrmaGatherMixedKernel(
             ++segmentIndex;
         }
         pto::comm::urma::DcciCachelines(
-            reinterpret_cast<__gm__ uint8_t*>(destinations), destinationIndex * sizeof(pto::comm::GatherDestination));
+            reinterpret_cast<__gm__ uint8_t*>(destinations), destinationIndex * sizeof(GatherPutTarget));
         pto::comm::urma::DcciCachelines(
             reinterpret_cast<__gm__ uint8_t*>(sourceSegments), segmentIndex * sizeof(pto::comm::GatherSegment));
         dsb(DSB_DDR);
-        auto event = pto::comm::TPUT_ASYNC<pto::comm::DmaEngine::URMA>(
-            destinations, destinationIndex, sourceSegments, segmentIndex, session);
+        auto event = SubmitGatherTargets(destinations, destinationIndex, sourceSegments, segmentIndex, session);
         status[0] = !event.valid() ? -2 : (!event.Wait(session) ? -3 : 1);
     }
 #endif
@@ -346,8 +394,7 @@ __global__ AICORE void TPutAsyncUrmaGatherShapedKernel(
             return;
         }
 
-        __gm__ auto* destinations =
-            reinterpret_cast<__gm__ pto::comm::GatherDestination*>(localBuffer + kShapedDestinationOffset);
+        __gm__ auto* destinations = reinterpret_cast<__gm__ GatherPutTarget*>(localBuffer + kShapedDestinationOffset);
         __gm__ auto* sourceSegments =
             reinterpret_cast<__gm__ pto::comm::GatherSegment*>(localBuffer + kShapedSourceSegmentOffset);
         __gm__ const uint8_t* payload = localBuffer + kShapedPayloadOffset;
@@ -374,12 +421,11 @@ __global__ AICORE void TPutAsyncUrmaGatherShapedKernel(
             }
         }
         pto::comm::urma::DcciCachelines(
-            reinterpret_cast<__gm__ uint8_t*>(destinations), destinationIndex * sizeof(pto::comm::GatherDestination));
+            reinterpret_cast<__gm__ uint8_t*>(destinations), destinationIndex * sizeof(GatherPutTarget));
         pto::comm::urma::DcciCachelines(
             reinterpret_cast<__gm__ uint8_t*>(sourceSegments), segmentIndex * sizeof(pto::comm::GatherSegment));
         dsb(DSB_DDR);
-        auto event = pto::comm::TPUT_ASYNC<pto::comm::DmaEngine::URMA>(
-            destinations, destinationIndex, sourceSegments, segmentIndex, session);
+        auto event = SubmitGatherTargets(destinations, destinationIndex, sourceSegments, segmentIndex, session);
         status[0] = !event.valid() ? -2 : (!event.Wait(session) ? -3 : 1);
     }
 #endif
@@ -551,7 +597,7 @@ __global__ AICORE void TPutAsyncUrmaGatherSubmitModeKernel(
 
         constexpr uint32_t kTargetPeer = 1U;
         __gm__ auto* destinations =
-            reinterpret_cast<__gm__ pto::comm::GatherDestination*>(localBuffer + kSubmitModeDestinationOffset);
+            reinterpret_cast<__gm__ GatherPutTarget*>(localBuffer + kSubmitModeDestinationOffset);
         __gm__ auto* sourceSegments =
             reinterpret_cast<__gm__ pto::comm::GatherSegment*>(localBuffer + kSubmitModeSourceSegmentOffset);
         __gm__ const uint8_t* payload = localBuffer + kSubmitModePayloadOffset;
@@ -564,8 +610,7 @@ __global__ AICORE void TPutAsyncUrmaGatherSubmitModeKernel(
             sourceSegments[operation].addr = payload + operation * 32U;
             sourceSegments[operation].length = 32U;
         }
-        pto::comm::urma::DcciCachelines(
-            reinterpret_cast<__gm__ uint8_t*>(destinations), 2U * sizeof(pto::comm::GatherDestination));
+        pto::comm::urma::DcciCachelines(reinterpret_cast<__gm__ uint8_t*>(destinations), 2U * sizeof(GatherPutTarget));
         pto::comm::urma::DcciCachelines(
             reinterpret_cast<__gm__ uint8_t*>(sourceSegments), 2U * sizeof(pto::comm::GatherSegment));
         dsb(DSB_DDR);
@@ -581,8 +626,7 @@ __global__ AICORE void TPutAsyncUrmaGatherSubmitModeKernel(
             scenario == 2U ? pto::comm::urma::UrmaCqePolicy::Final : pto::comm::urma::UrmaCqePolicy::OneCqe;
         session.batchSize = scenario == 0U ? 2U : UINT32_MAX;
         session.submitMode = pto::comm::AsyncSubmitMode::DEFER;
-        pto::comm::AsyncEvent first =
-            pto::comm::TPUT_ASYNC<pto::comm::DmaEngine::URMA>(destinations, 1U, sourceSegments, 1U, session);
+        pto::comm::AsyncEvent first = SubmitGatherTargets(destinations, 1U, sourceSegments, 1U, session);
         if (!first.valid() || ld_dev(reinterpret_cast<__gm__ uint32_t*>(queue0->headAddr), 0) != initialHead0) {
             status[0] = -3;
             pipe_barrier(PIPE_ALL);
@@ -605,8 +649,7 @@ __global__ AICORE void TPutAsyncUrmaGatherSubmitModeKernel(
 
         session.submitMode =
             scenario == 0U ? pto::comm::AsyncSubmitMode::DEFER : pto::comm::AsyncSubmitMode::DEFER_AND_SUBMIT;
-        pto::comm::AsyncEvent second =
-            pto::comm::TPUT_ASYNC<pto::comm::DmaEngine::URMA>(destinations + 1U, 1U, sourceSegments + 1U, 1U, session);
+        pto::comm::AsyncEvent second = SubmitGatherTargets(destinations + 1U, 1U, sourceSegments + 1U, 1U, session);
         const uint32_t publishedHead0 = ld_dev(reinterpret_cast<__gm__ uint32_t*>(queue0->headAddr), 0);
         const uint32_t publishedHead1 = ld_dev(reinterpret_cast<__gm__ uint32_t*>(queue1->headAddr), 0);
         const bool headsPublished = scenario == 0U ? publishedHead0 != initialHead0 :
@@ -733,7 +776,7 @@ __global__ AICORE void TPutAsyncUrmaGatherSlotReuseKernel(
 
         constexpr uint32_t kTargetPeer = 1U;
         __gm__ auto* destinations =
-            reinterpret_cast<__gm__ pto::comm::GatherDestination*>(localBuffer + kSlotReuseDestinationOffset);
+            reinterpret_cast<__gm__ GatherPutTarget*>(localBuffer + kSlotReuseDestinationOffset);
         __gm__ auto* sourceSegments =
             reinterpret_cast<__gm__ pto::comm::GatherSegment*>(localBuffer + kSlotReuseSourceSegmentOffset);
         __gm__ const uint8_t* payload = localBuffer + kSlotReusePayloadOffset;
@@ -747,8 +790,7 @@ __global__ AICORE void TPutAsyncUrmaGatherSlotReuseKernel(
             sourceSegments[index].length = kSlotReuseSegmentBytes;
         }
         pto::comm::urma::DcciCachelines(
-            reinterpret_cast<__gm__ uint8_t*>(destinations),
-            kSlotReuseDestinationCount * sizeof(pto::comm::GatherDestination));
+            reinterpret_cast<__gm__ uint8_t*>(destinations), kSlotReuseDestinationCount * sizeof(GatherPutTarget));
         pto::comm::urma::DcciCachelines(
             reinterpret_cast<__gm__ uint8_t*>(sourceSegments),
             kSlotReuseDestinationCount * sizeof(pto::comm::GatherSegment));
@@ -760,7 +802,7 @@ __global__ AICORE void TPutAsyncUrmaGatherSlotReuseKernel(
         uint64_t firstSlotAddress = 0U;
         uint32_t firstGeneration = 0U;
         for (uint32_t iteration = 0U; iteration < kSlotReuseIterationCount; ++iteration) {
-            pto::comm::AsyncEvent event = pto::comm::TPUT_ASYNC<pto::comm::DmaEngine::URMA>(
+            pto::comm::AsyncEvent event = SubmitGatherEngine(
                 destinations, kSlotReuseDestinationCount, sourceSegments, kSlotReuseDestinationCount, session);
             if (!event.valid() || event.urmaJettyCount != pto::comm::urma::kUrmaGatherSlotEvent) {
                 status[0] = -2;
@@ -916,8 +958,7 @@ __global__ AICORE void TPutAsyncUrmaGatherRingBoundaryKernel(
             return;
         }
 
-        __gm__ auto* destinations =
-            reinterpret_cast<__gm__ pto::comm::GatherDestination*>(localBuffer + kRingDestinationOffset);
+        __gm__ auto* destinations = reinterpret_cast<__gm__ GatherPutTarget*>(localBuffer + kRingDestinationOffset);
         __gm__ auto* sourceSegments =
             reinterpret_cast<__gm__ pto::comm::GatherSegment*>(localBuffer + kRingSourceSegmentOffset);
         __gm__ const uint8_t* payload = localBuffer + kRingPayloadOffset;
@@ -941,13 +982,12 @@ __global__ AICORE void TPutAsyncUrmaGatherRingBoundaryKernel(
             sourceSegments[index].length = kRingSegmentBytes;
         }
         pto::comm::urma::DcciCachelines(
-            reinterpret_cast<__gm__ uint8_t*>(destinations),
-            kRingRejectedDestinationCount * sizeof(pto::comm::GatherDestination));
+            reinterpret_cast<__gm__ uint8_t*>(destinations), kRingRejectedDestinationCount * sizeof(GatherPutTarget));
         pto::comm::urma::DcciCachelines(
             reinterpret_cast<__gm__ uint8_t*>(sourceSegments),
             kRingRejectedDestinationCount * sizeof(pto::comm::GatherSegment));
         dsb(DSB_DDR);
-        pto::comm::AsyncEvent exact = pto::comm::TPUT_ASYNC<pto::comm::DmaEngine::URMA>(
+        pto::comm::AsyncEvent exact = SubmitGatherEngine(
             destinations, kRingExactDestinationCount, sourceSegments, kRingExactDestinationCount, session);
         if (!exact.valid() || !exact.Wait(session) ||
             ld_dev(reinterpret_cast<__gm__ uint32_t*>(wq->headAddr), 0) != initialHead + kRingExactDestinationCount) {
@@ -957,7 +997,7 @@ __global__ AICORE void TPutAsyncUrmaGatherRingBoundaryKernel(
 
         // A depth-BB payload must fail before filling or publishing anything.
         const uint32_t headBeforeReject = ld_dev(reinterpret_cast<__gm__ uint32_t*>(wq->headAddr), 0);
-        pto::comm::AsyncEvent rejected = pto::comm::TPUT_ASYNC<pto::comm::DmaEngine::URMA>(
+        pto::comm::AsyncEvent rejected = SubmitGatherEngine(
             destinations, kRingRejectedDestinationCount, sourceSegments, kRingRejectedDestinationCount, session);
         if (rejected.valid() || ld_dev(reinterpret_cast<__gm__ uint32_t*>(wq->headAddr), 0) != headBeforeReject) {
             status[0] = -5;
@@ -973,14 +1013,13 @@ __global__ AICORE void TPutAsyncUrmaGatherRingBoundaryKernel(
             sourceSegments[segment].addr = payload + kScalarPayloadOffset + segment * kRingSegmentBytes;
             sourceSegments[segment].length = kRingSegmentBytes;
         }
-        pto::comm::urma::DcciCachelines(
-            reinterpret_cast<__gm__ uint8_t*>(destinations), sizeof(pto::comm::GatherDestination));
+        pto::comm::urma::DcciCachelines(reinterpret_cast<__gm__ uint8_t*>(destinations), sizeof(GatherPutTarget));
         pto::comm::urma::DcciCachelines(
             reinterpret_cast<__gm__ uint8_t*>(sourceSegments),
             kRingScalarSegmentCount * sizeof(pto::comm::GatherSegment));
         dsb(DSB_DDR);
-        pto::comm::AsyncEvent scalarCross = pto::comm::TPUT_ASYNC<pto::comm::DmaEngine::URMA>(
-            destinations, 1U, sourceSegments, kRingScalarSegmentCount, session);
+        pto::comm::AsyncEvent scalarCross =
+            SubmitGatherTargets(destinations, 1U, sourceSegments, kRingScalarSegmentCount, session);
         if (!scalarCross.valid() || !scalarCross.Wait(session) ||
             ld_dev(reinterpret_cast<__gm__ uint32_t*>(wq->headAddr), 0) != headBeforeReject + 4U) {
             status[0] = -6;
@@ -994,16 +1033,14 @@ __global__ AICORE void TPutAsyncUrmaGatherRingBoundaryKernel(
         destinations[0].segCount = 1U;
         sourceSegments[0].addr = payload + kProbePayloadOffset;
         sourceSegments[0].length = kRingSegmentBytes;
-        pto::comm::urma::DcciCachelines(
-            reinterpret_cast<__gm__ uint8_t*>(destinations), sizeof(pto::comm::GatherDestination));
+        pto::comm::urma::DcciCachelines(reinterpret_cast<__gm__ uint8_t*>(destinations), sizeof(GatherPutTarget));
         pto::comm::urma::DcciCachelines(
             reinterpret_cast<__gm__ uint8_t*>(sourceSegments), sizeof(pto::comm::GatherSegment));
         dsb(DSB_DDR);
         uint32_t currentHead = ld_dev(reinterpret_cast<__gm__ uint32_t*>(wq->headAddr), 0);
         const uint32_t advanceToRingEnd = (wq->depth - 1U - (currentHead & (wq->depth - 1U))) & (wq->depth - 1U);
         for (uint32_t step = 0U; step < advanceToRingEnd; ++step) {
-            pto::comm::AsyncEvent probe =
-                pto::comm::TPUT_ASYNC<pto::comm::DmaEngine::URMA>(destinations, 1U, sourceSegments, 1U, session);
+            pto::comm::AsyncEvent probe = SubmitGatherTargets(destinations, 1U, sourceSegments, 1U, session);
             if (!probe.valid() || !probe.Wait(session)) {
                 status[0] = -7;
                 return;
@@ -1027,13 +1064,12 @@ __global__ AICORE void TPutAsyncUrmaGatherRingBoundaryKernel(
             sourceSegments[index].length = kRingSegmentBytes;
         }
         pto::comm::urma::DcciCachelines(
-            reinterpret_cast<__gm__ uint8_t*>(destinations),
-            kRingSimtDestinationCount * sizeof(pto::comm::GatherDestination));
+            reinterpret_cast<__gm__ uint8_t*>(destinations), kRingSimtDestinationCount * sizeof(GatherPutTarget));
         pto::comm::urma::DcciCachelines(
             reinterpret_cast<__gm__ uint8_t*>(sourceSegments),
             kRingSimtDestinationCount * sizeof(pto::comm::GatherSegment));
         dsb(DSB_DDR);
-        pto::comm::AsyncEvent simtCross = pto::comm::TPUT_ASYNC<pto::comm::DmaEngine::URMA>(
+        pto::comm::AsyncEvent simtCross = SubmitGatherEngine(
             destinations, kRingSimtDestinationCount, sourceSegments, kRingSimtDestinationCount, session);
         if (!simtCross.valid() || !simtCross.Wait(session) ||
             ld_dev(reinterpret_cast<__gm__ uint32_t*>(wq->headAddr), 0) != currentHead + kRingSimtDestinationCount) {
@@ -1052,8 +1088,7 @@ __global__ AICORE void TPutAsyncUrmaGatherRingBoundaryKernel(
             sourceSegments[index].length = kRingSegmentBytes;
         }
         pto::comm::urma::DcciCachelines(
-            reinterpret_cast<__gm__ uint8_t*>(destinations),
-            kRingExactDestinationCount * sizeof(pto::comm::GatherDestination));
+            reinterpret_cast<__gm__ uint8_t*>(destinations), kRingExactDestinationCount * sizeof(GatherPutTarget));
         pto::comm::urma::DcciCachelines(
             reinterpret_cast<__gm__ uint8_t*>(sourceSegments),
             kRingExactDestinationCount * sizeof(pto::comm::GatherSegment));
@@ -1072,7 +1107,7 @@ __global__ AICORE void TPutAsyncUrmaGatherRingBoundaryKernel(
         for (uint32_t batch = 0U; batch < recoveryBatches; ++batch) {
             session.submitMode = batch + 1U == recoveryBatches ? pto::comm::AsyncSubmitMode::DEFER_AND_SUBMIT :
                                                                  pto::comm::AsyncSubmitMode::DEFER;
-            recoveryEvent = pto::comm::TPUT_ASYNC<pto::comm::DmaEngine::URMA>(
+            recoveryEvent = SubmitGatherEngine(
                 destinations, kRingExactDestinationCount, sourceSegments, kRingExactDestinationCount, session);
             if (!recoveryEvent.valid()) {
                 status[0] = -11;
@@ -1102,7 +1137,7 @@ __global__ AICORE void TPutAsyncUrmaGatherRingBoundaryKernel(
         const uint32_t noCqeStartHead = recoveryEndHead;
         const uint32_t noCqeStartCqe = recoveryEndCqe;
         for (uint32_t prefix = 0U; prefix < 2U; ++prefix) {
-            pto::comm::AsyncEvent noCqe = pto::comm::TPUT_ASYNC<pto::comm::DmaEngine::URMA>(
+            pto::comm::AsyncEvent noCqe = SubmitGatherEngine(
                 destinations, kRingExactDestinationCount, sourceSegments, kRingExactDestinationCount, session);
             if (!noCqe.valid() || noCqe.Wait(session)) {
                 status[0] = -14;
@@ -1113,14 +1148,12 @@ __global__ AICORE void TPutAsyncUrmaGatherRingBoundaryKernel(
         destinations[0].segCount = 1U;
         sourceSegments[0].addr = payload + kProbePayloadOffset;
         sourceSegments[0].length = kRingSegmentBytes;
-        pto::comm::urma::DcciCachelines(
-            reinterpret_cast<__gm__ uint8_t*>(destinations), sizeof(pto::comm::GatherDestination));
+        pto::comm::urma::DcciCachelines(reinterpret_cast<__gm__ uint8_t*>(destinations), sizeof(GatherPutTarget));
         pto::comm::urma::DcciCachelines(
             reinterpret_cast<__gm__ uint8_t*>(sourceSegments), sizeof(pto::comm::GatherSegment));
         dsb(DSB_DDR);
         session.cfg.urma.cqePolicy = pto::comm::urma::UrmaCqePolicy::Final;
-        pto::comm::AsyncEvent finalEvent =
-            pto::comm::TPUT_ASYNC<pto::comm::DmaEngine::URMA>(destinations, 1U, sourceSegments, 1U, session);
+        pto::comm::AsyncEvent finalEvent = SubmitGatherTargets(destinations, 1U, sourceSegments, 1U, session);
         if (!finalEvent.valid() || !finalEvent.Wait(session)) {
             status[0] = -15;
             return;
@@ -1244,7 +1277,7 @@ __global__ AICORE void TPutAsyncUrmaGatherMultiAivKernel(
         }
         constexpr uint32_t kTargetPeer = 1U;
         __gm__ auto* destinations =
-            reinterpret_cast<__gm__ pto::comm::GatherDestination*>(localBuffer + kMultiAivDestinationOffset) +
+            reinterpret_cast<__gm__ GatherPutTarget*>(localBuffer + kMultiAivDestinationOffset) +
             aiv * kMultiAivDestinations;
         __gm__ auto* sourceSegments =
             reinterpret_cast<__gm__ pto::comm::GatherSegment*>(localBuffer + kMultiAivSourceSegmentOffset) +
@@ -1262,14 +1295,13 @@ __global__ AICORE void TPutAsyncUrmaGatherMultiAivKernel(
             sourceSegments[destination].length = kMultiAivSegmentBytes;
         }
         pto::comm::urma::DcciCachelines(
-            reinterpret_cast<__gm__ uint8_t*>(destinations),
-            kMultiAivDestinations * sizeof(pto::comm::GatherDestination));
+            reinterpret_cast<__gm__ uint8_t*>(destinations), kMultiAivDestinations * sizeof(GatherPutTarget));
         pto::comm::urma::DcciCachelines(
             reinterpret_cast<__gm__ uint8_t*>(sourceSegments),
             kMultiAivDestinations * sizeof(pto::comm::GatherSegment));
         dsb(DSB_DDR);
-        pto::comm::AsyncEvent event = pto::comm::TPUT_ASYNC<pto::comm::DmaEngine::URMA>(
-            destinations, kMultiAivDestinations, sourceSegments, kMultiAivDestinations, session);
+        pto::comm::AsyncEvent event =
+            SubmitGatherEngine(destinations, kMultiAivDestinations, sourceSegments, kMultiAivDestinations, session);
         status[aiv * kMultiAivStatusStride + 1U] = static_cast<int32_t>(session.qpIdxBase);
         status[aiv * kMultiAivStatusStride + 2U] = static_cast<int32_t>(event.urmaJettyCount);
         status[aiv * kMultiAivStatusStride] =
@@ -1391,7 +1423,7 @@ __global__ AICORE void TPutAsyncUrmaGatherByteBoundaryKernel(
         }
         constexpr uint32_t kTargetPeer = 1U;
         __gm__ auto* destinations =
-            reinterpret_cast<__gm__ pto::comm::GatherDestination*>(localBuffer + kByteBoundaryDestinationOffset);
+            reinterpret_cast<__gm__ GatherPutTarget*>(localBuffer + kByteBoundaryDestinationOffset);
         __gm__ auto* sourceSegments =
             reinterpret_cast<__gm__ pto::comm::GatherSegment*>(localBuffer + kByteBoundarySourceSegmentOffset);
         __gm__ uint8_t* payload = localBuffer + kByteBoundaryPayloadOffset;
@@ -1411,14 +1443,13 @@ __global__ AICORE void TPutAsyncUrmaGatherByteBoundaryKernel(
             sourceSegments[first + 1U].length = kByteBoundaryHalfBytes;
         }
         pto::comm::urma::DcciCachelines(
-            reinterpret_cast<__gm__ uint8_t*>(destinations),
-            kByteBoundaryDestinationCount * sizeof(pto::comm::GatherDestination));
+            reinterpret_cast<__gm__ uint8_t*>(destinations), kByteBoundaryDestinationCount * sizeof(GatherPutTarget));
         pto::comm::urma::DcciCachelines(
             reinterpret_cast<__gm__ uint8_t*>(sourceSegments),
             kByteBoundaryDestinationCount * kByteBoundaryExactSegments * sizeof(pto::comm::GatherSegment));
         dsb(DSB_DDR);
         const uint32_t exactStartHead = ld_dev(reinterpret_cast<__gm__ uint32_t*>(wq->headAddr), 0);
-        pto::comm::AsyncEvent exact = pto::comm::TPUT_ASYNC<pto::comm::DmaEngine::URMA>(
+        pto::comm::AsyncEvent exact = SubmitGatherTargets(
             destinations, kByteBoundaryDestinationCount, sourceSegments,
             kByteBoundaryDestinationCount * kByteBoundaryExactSegments, session);
         const uint32_t exactEndHead = ld_dev(reinterpret_cast<__gm__ uint32_t*>(wq->headAddr), 0);
@@ -1447,14 +1478,13 @@ __global__ AICORE void TPutAsyncUrmaGatherByteBoundaryKernel(
             sourceSegments[first + 2U].length = kByteBoundaryTailBytes;
         }
         pto::comm::urma::DcciCachelines(
-            reinterpret_cast<__gm__ uint8_t*>(destinations),
-            kByteBoundaryDestinationCount * sizeof(pto::comm::GatherDestination));
+            reinterpret_cast<__gm__ uint8_t*>(destinations), kByteBoundaryDestinationCount * sizeof(GatherPutTarget));
         pto::comm::urma::DcciCachelines(
             reinterpret_cast<__gm__ uint8_t*>(sourceSegments),
             kByteBoundaryDestinationCount * kByteBoundarySplitSegments * sizeof(pto::comm::GatherSegment));
         dsb(DSB_DDR);
         const uint32_t splitStartHead = ld_dev(reinterpret_cast<__gm__ uint32_t*>(wq->headAddr), 0);
-        pto::comm::AsyncEvent split = pto::comm::TPUT_ASYNC<pto::comm::DmaEngine::URMA>(
+        pto::comm::AsyncEvent split = SubmitGatherTargets(
             destinations, kByteBoundaryDestinationCount, sourceSegments,
             kByteBoundaryDestinationCount * kByteBoundarySplitSegments, session);
         const uint32_t splitEndHead = ld_dev(reinterpret_cast<__gm__ uint32_t*>(wq->headAddr), 0);
@@ -1472,6 +1502,21 @@ __global__ AICORE void TPutAsyncUrmaGatherByteBoundaryKernel(
             return;
         }
 
+        payload[kByteBoundaryPayloadBytes - 1U] = 0x7BU;
+        sourceSegments[0].addr = payload;
+        sourceSegments[0].length = static_cast<uint32_t>(kByteBoundaryPayloadBytes);
+        pto::comm::urma::DcciCachelines(payload + kByteBoundaryPayloadBytes - 1U, 1U);
+        pto::comm::urma::DcciCachelines(
+            reinterpret_cast<__gm__ uint8_t*>(sourceSegments), sizeof(pto::comm::GatherSegment));
+        dsb(DSB_DDR);
+        auto oversized = pto::comm::TPUT_ASYNC<pto::comm::DmaEngine::URMA>(
+            destinations[0].addr, sourceSegments, 1U, session, kTargetPeer);
+        if (!oversized.Wait(session) ||
+            ld_dev(reinterpret_cast<__gm__ uint32_t*>(wq->headAddr), 0) != splitEndHead + 2U) {
+            status[0] = -33;
+            return;
+        }
+
         for (uint32_t destination = 0U; destination < kByteBoundaryDestinationCount; ++destination) {
             destinations[destination].addr =
                 reinterpret_cast<__gm__ uint8_t*>(remoteBase + kByteBoundaryInvalidReceiveOffset);
@@ -1480,14 +1525,13 @@ __global__ AICORE void TPutAsyncUrmaGatherByteBoundaryKernel(
             sourceSegments[destination].length = pto::comm::urma::kUrmaMaxWqeTransferBytes + 1U;
         }
         pto::comm::urma::DcciCachelines(
-            reinterpret_cast<__gm__ uint8_t*>(destinations),
-            kByteBoundaryDestinationCount * sizeof(pto::comm::GatherDestination));
+            reinterpret_cast<__gm__ uint8_t*>(destinations), kByteBoundaryDestinationCount * sizeof(GatherPutTarget));
         pto::comm::urma::DcciCachelines(
             reinterpret_cast<__gm__ uint8_t*>(sourceSegments),
             kByteBoundaryDestinationCount * sizeof(pto::comm::GatherSegment));
         dsb(DSB_DDR);
         const uint32_t invalidStartHead = ld_dev(reinterpret_cast<__gm__ uint32_t*>(wq->headAddr), 0);
-        pto::comm::AsyncEvent invalid = pto::comm::TPUT_ASYNC<pto::comm::DmaEngine::URMA>(
+        pto::comm::AsyncEvent invalid = SubmitGatherTargets(
             destinations, kByteBoundaryDestinationCount, sourceSegments, kByteBoundaryDestinationCount, session);
         if (invalid.valid() || ld_dev(reinterpret_cast<__gm__ uint32_t*>(wq->headAddr), 0) != invalidStartHead) {
             status[0] = -4;
@@ -1545,7 +1589,7 @@ bool RunPutAsyncUrmaGatherByteBoundaryKernel(
                           &value, sizeof(value),
                           static_cast<uint8_t*>(context.devBuf) + kByteBoundaryReceiveOffset + offsets[sample],
                           sizeof(value), ACL_MEMCPY_DEVICE_TO_HOST) == ACL_SUCCESS &&
-                      value == 0x5AU;
+                      value == (offsets[sample] == kByteBoundaryPayloadBytes - 1U ? 0x7BU : 0x5AU);
         }
         uint8_t invalidValue = 0U;
         success = success &&
@@ -1607,8 +1651,7 @@ __global__ AICORE void TPutAsyncUrmaGatherPerfKernel(
             return;
         }
 
-        __gm__ auto* destinations =
-            reinterpret_cast<__gm__ pto::comm::GatherDestination*>(localBuffer + kPerfDestinationOffset);
+        __gm__ auto* destinations = reinterpret_cast<__gm__ GatherPutTarget*>(localBuffer + kPerfDestinationOffset);
         __gm__ auto* sourceSegments =
             reinterpret_cast<__gm__ pto::comm::GatherSegment*>(localBuffer + kPerfSourceSegmentOffset);
         __gm__ const uint8_t* payload = localBuffer + kPerfPayloadOffset;
@@ -1631,8 +1674,7 @@ __global__ AICORE void TPutAsyncUrmaGatherPerfKernel(
             }
         }
         pto::comm::urma::DcciCachelines(
-            reinterpret_cast<__gm__ uint8_t*>(destinations),
-            kPerfMaxDestinations * sizeof(pto::comm::GatherDestination));
+            reinterpret_cast<__gm__ uint8_t*>(destinations), kPerfMaxDestinations * sizeof(GatherPutTarget));
         pto::comm::urma::DcciCachelines(
             reinterpret_cast<__gm__ uint8_t*>(sourceSegments),
             kPerfMaxDestinations * segPerDest * sizeof(pto::comm::GatherSegment));
@@ -1646,12 +1688,14 @@ __global__ AICORE void TPutAsyncUrmaGatherPerfKernel(
                 const uint64_t start = pto::comm::urma::detail::UrmaReadSystemCycle();
                 bool submitted = pto::comm::urma::detail::GetUrmaGatherRuntime(session, runtime);
                 if (submitted && path == 0U) {
-                    pto::comm::urma::detail::UrmaRawGatherDestinationList destinationList{destinations};
+                    pto::comm::urma::detail::UrmaRawGatherDestinationList destinationList{
+                        reinterpret_cast<__gm__ const pto::comm::urma::detail::UrmaGatherTarget*>(destinations)};
                     pto::comm::urma::detail::UrmaRawGatherSourceSegmentList sourceList{sourceSegments};
-                    event = pto::comm::urma::detail::SubmitUrmaGatherScalar(
+                    event = pto::comm::urma::detail::SubmitUrmaGatherSequential(
                         destinationList, destinationCount, sourceList, destinationCount * segPerDest, session, runtime);
                 } else if (submitted) {
-                    pto::comm::urma::detail::UrmaRawGatherDestinationList destinationList{destinations};
+                    pto::comm::urma::detail::UrmaRawGatherDestinationList destinationList{
+                        reinterpret_cast<__gm__ const pto::comm::urma::detail::UrmaGatherTarget*>(destinations)};
                     pto::comm::urma::detail::UrmaRawGatherSourceSegmentList sourceList{sourceSegments};
                     submitted = pto::comm::urma::detail::TrySubmitUrmaGatherSimt(
                         destinationList, destinationCount, sourceList, destinationCount * segPerDest, session, runtime,
@@ -1772,8 +1816,7 @@ __global__ AICORE void TPutAsyncUrmaGatherSplitPerfKernel(
             return;
         }
 
-        __gm__ auto* destinations =
-            reinterpret_cast<__gm__ pto::comm::GatherDestination*>(localBuffer + kPerfDestinationOffset);
+        __gm__ auto* destinations = reinterpret_cast<__gm__ GatherPutTarget*>(localBuffer + kPerfDestinationOffset);
         __gm__ auto* sourceSegments =
             reinterpret_cast<__gm__ pto::comm::GatherSegment*>(localBuffer + kPerfSourceSegmentOffset);
         __gm__ const uint8_t* payload = localBuffer + kPerfPayloadOffset;
@@ -1815,7 +1858,7 @@ __global__ AICORE void TPutAsyncUrmaGatherSplitPerfKernel(
             }
         }
         pto::comm::urma::DcciCachelines(
-            reinterpret_cast<__gm__ uint8_t*>(destinations), descriptorIndex * sizeof(pto::comm::GatherDestination));
+            reinterpret_cast<__gm__ uint8_t*>(destinations), descriptorIndex * sizeof(GatherPutTarget));
         pto::comm::urma::DcciCachelines(
             reinterpret_cast<__gm__ uint8_t*>(sourceSegments), sourceIndex * sizeof(pto::comm::GatherSegment));
         dsb(DSB_DDR);
@@ -1825,11 +1868,9 @@ __global__ AICORE void TPutAsyncUrmaGatherSplitPerfKernel(
             const uint32_t destinationCount = originalDestinationCount * (presplit ? groupsPerDestination : 1U);
             const uint32_t sourceSegmentCount = originalDestinationCount * segPerDestination;
             for (uint32_t iteration = 0U; iteration < kPerfWarmup + kPerfSamples; ++iteration) {
-                pto::comm::urma::detail::UrmaRawGatherDestinationList destinationList{destinations};
-                pto::comm::urma::detail::UrmaRawGatherSourceSegmentList sourceList{sourceSegments};
                 const uint64_t start = pto::comm::urma::detail::UrmaReadSystemCycle();
-                pto::comm::AsyncEvent event = pto::comm::urma::detail::SubmitUrmaGather(
-                    destinationList, destinationCount, sourceList, sourceSegmentCount, session);
+                const auto event =
+                    SubmitGatherEngine(destinations, destinationCount, sourceSegments, sourceSegmentCount, session);
                 const uint64_t stop = pto::comm::urma::detail::UrmaReadSystemCycle();
                 if (!event.valid() || !event.Wait(session)) {
                     status[0] = -2;
@@ -1970,7 +2011,7 @@ __global__ AICORE void TPutAsyncUrmaGatherNoCqeFinalKernel(
             }
 
             __gm__ auto* destinations =
-                reinterpret_cast<__gm__ pto::comm::GatherDestination*>(localBuffer + kFinalDestinationOffset);
+                reinterpret_cast<__gm__ GatherPutTarget*>(localBuffer + kFinalDestinationOffset);
             __gm__ auto* sourceSegments =
                 reinterpret_cast<__gm__ pto::comm::GatherSegment*>(localBuffer + kFinalSourceSegmentOffset);
 
@@ -1991,15 +2032,14 @@ __global__ AICORE void TPutAsyncUrmaGatherNoCqeFinalKernel(
                 ++destinationIndex;
             }
             pto::comm::urma::DcciCachelines(
-                reinterpret_cast<__gm__ uint8_t*>(destinations),
-                destinationIndex * sizeof(pto::comm::GatherDestination));
+                reinterpret_cast<__gm__ uint8_t*>(destinations), destinationIndex * sizeof(GatherPutTarget));
             pto::comm::urma::DcciCachelines(
                 reinterpret_cast<__gm__ uint8_t*>(sourceSegments),
                 2U * destinationIndex * sizeof(pto::comm::GatherSegment));
             dsb(DSB_DDR);
 
-            auto event = pto::comm::TPUT_ASYNC<pto::comm::DmaEngine::URMA>(
-                destinations, destinationIndex, sourceSegments, 2U * destinationIndex, session);
+            auto event =
+                SubmitGatherTargets(destinations, destinationIndex, sourceSegments, 2U * destinationIndex, session);
             if (!event.valid()) {
                 status[0] = -2;
                 break;

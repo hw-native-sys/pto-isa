@@ -54,6 +54,9 @@ void launchTCVT(D* dst, S* src, void* stream);
 template <typename D, typename S, int kGRows_, int kGCols_, int kTRows_, int kTCols_>
 void launchTCVTSaturationTest(D* dstSaturated, D* dstTruncated, D* dstDefault, S* src, void* stream);
 
+void launchTCVTBF16FP16SatCtrl60Test(
+    aclFloat16* dstSaturated, aclFloat16* dstTruncated, uint32_t* ctrl60After, bf16_wrapper* src, void* stream);
+
 namespace {
 bool checkAcl(aclError status, const char* operation, bool& healthy)
 {
@@ -104,6 +107,26 @@ bool writeFileExact(const std::string& path, const void* buffer, size_t bytes, b
     file.close();
     bool closed = checkFile(!file.fail(), "close after writing", path, healthy);
     return success && closed;
+}
+
+// Exact bit-pattern compare for raw IEEE FP16 payloads. ResultCmp<aclFloat16> is
+// deliberately loose (it treats the 16-bit pattern as a plain integer cast to
+// float), so it cannot distinguish +inf (0x7C00) from 65504 (0x7BFF). The BF16->
+// FP16 saturation regression needs exact bits for those two cases.
+bool ResultCmpHalfBits(const std::vector<uint16_t>& golden, const uint16_t* actual)
+{
+    size_t errCount = 0;
+    for (size_t i = 0; i < golden.size(); ++i) {
+        if (golden[i] != actual[i]) {
+            if (errCount < 8) {
+                std::cout << "idx: " << i << ", exp->0x" << std::hex << golden[i] << ", act->0x" << actual[i]
+                          << std::dec << " [ERROR]" << std::endl;
+            }
+            ++errCount;
+        }
+    }
+    std::cout << "half bits compare err count: " << errCount << ", element count: " << golden.size() << std::endl;
+    return errCount == 0;
 }
 
 template <typename T, bool Device>
@@ -194,6 +217,7 @@ protected:
     void test_tcvt();
     template <typename D, typename S, int kGRows_, int kGCols_, int kTRows_, int kTCols_>
     void test_tcvt_saturation();
+    void test_tcvt_bf16_fp16_saturation();
 
     aclrtStream stream = nullptr;
     inline static aclrtContext context = nullptr;
@@ -424,6 +448,75 @@ void TCVTTest::test_tcvt_saturation()
     EXPECT_TRUE(defaultOk) << "Default mode output mismatch (compared against PyTorch TRUNC golden)";
 }
 
+// Regression test for pto-isa#461: BF16 -> FP16 saturation must honor
+// SaturationMode::ON even when CTRL[60] is 0 on entry (USE_API), and must
+// restore CTRL[60] to 0 afterwards. Compares raw FP16 bit patterns so +inf vs
+// 65504 is distinguished exactly.
+void TCVTTest::test_tcvt_bf16_fp16_saturation()
+{
+    constexpr uint32_t M = 1;
+    constexpr uint32_t N = 32;
+
+    size_t srcFileSize = M * N * sizeof(bf16_wrapper);
+    size_t dstFileSize = M * N * sizeof(aclFloat16);
+    size_t ctrlFileSize = sizeof(uint32_t);
+
+    AclBuffer<aclFloat16, false> dstSatHost(healthy), dstTruncHost(healthy);
+    AclBuffer<bf16_wrapper, false> srcHost(healthy);
+    AclBuffer<uint32_t, false> ctrlHost(healthy);
+    AclBuffer<aclFloat16, true> dstSatDevice(healthy), dstTruncDevice(healthy);
+    AclBuffer<bf16_wrapper, true> srcDevice(healthy);
+    AclBuffer<uint32_t, true> ctrlDevice(healthy);
+
+    ASSERT_TRUE(dstSatHost.allocate(dstFileSize));
+    ASSERT_TRUE(dstTruncHost.allocate(dstFileSize));
+    ASSERT_TRUE(srcHost.allocate(srcFileSize));
+    ASSERT_TRUE(ctrlHost.allocate(ctrlFileSize));
+    ASSERT_TRUE(readFileExact(GetGoldenDir() + "/x1_gm.bin", srcFileSize, srcHost.data, healthy));
+
+    ASSERT_TRUE(dstSatDevice.allocate(dstFileSize));
+    ASSERT_TRUE(checkAcl(aclrtMemset(dstSatDevice.data, dstFileSize, 0, dstFileSize), "aclrtMemset dstSat", healthy));
+    ASSERT_TRUE(dstTruncDevice.allocate(dstFileSize));
+    ASSERT_TRUE(
+        checkAcl(aclrtMemset(dstTruncDevice.data, dstFileSize, 0, dstFileSize), "aclrtMemset dstTrunc", healthy));
+    ASSERT_TRUE(ctrlDevice.allocate(ctrlFileSize));
+    // 0xFF fill so a missing kernel write reads back 0xFFFFFFFF, not 0.
+    ASSERT_TRUE(checkAcl(aclrtMemset(ctrlDevice.data, ctrlFileSize, 0xFF, ctrlFileSize), "aclrtMemset ctrl", healthy));
+    ASSERT_TRUE(srcDevice.allocate(srcFileSize));
+
+    ASSERT_TRUE(checkAcl(
+        aclrtMemcpy(srcDevice.data, srcFileSize, srcHost.data, srcFileSize, ACL_MEMCPY_HOST_TO_DEVICE), "src H2D",
+        healthy));
+
+    launchTCVTBF16FP16SatCtrl60Test(dstSatDevice.data, dstTruncDevice.data, ctrlDevice.data, srcDevice.data, stream);
+    ASSERT_TRUE(checkAcl(aclrtGetLastError(ACL_RT_THREAD_LEVEL), "kernel launch", healthy));
+    ASSERT_TRUE(checkAcl(aclrtSynchronizeStream(stream), "aclrtSynchronizeStream", healthy));
+
+    ASSERT_TRUE(checkAcl(
+        aclrtMemcpy(dstSatHost.data, dstFileSize, dstSatDevice.data, dstFileSize, ACL_MEMCPY_DEVICE_TO_HOST),
+        "saturated D2H", healthy));
+    ASSERT_TRUE(checkAcl(
+        aclrtMemcpy(dstTruncHost.data, dstFileSize, dstTruncDevice.data, dstFileSize, ACL_MEMCPY_DEVICE_TO_HOST),
+        "truncated D2H", healthy));
+    ASSERT_TRUE(checkAcl(
+        aclrtMemcpy(ctrlHost.data, ctrlFileSize, ctrlDevice.data, ctrlFileSize, ACL_MEMCPY_DEVICE_TO_HOST), "ctrl D2H",
+        healthy));
+
+    // CTRL[60] must be restored to its entry value (0) on exit.
+    EXPECT_EQ(ctrlHost.data[0], 0U) << "TCVT did not restore CTRL[60] to its entry value";
+
+    std::vector<uint16_t> goldenSat(dstFileSize / sizeof(uint16_t));
+    std::vector<uint16_t> goldenTrunc(dstFileSize / sizeof(uint16_t));
+    ASSERT_TRUE(readFileExact(GetGoldenDir() + "/golden_saturated.bin", dstFileSize, goldenSat.data(), healthy));
+    ASSERT_TRUE(readFileExact(GetGoldenDir() + "/golden_truncated.bin", dstFileSize, goldenTrunc.data(), healthy));
+
+    bool satOk = ResultCmpHalfBits(goldenSat, reinterpret_cast<const uint16_t*>(dstSatHost.data));
+    bool truncOk = ResultCmpHalfBits(goldenTrunc, reinterpret_cast<const uint16_t*>(dstTruncHost.data));
+
+    EXPECT_TRUE(satOk) << "BF16->FP16 SaturationMode::ON output mismatch (expected +/-65504 saturation)";
+    EXPECT_TRUE(truncOk) << "BF16->FP16 SaturationMode::OFF output mismatch (expected +/-inf)";
+}
+
 // Saturation mode test cases (only for supported conversions on A5)
 // Minimal saturation mode tests (fp32→int8 is NOT supported on A5 hardware)
 // Disabled at compile time by default - define ENABLE_SATURATION_TESTS to enable
@@ -440,3 +533,6 @@ TEST_F(TCVTTest, saturation_int64_int32_1x32) { test_tcvt_saturation<int32_t, in
 
 TEST_F(TCVTTest, saturation_int32_int16_1x32) { test_tcvt_saturation<int16_t, int32_t, 1, 32, 1, 32>(); }
 #endif // ENABLE_SATURATION_TESTS
+
+// Always-on regression for pto-isa#461 (BF16 -> FP16 saturation under CTRL[60] == 0).
+TEST_F(TCVTTest, bf16_fp16_saturation_ctrl60_zero_1x32) { test_tcvt_bf16_fp16_saturation(); }

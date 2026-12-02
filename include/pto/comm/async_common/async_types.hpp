@@ -21,8 +21,8 @@ namespace comm {
 
 namespace urma {
 
-// Controls completion generation for URMA Gather TPUT_ASYNC and Scatter TGET_ASYNC.
-// Existing contiguous URMA operations do not read this field.
+// Controls completion generation for URMA Gather TPUT_ASYNC and contiguous URMA TGET_ASYNC.
+// Contiguous URMA TPUT_ASYNC does not read this field.
 enum class UrmaCqePolicy : uint8_t {
     NoCqe = 0,
     OneCqe = 1,
@@ -40,24 +40,6 @@ enum class UrmaBatchKind : uint8_t {
 struct GatherSegment {
     __gm__ const uint8_t* addr;
     uint32_t length;
-};
-
-struct GatherDestination {
-    __gm__ uint8_t* addr;
-    uint32_t segCount;
-    uint32_t peer;
-};
-
-// Scatter GET mirrors Gather PUT: contiguous remote source, local destination SGEs.
-struct ScatterSegment {
-    __gm__ uint8_t* addr;
-    uint32_t length;
-};
-
-struct ScatterSource {
-    __gm__ const uint8_t* addr;
-    uint32_t segCount;
-    uint32_t peer;
 };
 
 namespace sdma {
@@ -182,9 +164,17 @@ struct UrmaRuntimeContext {
     uint32_t batchStagedOperationCount;
     uint32_t batchWqeCount;
     uint32_t batchPeer;
+    uint32_t batchStagedStartWqeSeq;
     uint32_t nextWqeSeq;
     UrmaBatchKind batchKind;
     uint8_t reserved[3];
+
+    AICORE void DiscardPendingBatch()
+    {
+        const uint32_t next = nextWqeSeq - batchStagedWqeCount;
+        *this = {};
+        nextWqeSeq = next;
+    }
 };
 
 } // namespace detail

@@ -20,13 +20,6 @@ namespace pto {
 namespace comm {
 namespace detail {
 
-PTO_INTERNAL void DiscardPendingUrmaBatch(const AsyncSession& session)
-{
-    const uint32_t nextWqeSeq = session.rt.urma.nextWqeSeq - session.rt.urma.batchStagedWqeCount;
-    session.rt.urma = {};
-    session.rt.urma.nextWqeSeq = nextWqeSeq;
-}
-
 PTO_INTERNAL void DiscardPendingAsyncPutBatch(const AsyncSession& session)
 {
     if (session.engine == DmaEngine::SDMA) {
@@ -35,7 +28,7 @@ PTO_INTERNAL void DiscardPendingAsyncPutBatch(const AsyncSession& session)
         return;
     }
     if (session.engine == DmaEngine::URMA) {
-        DiscardPendingUrmaBatch(session);
+        session.rt.urma.DiscardPendingBatch();
         return;
     }
     // Any other engine (RDMA) keeps no staged batch state, and session.rt holds

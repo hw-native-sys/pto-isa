@@ -3351,13 +3351,13 @@ PTO_INTERNAL void tcvtFp4E2M1ToE4M3(TileDataD& dst, TileDataS& src)
  * The bit *values* (whether to set or clear each bit) still depend on the
  * runtime `satMode`, but the *selection* of bits is fully type-driven.
  *
- * Mapping summary (matches the prior runtime logic exactly):
+ * Mapping summary:
  *   - dst == float                          : no CTRL touched
  *   - float -> integer                      : CTRL[60]=1, CTRL[59]=(satMode==OFF)
  *   - int -> int (wider -> narrower)        : CTRL[60]=1, CTRL[59]=(satMode==OFF)
  *   - int -> int (narrower -> wider)        : no CTRL touched
  *   - fp32  -> fp16/bf16                    : CTRL[60]=1, CTRL[59]=(satMode==OFF)
- *   - fp16/bf16 <-> fp16/bf16               : CTRL[48]=(satMode==OFF)
+ *   - fp16/bf16 <-> fp16/bf16               : CTRL[60]=1, CTRL[48]=(satMode==OFF)
  *   - integer -> float (sizeof src >= dst)  : CTRL[60]=1, CTRL[59]=(satMode==OFF)
  */
 template <typename SrcType, typename DstType, SaturationMode SatMode, bool NeedSetCtrl>
@@ -3378,10 +3378,15 @@ private:
     static constexpr bool intToFloat = srcIsInt && dstIsFloat && (sizeof(SrcType) >= sizeof(DstType));
 
 public:
-    // CTRL[60] and CTRL[59] always go together in the original logic.
-    static constexpr bool useCtrl60 = !dstIsFp32 && (floatToInt || intToIntNarrow || fp32ToFp16Bf16 || intToFloat);
-    static constexpr bool useCtrl59 = useCtrl60;
+    // CTRL[59] and CTRL[48] select the saturation polarity for their respective
+    // conversion classes; CTRL[60] (USE_GLOBAL) must also be 1 for either of them
+    // to be honored, otherwise the hardware uses the per-instruction #sat operand.
+    // The BF16->FP16 path emits #sat = 0 (RS_DISABLE), so without CTRL[60] it would
+    // silently skip saturation whenever CTRL[60] happens to be 0 on entry
+    // (e.g. after TQuant, or a USE_API kernel-entry reset). See pto-isa#461.
+    static constexpr bool useCtrl59 = !dstIsFp32 && (floatToInt || intToIntNarrow || fp32ToFp16Bf16 || intToFloat);
     static constexpr bool useCtrl48 = !dstIsFp32 && fp16Bf16Pair;
+    static constexpr bool useCtrl60 = useCtrl59 || useCtrl48;
     // True iff this conversion needs to inspect/restore any CTRL bit at all.
     static constexpr bool any = (useCtrl60 || useCtrl59 || useCtrl48) && (NeedSetCtrl);
 

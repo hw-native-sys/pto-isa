@@ -13,7 +13,8 @@ See LICENSE in the root of the software repository for the full text of the Lice
 
 #include "pto/comm/async_common/TGetAsyncCommonDetail.hpp"
 #ifdef PTO_URMA_SUPPORTED
-#include "pto/comm/async/urma/urma_async_intrin.hpp"
+#include "pto/comm/async/urma/urma_async_batch.hpp"
+#include "pto/comm/async/urma/urma_gather_async.hpp"
 #endif
 #ifdef PTO_RDMA_SUPPORTED
 #include "pto/comm/async/rdma/rdma_tensor.hpp"
@@ -46,10 +47,12 @@ PTO_INTERNAL AsyncEvent TGET_ASYNC_URMA_IMPL(
     using T = typename GlobalSrcData::RawDType;
     const uint64_t transferSize = static_cast<uint64_t>(srcElems) * sizeof(T);
 
-    const urma::detail::UrmaMultiPostResult result = urma::__urma_get_async(
+    if (!urma::detail::PrepareUrmaFollowupSubmission(session, peer)) {
+        return AsyncEvent::Failed(DmaEngine::URMA);
+    }
+    return urma::detail::SubmitUrmaContiguousRead(
         reinterpret_cast<__gm__ uint8_t*>(dstGlobalData.data()),
-        reinterpret_cast<__gm__ uint8_t*>(srcGlobalData.data()), transferSize, session, peer);
-    return urma::MakeUrmaMultiJettyEvent(result);
+        reinterpret_cast<__gm__ uint8_t*>(srcGlobalData.data()), transferSize, peer, session);
 }
 
 template <typename GlobalDstData, typename GlobalSrcData>

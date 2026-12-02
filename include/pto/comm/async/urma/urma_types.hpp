@@ -21,6 +21,7 @@ namespace urma {
 // ============================================================================
 // Constants
 // ============================================================================
+constexpr uint32_t kUrmaAllPeers = UINT32_MAX;
 constexpr uint64_t kUrmaCyclesPerUs = 1000ULL;
 constexpr uint64_t kUrmaPollCqTimeoutUs = 10ULL * 1000ULL * 1000ULL;
 constexpr uint64_t kUrmaPollCqTimeoutCycles = kUrmaPollCqTimeoutUs * kUrmaCyclesPerUs;
@@ -59,10 +60,9 @@ constexpr uint32_t kUrmaMaxSgesPerSqe = 12U;
 constexpr uint32_t kUrmaGatherSimtWarpSize = 32U;
 constexpr uint32_t kUrmaGatherSimtWarps = 32U;
 constexpr uint32_t kUrmaGatherSimtMaxQueues = 16U;
-// Largest payload-SQE count routed to the scalar path. A 4-rank A5 sweep over
-// 1/2/6/12 SGEs and 1/4 queues puts the robust single-threshold crossover at
-// two SQEs: low-SGE N=1/2 favors scalar, while N>=4 favors SIMT overall.
-constexpr uint32_t kUrmaGatherScalarSqeThreshold = 2U;
+// Consider SIMT above this estimated SQE count. A 4-rank A5 sweep with
+// 1/2/6/12 SGEs and 1/4 queues found a crossover near two SQEs.
+constexpr uint32_t kUrmaGatherSimtDispatchThreshold = 2U;
 
 constexpr uint32_t kUrmaGatherSimtMaxSlotBbs = (kUrmaSqeSizeBytes + kUrmaMaxSgesPerSqe * kUrmaSgeSizeBytes + 63U) / 64U;
 static_assert(
@@ -71,6 +71,7 @@ static_assert(
 
 constexpr uint32_t kDefaultInflightGatherEventsPerAiv = 64U;
 constexpr size_t kUrmaGatherAlignment = 16U;
+constexpr uint16_t kUrmaGatherMultiJettyEvent = UINT16_MAX - 3U;
 constexpr uint16_t kUrmaGatherInlineEvent = UINT16_MAX - 2U;
 constexpr uint16_t kUrmaGatherNoCompletionEvent = UINT16_MAX - 1U;
 constexpr uint16_t kUrmaGatherSlotEvent = UINT16_MAX;
@@ -164,8 +165,13 @@ enum class UrmaGatherSlotState : uint8_t {
 struct alignas(kUrmaGatherAlignment) UrmaGatherAivRuntimeHeader {
     uint32_t queueStageCapacity;
     uint32_t reserved[3];
+    // One staged PUT target. Device code publishes this before submission so SIMT can load it.
+    uint64_t stagedTargetAddr;
+    uint32_t stagedTargetSegCount;
+    uint32_t stagedTargetPeer;
 };
-static_assert(sizeof(UrmaGatherAivRuntimeHeader) == 16U, "URMA gather runtime header layout mismatch");
+static_assert(sizeof(UrmaGatherAivRuntimeHeader) == 32U, "URMA gather runtime header layout mismatch");
+static_assert(offsetof(UrmaGatherAivRuntimeHeader, stagedTargetAddr) == 16U, "URMA gather target offset mismatch");
 
 struct alignas(kUrmaGatherAlignment) UrmaGatherCompletionPoolState {
     uint32_t allocateSequence;
@@ -181,7 +187,7 @@ struct alignas(kUrmaGatherAlignment) UrmaGatherQueueStage {
     uint32_t publishedCqeSequence;
     uint32_t nextCqeSequence;
     uint32_t stagedOperationCount;
-    uint32_t noCqePrefixBbCount;
+    uint32_t peerStagedOperationCount; // Used in the first stage of each non-shared peer.
     uint32_t lastPeer;
     UrmaGatherQueueState state;
     uint8_t initialized;
@@ -211,7 +217,8 @@ struct alignas(kUrmaGatherAlignment) UrmaGatherSubmissionPlan {
     uint32_t payloadSqeCount;
     uint64_t completionSlotAddress;
     uint32_t completionSlotGeneration;
-    uint32_t nextWqeSeq;
+    uint32_t peerBatchOperationCount;
+    uint32_t completionQueueCount; // Includes previously staged queues published by this call.
     uint8_t slotBbCount;
 };
 static_assert(sizeof(UrmaGatherSubmissionPlan) == 32U, "URMA gather submission plan layout mismatch");

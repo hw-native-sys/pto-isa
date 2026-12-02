@@ -87,7 +87,6 @@ AICORE inline bool RecoverUrmaNoCqeQueue(
     queueStage->publishedCqeSequence = targetCqeSequence;
     queueStage->nextCqeSequence = targetCqeSequence;
     queueStage->stagedOperationCount = 0U;
-    queueStage->noCqePrefixBbCount = 0U;
     queueStage->state = UrmaGatherQueueState::Clean;
     DcciCachelines(reinterpret_cast<__gm__ uint8_t*>(queueStage), sizeof(*queueStage));
     return true;
@@ -120,6 +119,8 @@ AICORE inline bool EnsureUrmaGatherQueueCapacity(
                 return false;
             }
         }
+        // Make the retired SQ and CQ tails visible before checking capacity again.
+        dsb(DSB_DDR);
         capacityRequest.bbProducerSequence = queueStage->nextBbSequence;
         capacityRequest.cqeProducerSequence = queueStage->nextCqeSequence;
         if (!HasUrmaQueueCapacity(workQueue, completionQueue, capacityRequest)) {
@@ -164,23 +165,126 @@ AICORE inline bool ReserveUrmaGatherQueueResources(
     return true;
 }
 
-AICORE inline bool ReserveUrmaGatherSubmissionResources(
-    const AsyncSession& session, UrmaGatherRuntimeView& runtime, UrmaGatherSubmissionPlan& submissionPlan)
+AICORE inline bool UrmaGatherPlanContainsPeer(
+    UrmaGatherRuntimeView& runtime, const UrmaGatherSubmissionPlan& submissionPlan, uint32_t peer)
+{
+    for (uint32_t queueIndex = 0U; queueIndex < submissionPlan.queueCount; ++queueIndex) {
+        if ((runtime.queueSubmissions + queueIndex)->peer == peer) {
+            return true;
+        }
+    }
+    return false;
+}
+
+AICORE inline uint32_t NextUrmaPeerBatchOperationCount(
+    const AsyncSession& session, UrmaGatherRuntimeView& runtime, uint32_t peer)
+{
+    const uint32_t firstStage = peer * session.cfg.urma.qpCount;
+    if (firstStage >= runtime.header->queueStageCapacity ||
+        session.cfg.urma.qpCount > runtime.header->queueStageCapacity - firstStage) {
+        return 0U;
+    }
+    for (uint32_t slot = 0U; slot < session.cfg.urma.qpCount; ++slot) {
+        __gm__ const auto* stage = runtime.queueStages + firstStage + slot;
+        if (stage->initialized != 0U && stage->nextBbSequence != stage->publishedBbSequence) {
+            return runtime.queueStages[firstStage].peerStagedOperationCount + 1U;
+        }
+    }
+    return 1U;
+}
+
+AICORE inline bool ShouldPublishUrmaPeerBatch(const AsyncSession& session, const UrmaGatherSubmissionPlan& plan)
+{
+    return plan.peerBatchOperationCount != 0U &&
+           (session.submitMode == AsyncSubmitMode::IMMEDIATE ||
+            session.submitMode == AsyncSubmitMode::DEFER_AND_SUBMIT ||
+            (session.submitMode == AsyncSubmitMode::DEFER && plan.peerBatchOperationCount >= session.batchSize));
+}
+
+AICORE inline bool ShouldPublishUrmaGatherQueue(
+    const AsyncSession& session, const UrmaGatherSubmissionPlan& plan, uint32_t stagedOperationCount)
+{
+    if (plan.peerBatchOperationCount != 0U) {
+        return ShouldPublishUrmaPeerBatch(session, plan);
+    }
+    return session.submitMode == AsyncSubmitMode::IMMEDIATE ||
+           session.submitMode == AsyncSubmitMode::DEFER_AND_SUBMIT ||
+           (session.submitMode == AsyncSubmitMode::DEFER && stagedOperationCount >= session.batchSize);
+}
+
+// A batch Event must also cover queues that are published without receiving a new SQE.
+AICORE inline bool AppendUrmaGatherCompletionQueues(
+    const AsyncSession& session, UrmaGatherRuntimeView& runtime, UrmaGatherSubmissionPlan& submissionPlan,
+    uint32_t peerScope)
 {
     __gm__ UrmaInfo* info = reinterpret_cast<__gm__ UrmaInfo*>(session.contextGm);
+    const bool sharedPool = info->layout == UrmaLayout::SHARED_POOL;
+    const uint32_t qpCount = session.cfg.urma.qpCount;
+    submissionPlan.completionQueueCount = submissionPlan.queueCount;
+    if (session.submitMode != AsyncSubmitMode::DEFER_AND_SUBMIT &&
+        !ShouldPublishUrmaPeerBatch(session, submissionPlan)) {
+        return true;
+    }
+    for (uint32_t stageIndex = 0U; stageIndex < info->gatherQueueStageCapacity; ++stageIndex) {
+        __gm__ UrmaGatherQueueStage* stage = runtime.queueStages + stageIndex;
+        if (stage->initialized == 0U || stage->nextBbSequence == stage->publishedBbSequence ||
+            !UrmaGatherStageInPeerScope(session, info, stageIndex, peerScope)) {
+            continue;
+        }
+        const uint32_t peer = sharedPool ? stage->lastPeer : stageIndex / qpCount;
+        if (!sharedPool && peerScope == kUrmaAllPeers && !UrmaGatherPlanContainsPeer(runtime, submissionPlan, peer)) {
+            continue;
+        }
+        const uint32_t queueSlot = sharedPool ? stageIndex : stageIndex % qpCount;
+        if (FindUrmaGatherQueueSubmission(session, runtime, submissionPlan, peer, queueSlot) >= 0) {
+            continue;
+        }
+        uint32_t stagePeer = 0U;
+        uint32_t jettyIndex = 0U;
+        if (submissionPlan.completionQueueCount >= info->gatherQueueStageCapacity || stageIndex > UINT16_MAX ||
+            !ResolveUrmaGatherStageQueue(session, info, stageIndex, stage, stagePeer, jettyIndex)) {
+            return false;
+        }
+        UrmaGatherQueueSubmission completion{};
+        completion.peer = stagePeer;
+        completion.jettyIndex = static_cast<uint16_t>(jettyIndex);
+        completion.stageIndex = static_cast<uint16_t>(stageIndex);
+        completion.endBbSequence = stage->nextBbSequence;
+        completion.beginCqeSequence = stage->publishedCqeSequence;
+        completion.endCqeSequence = stage->nextCqeSequence;
+        StoreUrmaGatherQueueSubmission(runtime.queueSubmissions + submissionPlan.completionQueueCount++, completion);
+    }
+    return true;
+}
+
+AICORE inline bool ReserveUrmaGatherSubmissionResources(
+    const AsyncSession& session, UrmaGatherRuntimeView& runtime, UrmaGatherSubmissionPlan& submissionPlan,
+    uint32_t peerScope)
+{
+    __gm__ const auto* info = reinterpret_cast<__gm__ const UrmaInfo*>(session.contextGm);
+    if (peerScope != kUrmaAllPeers && info->layout == UrmaLayout::PER_PEER && submissionPlan.queueCount != 0U) {
+        submissionPlan.peerBatchOperationCount = NextUrmaPeerBatchOperationCount(session, runtime, peerScope);
+        if (submissionPlan.peerBatchOperationCount == 0U) {
+            return false;
+        }
+    }
+    if (!AppendUrmaGatherCompletionQueues(session, runtime, submissionPlan, peerScope) ||
+        (peerScope != kUrmaAllPeers && submissionPlan.completionQueueCount > kUrmaMaxJettiesPerCore)) {
+        return false;
+    }
     __gm__ UrmaGatherCompletionSlotHeader* completionSlot = nullptr;
-    if (submissionPlan.queueCount > 1U && session.cfg.urma.cqePolicy != UrmaCqePolicy::NoCqe) {
+    if (peerScope == kUrmaAllPeers && submissionPlan.completionQueueCount > 1U &&
+        session.cfg.urma.cqePolicy != UrmaCqePolicy::NoCqe) {
         uint32_t generation = 0U;
-        completionSlot =
-            AllocateUrmaGatherSlot(runtime, submissionPlan.queueCount, session.cfg.urma.cqePolicy, generation);
+        completionSlot = AllocateUrmaGatherSlot(
+            runtime, submissionPlan.completionQueueCount, session.cfg.urma.cqePolicy, generation);
         if (completionSlot == nullptr) {
             return false;
         }
         submissionPlan.completionSlotAddress = reinterpret_cast<uint64_t>(completionSlot);
         submissionPlan.completionSlotGeneration = generation;
     }
-    if (!PublishQueuedUrmaFinals(session) ||
-        !ValidateUrmaSubmissionTransition(session, UrmaBatchKind::Gather, session.cfg.urma.cqePolicy)) {
+    if (!ValidateUrmaSubmissionTransition(session, UrmaBatchKind::Gather, session.cfg.urma.cqePolicy, peerScope)) {
         AbortUrmaGatherSlot(completionSlot);
         return false;
     }
@@ -196,9 +300,8 @@ AICORE inline bool ReserveUrmaGatherSubmissionResources(
 }
 
 // Closes a queue that carries an unfinished NoCqe prefix but no payload in this
-// submission. One WQEBB, no SGEs, CQE requested. The scalar path calls this even
-// when the toolchain has no SIMT support, so the body stays outside that guard.
-AICORE inline void FillUrmaGatherFinalNopScalar(
+// submission. The final NOP occupies one WQEBB and requests a CQE.
+AICORE inline void FillUrmaGatherFinalNop(
     __gm__ UrmaWQCtx* workQueue, __gm__ UrmaMemInfo* remoteMem, uint32_t bbSequence)
 {
     constexpr uint32_t kWordsPerBb = 8U;
@@ -235,7 +338,6 @@ AICORE inline bool PublishUrmaGatherStage(
     queueStage->stagedOperationCount = 0U;
     if (queueStage->state == UrmaGatherQueueState::FinalQueued) {
         queueStage->state = UrmaGatherQueueState::Clean;
-        queueStage->noCqePrefixBbCount = 0U;
     }
     DcciCachelines(reinterpret_cast<__gm__ uint8_t*>(queueStage), sizeof(*queueStage));
     return true;
@@ -248,11 +350,7 @@ AICORE inline bool ValidateUrmaGatherPublishQueues(
     for (uint32_t queueIndex = 0U; queueIndex < submissionPlan.queueCount; ++queueIndex) {
         __gm__ const UrmaGatherQueueSubmission* queueSubmission = runtime.queueSubmissions + queueIndex;
         __gm__ UrmaGatherQueueStage* queueStage = runtime.queueStages + queueSubmission->stageIndex;
-        const bool publishThisQueue = session.submitMode == AsyncSubmitMode::IMMEDIATE ||
-                                      session.submitMode == AsyncSubmitMode::DEFER_AND_SUBMIT ||
-                                      (session.submitMode == AsyncSubmitMode::DEFER &&
-                                       queueStage->stagedOperationCount + 1U >= session.batchSize);
-        if (publishThisQueue) {
+        if (ShouldPublishUrmaGatherQueue(session, submissionPlan, queueStage->stagedOperationCount + 1U)) {
             uint32_t peer = 0U;
             uint32_t jettyIndex = 0U;
             if (!ResolveUrmaGatherStageQueue(
@@ -261,24 +359,12 @@ AICORE inline bool ValidateUrmaGatherPublishQueues(
             }
         }
     }
-    if (session.submitMode == AsyncSubmitMode::DEFER_AND_SUBMIT) {
-        for (uint32_t stageIndex = 0U; stageIndex < info->gatherQueueStageCapacity; ++stageIndex) {
-            __gm__ UrmaGatherQueueStage* queueStage = runtime.queueStages + stageIndex;
-            if (queueStage->initialized == 0U || queueStage->nextBbSequence == queueStage->publishedBbSequence) {
-                continue;
-            }
-            uint32_t peer = 0U;
-            uint32_t jettyIndex = 0U;
-            if (!ResolveUrmaGatherStageQueue(session, info, stageIndex, queueStage, peer, jettyIndex)) {
-                return false;
-            }
-        }
-    }
     return true;
 }
 
 AICORE inline AsyncEvent CommitUrmaGatherSubmission(
-    const AsyncSession& session, UrmaGatherRuntimeView& runtime, UrmaGatherSubmissionPlan& submissionPlan)
+    const AsyncSession& session, UrmaGatherRuntimeView& runtime, const UrmaGatherSubmissionPlan& submissionPlan,
+    uint32_t peerScope)
 {
     __gm__ UrmaInfo* info = reinterpret_cast<__gm__ UrmaInfo*>(session.contextGm);
     __gm__ auto* completionSlot =
@@ -297,34 +383,35 @@ AICORE inline AsyncEvent CommitUrmaGatherSubmission(
         queueStage->stagedOperationCount += 1U;
         if (session.cfg.urma.cqePolicy == UrmaCqePolicy::NoCqe) {
             queueStage->state = UrmaGatherQueueState::OpenNoCqePrefix;
-            queueStage->noCqePrefixBbCount += queueSubmission->payloadBbCount;
         } else if (session.cfg.urma.cqePolicy == UrmaCqePolicy::Final) {
             queueStage->state = UrmaGatherQueueState::FinalQueued;
         } else {
             queueStage->state = UrmaGatherQueueState::Clean;
         }
-        const bool publishThisQueue =
-            session.submitMode == AsyncSubmitMode::IMMEDIATE ||
-            session.submitMode == AsyncSubmitMode::DEFER_AND_SUBMIT ||
-            (session.submitMode == AsyncSubmitMode::DEFER && queueStage->stagedOperationCount >= session.batchSize);
-        if (publishThisQueue && !PublishUrmaGatherStage(session, info, queueSubmission->stageIndex, queueStage)) {
+        if (ShouldPublishUrmaGatherQueue(session, submissionPlan, queueStage->stagedOperationCount) &&
+            !PublishUrmaGatherStage(session, info, queueSubmission->stageIndex, queueStage)) {
             AbortUrmaGatherSlot(completionSlot);
             return AsyncEvent::Failed(DmaEngine::URMA);
         }
     }
-    if (session.submitMode == AsyncSubmitMode::DEFER_AND_SUBMIT) {
-        for (uint32_t stageIndex = 0U; stageIndex < info->gatherQueueStageCapacity; ++stageIndex) {
-            __gm__ UrmaGatherQueueStage* queueStage = runtime.queueStages + stageIndex;
-            if (queueStage->initialized != 0U && !PublishUrmaGatherStage(session, info, stageIndex, queueStage)) {
-                AbortUrmaGatherSlot(completionSlot);
-                return AsyncEvent::Failed(DmaEngine::URMA);
-            }
+    for (uint32_t queueIndex = submissionPlan.queueCount; queueIndex < submissionPlan.completionQueueCount;
+         ++queueIndex) {
+        const uint32_t stageIndex = runtime.queueSubmissions[queueIndex].stageIndex;
+        if (!PublishUrmaGatherStage(session, info, stageIndex, runtime.queueStages + stageIndex)) {
+            AbortUrmaGatherSlot(completionSlot);
+            return AsyncEvent::Failed(DmaEngine::URMA);
         }
     }
-    session.rt.urma.nextWqeSeq = submissionPlan.nextWqeSeq;
-    session.rt.urma.batchKind = UrmaBatchKind::Gather;
+    if (info->layout == UrmaLayout::PER_PEER && peerScope != kUrmaAllPeers &&
+        submissionPlan.completionQueueCount != 0U) {
+        __gm__ auto* firstStage = runtime.queueStages + peerScope * session.cfg.urma.qpCount;
+        const bool submitted = session.submitMode == AsyncSubmitMode::DEFER_AND_SUBMIT ||
+                               ShouldPublishUrmaPeerBatch(session, submissionPlan);
+        firstStage->peerStagedOperationCount = submitted ? 0U : submissionPlan.peerBatchOperationCount;
+    }
+    session.rt.urma.nextWqeSeq += submissionPlan.payloadSqeCount;
     RefreshUrmaBatchKind(session);
-    return MakeUrmaGatherEvent(session, runtime, submissionPlan);
+    return MakeUrmaGatherEvent(session, runtime, submissionPlan, peerScope);
 }
 
 AICORE inline bool ValidateUrmaGatherCompletionSlot(
@@ -344,6 +431,39 @@ AICORE inline bool ValidateUrmaGatherCompletionSlot(
     return true;
 }
 
+AICORE inline bool IsUrmaGatherInlineEvent(const AsyncEvent& event)
+{
+    return event.urmaJettyCount == kUrmaGatherInlineEvent || event.urmaJettyCount == kUrmaGatherMultiJettyEvent;
+}
+
+AICORE inline uint32_t UrmaGatherInlineTargetCount(const AsyncEvent& event)
+{
+    if (event.urmaJettyCount == kUrmaGatherInlineEvent) {
+        return 1U;
+    }
+    const uint32_t count = event.urmaTargetCqe >> kUrmaInlineJettyCountShift;
+    return count <= kUrmaMaxJettiesPerCore ? count : 0U;
+}
+
+AICORE inline UrmaCompletionTarget UrmaGatherInlineTarget(const AsyncEvent& event, uint32_t peer, uint32_t index)
+{
+    UrmaCompletionTarget target{};
+    target.peer = peer;
+    target.targetBbSequence = event.urmaTargetBbPerJetty[index];
+    if (event.urmaJettyCount == kUrmaGatherInlineEvent) {
+        target.jettyIndex = event.urmaJettyBase;
+        target.beginCqeSequence = event.urmaTargetCqePerJetty[0];
+        target.endCqeSequence = event.urmaTargetCqe;
+    } else {
+        constexpr uint32_t slotMask = (1U << kUrmaInlineJettyBits) - 1U;
+        const uint32_t slot = (event.urmaTargetCqe >> (kUrmaInlineJettyBits * index)) & slotMask;
+        target.jettyIndex = event.urmaJettyBase + slot;
+        target.beginCqeSequence = event.urmaBeginCqePerJetty[index];
+        target.endCqeSequence = event.urmaTargetCqePerJetty[index];
+    }
+    return target;
+}
+
 AICORE inline bool UrmaGatherEventComplete(const AsyncEvent& event, const AsyncSession& session, bool blocking)
 {
     if (event.engine != DmaEngine::URMA || !session.valid || session.engine != DmaEngine::URMA ||
@@ -353,17 +473,24 @@ AICORE inline bool UrmaGatherEventComplete(const AsyncEvent& event, const AsyncS
     if (event.urmaJettyCount == kUrmaGatherNoCompletionEvent) {
         return false;
     }
-    if (event.urmaJettyCount == kUrmaGatherInlineEvent) {
+    if (IsUrmaGatherInlineEvent(event)) {
         uint32_t peer = 0U;
         UrmaCqePolicy policy = UrmaCqePolicy::NoCqe;
-        if (!DecodeUrmaGatherInlineHandle(event.handle, peer, policy)) {
+        const uint32_t count = UrmaGatherInlineTargetCount(event);
+        if (count == 0U || !DecodeUrmaGatherInlineHandle(event.handle, peer, policy)) {
             return false;
         }
-        bool completed = false;
-        return UrmaPollCqAt(
-                   session, peer, event.urmaJettyBase, event.urmaTargetBbPerJetty[0], event.urmaTargetCqe, blocking,
-                   completed) &&
-               completed;
+        for (uint32_t index = 0U; index < count; ++index) {
+            const UrmaCompletionTarget target = UrmaGatherInlineTarget(event, peer, index);
+            bool completed = false;
+            if (!UrmaPollCqAt(
+                    session, peer, target.jettyIndex, target.targetBbSequence, target.endCqeSequence, blocking,
+                    completed) ||
+                !completed) {
+                return false;
+            }
+        }
+        return true;
     }
     if (event.urmaJettyCount != kUrmaGatherSlotEvent) {
         return false;
@@ -400,19 +527,26 @@ AICORE inline uint32_t UrmaGatherCompletionRecordCount(const AsyncEvent& event, 
     if (event.urmaJettyCount == kUrmaGatherNoCompletionEvent) {
         return kCompletionRecordCountError;
     }
-    if (event.urmaJettyCount == kUrmaGatherInlineEvent) {
+    if (IsUrmaGatherInlineEvent(event)) {
         uint32_t peer = 0U;
         UrmaCqePolicy policy = UrmaCqePolicy::NoCqe;
-        if (!DecodeUrmaGatherInlineHandle(event.handle, peer, policy)) {
+        const uint32_t targetCount = UrmaGatherInlineTargetCount(event);
+        if (targetCount == 0U || !DecodeUrmaGatherInlineHandle(event.handle, peer, policy)) {
             return kCompletionRecordCountError;
         }
-        const uint32_t count =
-            policy == UrmaCqePolicy::Final ? 1U : event.urmaTargetCqe - event.urmaTargetCqePerJetty[0];
-        AsyncCompletionRecord record{};
-        return count != 0U &&
-                       GetUrmaCompletionRecordAt(session, peer, event.urmaJettyBase, event.urmaTargetCqe, record) ?
-                   count :
-                   kCompletionRecordCountError;
+        uint32_t count = 0U;
+        for (uint32_t index = 0U; index < targetCount; ++index) {
+            const UrmaCompletionTarget target = UrmaGatherInlineTarget(event, peer, index);
+            const uint32_t records =
+                policy == UrmaCqePolicy::Final ? 1U : target.endCqeSequence - target.beginCqeSequence;
+            AsyncCompletionRecord record{};
+            if (records == 0U || count > UINT32_MAX - records ||
+                !GetUrmaCompletionRecordAt(session, peer, target.jettyIndex, target.endCqeSequence, record)) {
+                return kCompletionRecordCountError;
+            }
+            count += records;
+        }
+        return count;
     }
     if (event.urmaJettyCount != kUrmaGatherSlotEvent) {
         return kCompletionRecordCountError;
@@ -448,19 +582,25 @@ AICORE inline AsyncCompletionRecord UrmaGatherCompletionRecordAt(
         session.contextGm == nullptr) {
         return record;
     }
-    if (event.urmaJettyCount == kUrmaGatherInlineEvent) {
+    if (IsUrmaGatherInlineEvent(event)) {
         uint32_t peer = 0U;
         UrmaCqePolicy policy = UrmaCqePolicy::NoCqe;
         if (!DecodeUrmaGatherInlineHandle(event.handle, peer, policy)) {
             return record;
         }
-        const uint32_t beginCqe = event.urmaTargetCqePerJetty[0];
-        const uint32_t count = policy == UrmaCqePolicy::Final ? 1U : event.urmaTargetCqe - beginCqe;
-        if (recordIndex >= count) {
-            return record;
+        const uint32_t targetCount = UrmaGatherInlineTargetCount(event);
+        for (uint32_t index = 0U; index < targetCount; ++index) {
+            const UrmaCompletionTarget target = UrmaGatherInlineTarget(event, peer, index);
+            const uint32_t count =
+                policy == UrmaCqePolicy::Final ? 1U : target.endCqeSequence - target.beginCqeSequence;
+            if (recordIndex < count) {
+                const uint32_t cqe =
+                    policy == UrmaCqePolicy::Final ? target.endCqeSequence : target.beginCqeSequence + recordIndex + 1U;
+                (void)GetUrmaCompletionRecordAt(session, peer, target.jettyIndex, cqe, record);
+                return record;
+            }
+            recordIndex -= count;
         }
-        const uint32_t targetCqe = policy == UrmaCqePolicy::Final ? event.urmaTargetCqe : beginCqe + recordIndex + 1U;
-        (void)GetUrmaCompletionRecordAt(session, peer, event.urmaJettyBase, targetCqe, record);
         return record;
     }
     if (event.urmaJettyCount != kUrmaGatherSlotEvent) {

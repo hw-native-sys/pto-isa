@@ -185,6 +185,16 @@ TEST_F(TLoadGM2L1Test, ND2NZ_bfloat16_t_1_1_1_1023_51_1_1_1_1024_1024)
     TestTload<3, uint16_t, 1, 1, 1, 1023, 51, 1, 1, 1, 1024, 1024>();
 }
 
+TEST_F(TLoadGM2L1Test, ND2NZ_float_t_1_1_1_32_16_1_1_1_32_65536)
+{
+    TestTload<3, float, 1, 1, 1, 32, 16, 1, 1, 1, 32, 65536>();
+}
+
+TEST_F(TLoadGM2L1Test, ND2NZ_float_t_1_1_1_32_16_1_1_1_32_65712)
+{
+    TestTload<3, float, 1, 1, 1, 32, 16, 1, 1, 1, 32, 65712>();
+}
+
 TEST_F(TLoadGM2L1Test, ND_bfloat16_t_1_1_1_128_128_1_1_1_256_256)
 {
     TestTload<0, uint16_t, 1, 1, 1, 128, 128, 1, 1, 1, 256, 256>();
@@ -260,6 +270,10 @@ TEST_F(TLoadGM2L1Test, DN2ZN_float_t_1_1_1_49_35_1_1_1_49_35)
 {
     TestTload<4, float, 1, 1, 1, 49, 35, 1, 1, 1, 49, 35>();
 }
+
+TEST_F(TLoadGM2L1Test, DN2ZN_float_column_stride_65536) { TestTload<4, float, 1, 1, 1, 32, 16, 1, 1, 1, 65536, 16>(); }
+
+TEST_F(TLoadGM2L1Test, DN2ZN_float_column_stride_65712) { TestTload<4, float, 1, 1, 1, 32, 16, 1, 1, 1, 65712, 16>(); }
 
 TEST_F(TLoadGM2L1Test, DN2ZN_int16_t_1_1_1_155_250_1_1_1_752_1000)
 {
