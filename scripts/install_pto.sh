@@ -210,7 +210,7 @@ main() {
 
   if check_toolkit_installed "$TOOLKIT_INSTALL_PATH"; then
     download_pto_isa_run "$ARCH"
-    install_pto_isa_run "$DOWNLOAD_DIR" "$TOOLKIT_INSTALL_PATH"
+    install_pto_isa_run "$TOOLKIT_INSTALL_PATH"
   else
     if [[ -z "$TOOLKIT_PACKAGE_PATH" ]]; then
       error "no toolkit package info"
