@@ -46,6 +46,7 @@ PTO 相关文档主要覆盖以下几类内容：
 - [快速开始指南](getting-started.md)：环境准备、CPU / NPU 运行说明
 - [测试说明](../../tests/README.md)：测试入口、测试脚本与常用命令
 - [文档构建说明](website.md)：MkDocs 文档本地构建说明
+- [SuperNPUBench PTO-C CPU-SIM 验证套件](linx-supernpubench.md)：源码迁移适配层、桥接辅助函数与 612 项用例运行器
 
 ### 4. 其他相关文档
 
