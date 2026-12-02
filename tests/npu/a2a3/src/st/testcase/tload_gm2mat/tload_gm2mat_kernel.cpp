@@ -520,6 +520,8 @@ template void LaunchTLoad<1, uint64_t, 1, 2, 1, 32, 11, 1, 3, 2, 32, 93>(uint64_
 template void LaunchTLoad<4, uint16_t, 1, 1, 1, 256, 1024, 1, 1, 1, 256, 1024>(
     uint16_t* out, uint16_t* src, void* stream);
 template void LaunchTLoad<4, float, 1, 1, 1, 49, 35, 1, 1, 1, 49, 35>(float* out, float* src, void* stream);
+template void LaunchTLoad<4, float, 1, 1, 1, 32, 16, 1, 1, 1, 65536, 16>(float* out, float* src, void* stream);
+template void LaunchTLoad<4, float, 1, 1, 1, 32, 16, 1, 1, 1, 65712, 16>(float* out, float* src, void* stream);
 template void LaunchTLoad<4, int16_t, 1, 1, 1, 155, 250, 1, 1, 1, 752, 1000>(int16_t* out, int16_t* src, void* stream);
 template void LaunchTLoad<4, int8_t, 1, 1, 1, 1023, 511, 1, 1, 1, 1024, 1024>(int8_t* out, int8_t* src, void* stream);
 

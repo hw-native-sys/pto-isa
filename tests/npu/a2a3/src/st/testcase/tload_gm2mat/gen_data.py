@@ -179,6 +179,8 @@ if __name__ == "__main__":
         "TLoadGM2L1Test.NDC1HWC02NDC1HWC0_bfloat16_1_1_10_16_2_2_2_256_16_100",  # cut N D C1 W
         "TLoadGM2L1Test.NDC1HWC02NDC1HWC0_bfloat16_1_1_1_1_8192_2_8_16_16_8192",  # cut N D C1 H
         "TLoadGM2L1Test.NDC1HWC02NDC1HWC0_float_1_1_1_112_112_2_2_3_224_224",  # cut N D C1 H W
+        "TLoadGM2L1Test.DN2ZN_float_column_stride_65536",
+        "TLoadGM2L1Test.DN2ZN_float_column_stride_65712",
     ]
 
     case_params_list = [
@@ -248,6 +250,8 @@ if __name__ == "__main__":
         GlobalTensorInfo(np.float16, "NDC1HWC02NDC1HWC0", 1, 1, 10, 16, 2, 2, 2, 256, 16, 100),
         GlobalTensorInfo(np.float16, "NDC1HWC02NDC1HWC0", 1, 1, 1, 1, 8192, 2, 8, 16, 16, 8192),
         GlobalTensorInfo(np.float32, "NDC1HWC02NDC1HWC0", 1, 1, 1, 112, 112, 2, 2, 3, 224, 224),
+        GlobalTensorInfo(np.float32, "DN2ZN", 1, 1, 1, 32, 16, 1, 1, 1, 65536, 16),
+        GlobalTensorInfo(np.float32, "DN2ZN", 1, 1, 1, 32, 16, 1, 1, 1, 65712, 16),
     ]
 
     for i, case_name in enumerate(case_name_list):

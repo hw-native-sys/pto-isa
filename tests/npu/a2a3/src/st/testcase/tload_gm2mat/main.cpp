@@ -261,6 +261,10 @@ TEST_F(TLoadGM2L1Test, DN2ZN_float_t_1_1_1_49_35_1_1_1_49_35)
     TestTload<4, float, 1, 1, 1, 49, 35, 1, 1, 1, 49, 35>();
 }
 
+TEST_F(TLoadGM2L1Test, DN2ZN_float_column_stride_65536) { TestTload<4, float, 1, 1, 1, 32, 16, 1, 1, 1, 65536, 16>(); }
+
+TEST_F(TLoadGM2L1Test, DN2ZN_float_column_stride_65712) { TestTload<4, float, 1, 1, 1, 32, 16, 1, 1, 1, 65712, 16>(); }
+
 TEST_F(TLoadGM2L1Test, DN2ZN_int16_t_1_1_1_155_250_1_1_1_752_1000)
 {
     TestTload<4, int16_t, 1, 1, 1, 155, 250, 1, 1, 1, 752, 1000>();
