@@ -275,6 +275,4 @@ TEST_F(TCVTTest, saturation_fp16_int16_1x32) { test_tcvt_saturation<int16_t, acl
 TEST_F(TCVTTest, saturation_fp16_uint8_1x32) { test_tcvt_saturation<uint8_t, aclFloat16, 1, 32, 1, 32>(); }
 
 TEST_F(TCVTTest, saturation_int32_int16_1x32) { test_tcvt_saturation<int16_t, int32_t, 1, 32, 1, 32>(); }
-
-TEST_F(TCVTTest, saturation_int32_int16_1x32) { test_tcvt_saturation<int16_t, int32_t, 1, 32, 1, 32>(); }
 #endif // ENABLE_SATURATION_TESTS
