@@ -277,6 +277,75 @@ __tf__ PTO_INTERNAL void TMovCbufToCbuf(typename DstTile::TileDType __out__ dst,
 }
 
 template <typename DstTile, typename SrcTile, typename DstPtr, typename SrcPtr>
+PTO_INTERNAL void TMovCbufToCbufNz2NzRetile(DstPtr dstAddr, SrcPtr srcData, uint16_t validRow, uint16_t validCol)
+{
+    using dstType = typename DstTile::DType;
+    using srcType = typename SrcTile::DType;
+    constexpr int32_t c0Size = BLOCK_BYTE_SIZE / sizeof(dstType);
+    // Different inner box sizes (e.g., Acc SFractalSize=1024 -> Mat SFractalSize=512).
+    // Use LOOP_ENHANCE with strided copy: loop3 iterates over rows within a block,
+    // loop4 iterates over c0-sized chunks within a row.
+    // Src strides are in units of C0_BYTE_SIZE (32 bytes); dst strides are in bytes
+    constexpr uint64_t C0_BYTE_SIZE = 32;
+    constexpr uint32_t srcInnerRows = SrcTile::InnerRows;
+    constexpr uint32_t srcInnerCols = SrcTile::InnerCols;
+    constexpr uint32_t srcInnerNumel = SrcTile::InnerNumel;
+    constexpr uint32_t srcBlockNumRow = SrcTile::Rows / srcInnerRows;
+    constexpr uint32_t dstInnerRows = DstTile::InnerRows;
+    constexpr uint32_t dstInnerCols = DstTile::InnerCols;
+    constexpr uint32_t dstInnerNumel = DstTile::InnerNumel;
+    constexpr uint32_t dstBlockNumRow = DstTile::Rows / dstInnerRows;
+
+    __cbuf__ uint8_t* srcBytes = reinterpret_cast<__cbuf__ uint8_t*>(srcData);
+    __cbuf__ uint8_t* dstBytes = reinterpret_cast<__cbuf__ uint8_t*>(dstAddr);
+    uint16_t alignedValidCol = CeilAlignment(validCol, c0Size);
+    uint32_t chunksPerRow = static_cast<uint32_t>(alignedValidCol) / c0Size;
+    uint32_t numRowsPerBlock = static_cast<uint32_t>(validRow) / dstBlockNumRow;
+    // Number of Mat block-columns per Acc block-column
+    uint32_t srcBlockColPerDst = srcInnerCols / dstInnerCols;
+
+    pipe_barrier(PIPE_ALL);
+    for (uint32_t srcBlkCol = 0; srcBlkCol < srcBlockNumRow; ++srcBlkCol) {
+        // Each source block-column maps to srcBlockColPerDst destination block-columns
+        for (uint32_t dstBlkColOff = 0; dstBlkColOff < srcBlockColPerDst; ++dstBlkColOff) {
+            for (uint32_t blkRow = 0; blkRow < dstBlockNumRow; ++blkRow) {
+                // source block offset
+                uint32_t srcBlkIdx = srcBlockNumRow * srcBlkCol + blkRow;
+                uint32_t srcBlkOff = srcBlkIdx * srcInnerNumel * sizeof(srcType);
+                // Column offset within source block for this dst block-column
+                uint32_t srcColOff = dstBlkColOff * dstInnerCols * sizeof(srcType);
+                // Destination block offset
+                uint32_t dstBlkCol = srcBlkCol * srcBlockColPerDst + dstBlkColOff;
+                uint32_t dstBlkIdx = dstBlockNumRow * dstBlkCol + blkRow;
+                uint32_t dstBlkOff = dstBlkIdx * dstInnerNumel * sizeof(dstType);
+
+                // Stride copy: numRowsPerBlock rows, chunksPerRow chunks per row
+                uint64_t loop4Size = chunksPerRow;
+                uint64_t loop4SrcStride = 1; // units of C0_BYTE_SIZE
+                uint64_t loop4DstStride = C0_BYTE_SIZE;
+                uint64_t loop3Size = numRowsPerBlock;
+                uint64_t loop3SrcStride = (srcInnerCols * sizeof(srcType)) / C0_BYTE_SIZE; // unit of C0_BYTE_SIZE
+                uint64_t loop3DstStride = dstInnerCols * sizeof(dstType);
+
+                uint64_t xm =
+                    loop4DstStride | (loop3Size << 40) | (static_cast<uint64_t>(fixp_trans_mode_t::LOOP_ENHANCE) << 61);
+                uint64_t xt = loop4DstStride | (1ULL << 40);     // loop2Size=1
+                uint64_t config = loop3DstStride | (1ULL << 40); // loop1Size=1, padEn=0, splitEn=0
+                uint64_t nzPara = loop4Size | (1ULL << 16) | (loop3SrcStride << 32) | (loop4SrcStride << 48);
+
+                set_loopenhance_para(config);
+                set_fixp_nz_para(nzPara);
+                fix_cbuf_to_cbuf(
+                    reinterpret_cast<__cbuf__ int16_t*>(dstBytes + dstBlkOff),
+                    reinterpret_cast<__cbuf__ int16_t*>(srcBytes + srcBlkOff + srcColOff), xm, xt);
+                set_fixp_nz_para(0);
+            }
+        }
+    }
+    pipe_barrier(PIPE_ALL);
+}
+
+template <typename DstTile, typename SrcTile, typename DstPtr, typename SrcPtr>
 PTO_INTERNAL void TMovCbufToCbufAccDispatch(
     DstPtr dstAddr, SrcPtr srcData, uint16_t validRow, uint16_t validCol, uint16_t sizeMul)
 {
@@ -310,68 +379,7 @@ PTO_INTERNAL void TMovCbufToCbufAccDispatch(
             uint32_t totalBytes = static_cast<uint32_t>(SrcTile::Rows * SrcTile::Cols * sizeof(srcType));
             L1CopyL1Sdk((__cbuf__ void*)dstAddr, (__cbuf__ void*)srcData, totalBytes);
         } else {
-            // Different inner box sizes (e.g., Acc SFractalSize=1024 -> Mat SFractalSize=512).
-            // Use LOOP_ENHANCE with strided copy: loop3 iterates over rows within a block,
-            // loop4 iterates over c0-sized chunks within a row.
-            // Src strides are in units of C0_BYTE_SIZE (32 bytes); dst strides are in bytes
-            constexpr uint64_t C0_BYTE_SIZE = 32;
-            constexpr uint32_t srcInnerRows = SrcTile::InnerRows;
-            constexpr uint32_t srcInnerCols = SrcTile::InnerCols;
-            constexpr uint32_t srcInnerNumel = SrcTile::InnerNumel;
-            constexpr uint32_t srcBlockNumRow = SrcTile::Rows / srcInnerRows;
-            constexpr uint32_t dstInnerRows = DstTile::InnerRows;
-            constexpr uint32_t dstInnerCols = DstTile::InnerCols;
-            constexpr uint32_t dstInnerNumel = DstTile::InnerNumel;
-            constexpr uint32_t dstBlockNumRow = DstTile::Rows / dstInnerRows;
-
-            __cbuf__ uint8_t* srcBytes = reinterpret_cast<__cbuf__ uint8_t*>(srcData);
-            __cbuf__ uint8_t* dstBytes = reinterpret_cast<__cbuf__ uint8_t*>(dstAddr);
-            uint16_t alignedValidCol = CeilAlignment(validCol, c0Size);
-            uint32_t chunksPerRow = static_cast<uint32_t>(alignedValidCol) / c0Size;
-            uint32_t numRowsPerBlock = static_cast<uint32_t>(validRow) / dstBlockNumRow;
-            // Number of Mat block-columns per Acc block-column
-            uint32_t srcBlockColPerDst = srcInnerCols / dstInnerCols;
-
-            pipe_barrier(PIPE_ALL);
-            for (uint32_t srcBlkCol = 0; srcBlkCol < srcBlockNumRow; ++srcBlkCol) {
-                // Each source block-column maps to srcBlockColPerDst destination block-columns
-                for (uint32_t dstBlkColOff = 0; dstBlkColOff < srcBlockColPerDst; ++dstBlkColOff) {
-                    for (uint32_t blkRow = 0; blkRow < dstBlockNumRow; ++blkRow) {
-                        // source block offset
-                        uint32_t srcBlkIdx = srcBlockNumRow * srcBlkCol + blkRow;
-                        uint32_t srcBlkOff = srcBlkIdx * srcInnerNumel * sizeof(srcType);
-                        // Column offset within source block for this dst block-column
-                        uint32_t srcColOff = dstBlkColOff * dstInnerCols * sizeof(srcType);
-                        // Destination block offset
-                        uint32_t dstBlkCol = srcBlkCol * srcBlockColPerDst + dstBlkColOff;
-                        uint32_t dstBlkIdx = dstBlockNumRow * dstBlkCol + blkRow;
-                        uint32_t dstBlkOff = dstBlkIdx * dstInnerNumel * sizeof(dstType);
-
-                        // Stride copy: numRowsPerBlock rows, chunksPerRow chunks per row
-                        uint64_t loop4Size = chunksPerRow;
-                        uint64_t loop4SrcStride = 1; // units of C0_BYTE_SIZE
-                        uint64_t loop4DstStride = C0_BYTE_SIZE;
-                        uint64_t loop3Size = numRowsPerBlock;
-                        uint64_t loop3SrcStride =
-                            (srcInnerCols * sizeof(srcType)) / C0_BYTE_SIZE; // unit of C0_BYTE_SIZE
-                        uint64_t loop3DstStride = dstInnerCols * sizeof(dstType);
-
-                        uint64_t xm = loop4DstStride | (loop3Size << 40) |
-                                      (static_cast<uint64_t>(fixp_trans_mode_t::LOOP_ENHANCE) << 61);
-                        uint64_t xt = loop4DstStride | (1ULL << 40);     // loop2Size=1
-                        uint64_t config = loop3DstStride | (1ULL << 40); // loop1Size=1, padEn=0, splitEn=0
-                        uint64_t nzPara = loop4Size | (1ULL << 16) | (loop3SrcStride << 32) | (loop4SrcStride << 48);
-
-                        set_loopenhance_para(config);
-                        set_fixp_nz_para(nzPara);
-                        fix_cbuf_to_cbuf(
-                            reinterpret_cast<__cbuf__ int16_t*>(dstBytes + dstBlkOff),
-                            reinterpret_cast<__cbuf__ int16_t*>(srcBytes + srcBlkOff + srcColOff), xm, xt);
-                        set_fixp_nz_para(0);
-                    }
-                }
-            }
-            pipe_barrier(PIPE_ALL);
+            TMovCbufToCbufNz2NzRetile<DstTile, SrcTile>(dstAddr, srcData, validRow, validCol);
         }
     }
 }
