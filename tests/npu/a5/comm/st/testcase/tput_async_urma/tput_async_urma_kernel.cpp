@@ -105,10 +105,7 @@ bool RunPutAsyncUrmaRootPutKernel(
 
     uint8_t* input_host = nullptr;
     uint8_t* output_host = nullptr;
-    aclrtMallocHost(reinterpret_cast<void**>(&input_host), count * sizeof(T));
-    aclrtMallocHost(reinterpret_cast<void**>(&output_host), count * sizeof(T));
-    if (!input_host || !output_host) {
-        std::cerr << "[ERROR] aclrtMallocHost failed!" << std::endl;
+    if (!AllocateUrmaHostBuffers(input_host, count * sizeof(T), output_host, count * sizeof(T), n_ranks)) {
         ctx.Cleanup();
         return false;
     }
@@ -278,10 +275,7 @@ bool RunPutAsyncUrmaRunKernel(
 
     uint8_t* input_host = nullptr;
     uint8_t* output_host = nullptr;
-    aclrtMallocHost(reinterpret_cast<void**>(&input_host), slotElems * sizeof(T));
-    aclrtMallocHost(reinterpret_cast<void**>(&output_host), slotElems * sizeof(T));
-    if (!input_host || !output_host) {
-        std::cerr << "[ERROR] aclrtMallocHost failed!" << std::endl;
+    if (!AllocateUrmaHostBuffers(input_host, slotElems * sizeof(T), output_host, slotElems * sizeof(T), n_ranks)) {
         ctx.Cleanup();
         return false;
     }
@@ -400,25 +394,25 @@ bool RunPutAsyncUrmaPoolAutoAivCountKernel(
 
     const uint32_t queried = UrmaWorkspaceManager::QueryDeviceAivCount();
     const uint32_t perCore = ctx.urmaMgr.JettiesPerCore();
-    if (queried == 0U || perCore == 0U || ctx.urmaMgr.JettyCount() != queried * perCore) {
+    bool aivOk = queried != 0U && perCore != 0U && ctx.urmaMgr.JettyCount() == queried * perCore;
+    if (!aivOk) {
         std::cerr << "[ERROR] auto aivCount pool rank=" << rank_id << " queried=" << queried
                   << " jettyCount=" << ctx.urmaMgr.JettyCount() << " jettiesPerCore=" << ctx.urmaMgr.JettiesPerCore()
                   << std::endl;
-        ctx.Cleanup();
-        return false;
-    }
-    if (queried < static_cast<uint32_t>(nAiv)) {
+    } else if (queried < static_cast<uint32_t>(nAiv)) {
         std::cerr << "[ERROR] device AIV count " << queried << " is smaller than the 2-block transfer" << std::endl;
+        aivOk = false;
+    }
+    // Everything below this point is collective, starting with AllocateUrmaHostBuffers.
+    if (!ValidateAllRanks(aivOk, n_ranks)) {
         ctx.Cleanup();
         return false;
     }
 
     uint8_t* input_host = nullptr;
     uint8_t* output_host = nullptr;
-    aclrtMallocHost(reinterpret_cast<void**>(&input_host), slotElems * sizeof(float));
-    aclrtMallocHost(reinterpret_cast<void**>(&output_host), slotElems * sizeof(float));
-    if (!input_host || !output_host) {
-        std::cerr << "[ERROR] aclrtMallocHost failed!" << std::endl;
+    if (!AllocateUrmaHostBuffers(
+            input_host, slotElems * sizeof(float), output_host, slotElems * sizeof(float), n_ranks)) {
         ctx.Cleanup();
         return false;
     }
@@ -547,10 +541,7 @@ bool RunPutAsyncUrmaAllToAllKernel(
 
     uint8_t* input_host = nullptr;
     uint8_t* output_host = nullptr;
-    aclrtMallocHost(reinterpret_cast<void**>(&input_host), count * sizeof(T));
-    aclrtMallocHost(reinterpret_cast<void**>(&output_host), recvElems * sizeof(T));
-    if (!input_host || !output_host) {
-        std::cerr << "[ERROR] aclrtMallocHost failed!" << std::endl;
+    if (!AllocateUrmaHostBuffers(input_host, count * sizeof(T), output_host, recvElems * sizeof(T), n_ranks)) {
         ctx.Cleanup();
         return false;
     }

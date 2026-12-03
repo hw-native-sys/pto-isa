@@ -262,21 +262,6 @@ __global__ AICORE void TPutAsyncNotifyUrmaKernel(
 #endif
 }
 
-bool ValidateAllRanks(bool localOk, int nRanks)
-{
-    const uint8_t localState = localOk ? 1U : 0U;
-    std::vector<uint8_t> states(static_cast<size_t>(nRanks), 0U);
-    if (CommMpiAllgather(&localState, 1, states.data(), 1) != 0) {
-        return false;
-    }
-    for (uint8_t state : states) {
-        if (state == 0U) {
-            return false;
-        }
-    }
-    return true;
-}
-
 UrmaTestContext gUrmaTestContext;
 bool gUrmaTestContextInitialized = false;
 
@@ -630,10 +615,7 @@ bool RunNotifyUrmaPoolKernel(
 
     uint8_t* input_host = nullptr;
     uint8_t* output_host = nullptr;
-    aclrtMallocHost(reinterpret_cast<void**>(&input_host), slotElems * sizeof(T));
-    aclrtMallocHost(reinterpret_cast<void**>(&output_host), slotElems * sizeof(T));
-    if (!input_host || !output_host) {
-        std::cerr << "[ERROR] aclrtMallocHost failed!" << std::endl;
+    if (!AllocateUrmaHostBuffers(input_host, slotElems * sizeof(T), output_host, slotElems * sizeof(T), n_ranks)) {
         ctx.Cleanup();
         return false;
     }

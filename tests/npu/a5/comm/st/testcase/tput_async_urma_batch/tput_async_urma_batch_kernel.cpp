@@ -884,7 +884,7 @@ bool RunTPutAsyncUrmaBatchConsumeRank(
             aclrtMemset(deviceSignal, sizeof(signalValue), 0, sizeof(signalValue)) == ACL_SUCCESS &&
             aclrtMemset(deviceStatus, sizeof(uint32_t), 0, sizeof(uint32_t)) == ACL_SUCCESS;
     }
-    if (!setupOk) {
+    if (!AllRanksReady(setupOk, rankId, nRanks)) {
         if (deviceConsumed != nullptr) {
             (void)aclrtFree(deviceConsumed);
         }

@@ -114,10 +114,7 @@ bool RunGetAsyncUrmaRootGetKernel(
     }
 
     uint8_t *input_host = nullptr, *output_host = nullptr;
-    aclrtMallocHost(reinterpret_cast<void**>(&input_host), count * sizeof(T));
-    aclrtMallocHost(reinterpret_cast<void**>(&output_host), recv_elems * sizeof(T));
-    if (!input_host || !output_host) {
-        std::cerr << "[ERROR] aclrtMallocHost failed!" << std::endl;
+    if (!AllocateUrmaHostBuffers(input_host, count * sizeof(T), output_host, recv_elems * sizeof(T), n_ranks)) {
         ctx.Cleanup();
         return false;
     }

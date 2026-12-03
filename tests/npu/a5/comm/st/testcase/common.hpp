@@ -390,6 +390,52 @@ using UrmaLayout = pto::comm::urma::UrmaLayout;
 // ============================================================================
 // UrmaTestContext: HCCL-based URMA host setup for TGET_ASYNC / TPUT_ASYNC ST.
 // ============================================================================
+inline bool ValidateAllRanks(bool localOk, int nRanks)
+{
+    const int commSize = CommMpiSize();
+    if (nRanks <= 1 || commSize <= 1) {
+        return localOk;
+    }
+    const uint8_t localState = localOk ? 1U : 0U;
+    std::vector<uint8_t> states(static_cast<size_t>(commSize), 0U);
+    if (CommMpiAllgather(&localState, 1, states.data(), 1) != 0) {
+        return false;
+    }
+    for (uint8_t state : states) {
+        if (state == 0U) {
+            return false;
+        }
+    }
+    return true;
+}
+
+inline bool AllocateUrmaHostBuffers(
+    uint8_t*& input, size_t inputBytes, uint8_t*& output, size_t outputBytes, int nRanks)
+{
+    const bool inputAllocated =
+        aclrtMallocHost(reinterpret_cast<void**>(&input), inputBytes) == ACL_SUCCESS && input != nullptr;
+    const bool outputAllocated =
+        aclrtMallocHost(reinterpret_cast<void**>(&output), outputBytes) == ACL_SUCCESS && output != nullptr;
+    const bool localReady = inputAllocated && outputAllocated;
+
+    // All ranks must choose the same path before entering communication or cleanup barriers.
+    if (ValidateAllRanks(localReady, nRanks)) {
+        return true;
+    }
+    if (!localReady) {
+        std::cerr << "[ERROR] aclrtMallocHost failed!" << std::endl;
+    }
+    if (inputAllocated) {
+        aclrtFreeHost(input);
+    }
+    if (outputAllocated) {
+        aclrtFreeHost(output);
+    }
+    input = nullptr;
+    output = nullptr;
+    return false;
+}
+
 struct UrmaTestContext {
     int deviceId{-1};
     int rankId{-1};
@@ -440,26 +486,29 @@ struct UrmaTestContext {
         return AllocCommBuffer(commBytesNeeded);
     }
 
+    // A rank that returns early here strands its peers inside the collective it skipped, so every
+    // rank runs the broadcast and both agreement points even after a local failure.
     bool SetupCommunicator(int rank_id, int n_ranks)
     {
         HcclRootInfo rootInfo{};
+        bool rootInfoReady = true;
         if (rank_id == 0) {
             rtSetDevice(deviceId);
-            if (HcclGetRootInfo(&rootInfo) != HCCL_SUCCESS) {
+            rootInfoReady = HcclGetRootInfo(&rootInfo) == HCCL_SUCCESS;
+            if (!rootInfoReady) {
                 std::cerr << "[ERROR] HcclGetRootInfo failed" << std::endl;
-                return false;
             }
         }
         CommMpiBcast(&rootInfo, HCCL_ROOT_INFO_BYTES, COMM_MPI_CHAR, 0);
-        CommMpiBarrier();
+        if (!ValidateAllRanks(rootInfoReady, n_ranks)) {
+            return false;
+        }
         HcclResult hret =
             HcclCommInitRootInfo(static_cast<uint32_t>(n_ranks), &rootInfo, static_cast<uint32_t>(rank_id), &comm);
         if (hret != HCCL_SUCCESS) {
             std::cerr << "[ERROR] HcclCommInitRootInfo failed: " << static_cast<int>(hret) << std::endl;
-            return false;
         }
-        CommMpiBarrier();
-        return true;
+        return ValidateAllRanks(hret == HCCL_SUCCESS, n_ranks);
     }
 
     bool SetupNotifyWindow()
@@ -522,6 +571,10 @@ struct UrmaTestContext {
             rtStreamDestroy(stream);
             stream = nullptr;
         }
+        // Setup only bails out through an all-rank agreement point, so every rank reaches this
+        // together. Mirror Cleanup()'s trailing barrier so the next communicator is not created
+        // while a peer is still tearing this one down.
+        CommMpiBarrier();
     }
 
     bool Setup(
@@ -536,24 +589,43 @@ struct UrmaTestContext {
         rankId = rank_id;
         nRanks = n_ranks;
         rootRank = root_rank;
-        if (!SetupDeviceRuntime(rank_id, n_devices, first_device_id, commBytesNeeded) ||
-            !SetupCommunicator(rank_id, n_ranks)) {
+        // SetupDeviceRuntime is purely rank-local and runs ahead of the first collective, so its
+        // result must be agreed on before anyone enters SetupCommunicator.
+        const bool deviceReady = SetupDeviceRuntime(rank_id, n_devices, first_device_id, commBytesNeeded);
+        if (!ValidateAllRanks(deviceReady, n_ranks) || !SetupCommunicator(rank_id, n_ranks)) {
             CleanupSetupFailure();
             return false;
         }
-        if (enableNotifyWindow && !SetupNotifyWindow()) {
-            std::cerr << "[ERROR] Direct notify window setup failed!" << std::endl;
-            CleanupSetupFailure();
-            return false;
+        if (enableNotifyWindow) {
+            const bool windowReady = SetupNotifyWindow();
+            if (!windowReady) {
+                std::cerr << "[ERROR] Direct notify window setup failed!" << std::endl;
+            }
+            if (!ValidateAllRanks(windowReady, n_ranks)) {
+                CleanupSetupFailure();
+                return false;
+            }
         }
         UrmaWorkspaceManager::GetWorkspaceSize(
             static_cast<uint32_t>(n_ranks), &workspaceSize, layout, aivCount, jettiesPerCore);
-        if ((workspaceSize > 0 &&
-             aclrtMalloc(&workspaceAddr, workspaceSize, ACL_MEM_MALLOC_HUGE_FIRST) != ACL_SUCCESS) ||
-            !urmaMgr.Init(
-                comm, static_cast<uint32_t>(rank_id), static_cast<uint32_t>(n_ranks), devBuf, allocSize, workspaceAddr,
-                workspaceSize, layout, aivCount, jettiesPerCore, sqDepth)) {
+        const bool workspaceReady =
+            workspaceSize == 0 || aclrtMalloc(&workspaceAddr, workspaceSize, ACL_MEM_MALLOC_HUGE_FIRST) == ACL_SUCCESS;
+        if (!workspaceReady) {
+            std::cerr << "[ERROR] URMA workspace allocation failed!" << std::endl;
+        }
+        // urmaMgr.Init() registers memory and acquires channels through HCCL, so a rank that has
+        // no workspace must not let its peers enter it.
+        if (!ValidateAllRanks(workspaceReady, n_ranks)) {
+            CleanupSetupFailure();
+            return false;
+        }
+        const bool initReady = urmaMgr.Init(
+            comm, static_cast<uint32_t>(rank_id), static_cast<uint32_t>(n_ranks), devBuf, allocSize, workspaceAddr,
+            workspaceSize, layout, aivCount, jettiesPerCore, sqDepth);
+        if (!initReady) {
             std::cerr << "[ERROR] UrmaWorkspaceManager Init failed!" << std::endl;
+        }
+        if (!ValidateAllRanks(initReady, n_ranks)) {
             CleanupSetupFailure();
             return false;
         }
@@ -615,8 +687,10 @@ inline bool RunUrmaTestMpiLaunch(
         return false;
     }
 
+    // Device count and aclInit are queried per rank, while the test body below is full of
+    // collectives: a rank that skips or bails out on its own hangs everyone else.
     int deviceCount = GetAvailableDeviceCount();
-    if (deviceCount < n_ranks + first_device_id) {
+    if (!ValidateAllRanks(deviceCount >= n_ranks + first_device_id, n_ranks)) {
         if (mpiRank == 0) {
             std::cerr << "[SKIP] Need " << (n_ranks + first_device_id) << " NPU(s), have " << deviceCount << std::endl;
         }
@@ -625,8 +699,14 @@ inline bool RunUrmaTestMpiLaunch(
 
     constexpr int kAclRepeatInit = 100002;
     aclError aclRet = aclInit(nullptr);
-    if (aclRet != ACL_SUCCESS && static_cast<int>(aclRet) != kAclRepeatInit) {
+    const bool aclReady = aclRet == ACL_SUCCESS || static_cast<int>(aclRet) == kAclRepeatInit;
+    if (!aclReady) {
         std::cerr << "[ERROR] aclInit failed: " << static_cast<int>(aclRet) << std::endl;
+    }
+    if (!ValidateAllRanks(aclReady, n_ranks)) {
+        if (aclReady) {
+            aclFinalize();
+        }
         return false;
     }
 
