@@ -12,10 +12,12 @@ See LICENSE in the root of the software repository for the full text of the Lice
 
 #include <array>
 #include <cstdint>
-#include <iostream>
 #include <string_view>
 #include <type_traits>
 
+#if defined(__linux__) && !defined(__CCE_KT_TEST__)
+#include <pto/comm/logger/host_log.hpp>
+#endif
 #include <pto/common/type.hpp>
 #include <pto/costmodel/lightweight_costmodel_types.hpp>
 #include <pto/costmodel/a2a3/formula_costmodel/formula_backend_transfer.hpp>
@@ -236,11 +238,16 @@ inline bool WarnAndFallbackToZero(const CostModelInput& input, CostModelResult& 
 {
     result.cycles = 0.0;
     result.latency_us = 0.0L;
-    std::cerr << "[WARN] lightweight::EstimateCycles fallback to 0 cycles: " << reason
-              << ", op=" << PtoOpcodeToString(input.op) << ", dtype=" << DTypeToString(input.dtype)
-              << ", rows=" << input.rows << ", cols=" << input.cols
-              << ", tile_type=" << TransferTileTypeToString(input.tile_type) << ", data_size=" << input.data_size
-              << '\n';
+#if defined(__linux__) && !defined(__CCE_KT_TEST__)
+    PTO_HOST_LOG_WARN(
+        "COSTMODEL", "lightweight::EstimateCycles fallback to 0 cycles: "
+                         << reason << ", op=" << PtoOpcodeToString(input.op) << ", dtype=" << DTypeToString(input.dtype)
+                         << ", rows=" << input.rows << ", cols=" << input.cols << ", tile_type="
+                         << TransferTileTypeToString(input.tile_type) << ", data_size=" << input.data_size);
+#else
+    (void)input;
+    (void)reason;
+#endif
     return false;
 }
 
