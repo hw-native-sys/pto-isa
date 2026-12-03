@@ -49,6 +49,7 @@ static bool FullResultCmp(const std::vector<float>& expected, const std::vector<
     }
     const size_t n = expected.size();
     int errCount = 0;
+    int nonFiniteCount = 0;
     float maxDiff = 0.0f;
     size_t maxIdx = 0;
     size_t firstErrIdx = n;
@@ -57,26 +58,29 @@ static bool FullResultCmp(const std::vector<float>& expected, const std::vector<
         float diff = std::fabs(expected[i] - actual[i]);
         float relDenom = std::max(std::fabs(expected[i]), 1e-8f);
         float rel = diff / relDenom;
-        if (diff > eps && rel > eps) {
+        bool nonFinite = !std::isfinite(expected[i]) || !std::isfinite(actual[i]);
+        if (nonFinite || (diff > eps && rel > eps)) {
             if (errCount < maxErrPrint) {
                 printf("  ERR[%zu]: exp=%.6e act=%.6e diff=%.6e\n", i, expected[i], actual[i], diff);
             }
-            if (firstErrIdx == n)
+            if (firstErrIdx == n) {
                 firstErrIdx = i;
+            }
             ++errCount;
+            nonFiniteCount += static_cast<int>(nonFinite);
         }
-        if (diff > maxDiff) {
+        if (!nonFinite && diff > maxDiff) {
             maxDiff = diff;
             maxIdx = i;
         }
     }
     int threshold = static_cast<int>(n * eps);
     printf(
-        "[FullResultCmp] elems=%zu, err_count=%d, threshold=%d, max_diff=%.6e at [%zu] (exp=%.6e act=%.6e) "
-        "first_err=%zu\n",
-        n, errCount, threshold, maxDiff, maxIdx, maxIdx < n ? expected[maxIdx] : 0.0f,
+        "[FullResultCmp] elems=%zu, err_count=%d, non_finite=%d, threshold=%d, max_diff=%.6e at [%zu] (exp=%.6e "
+        "act=%.6e) first_err=%zu\n",
+        n, errCount, nonFiniteCount, threshold, maxDiff, maxIdx, maxIdx < n ? expected[maxIdx] : 0.0f,
         maxIdx < n ? actual[maxIdx] : 0.0f, firstErrIdx);
-    return errCount <= threshold;
+    return nonFiniteCount == 0 && errCount <= threshold;
 }
 
 template <int kEmbDim, int kBlockSize, Variant V>
@@ -148,12 +152,12 @@ static bool RunOneCase(const std::string& caseName, int tableRows)
     std::vector<float> golden(B * D);
     std::vector<float> actual(B * D);
     ReadFile(gDir + "/golden.bin", fSz, golden.data(), outBytes);
+    bool pass = false;
     if (memcpy_s(actual.data(), outBytes, hOutput, outBytes) != EOK) {
         printf("[ERROR] memcpy_s failed for actual output\n");
-        return false;
+    } else {
+        pass = FullResultCmp(golden, actual);
     }
-
-    bool pass = FullResultCmp(golden, actual, 0.001f);
 
     aclrtFree(dTable);
     aclrtFree(dIdx);
