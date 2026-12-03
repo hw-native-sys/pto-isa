@@ -343,11 +343,16 @@ def find_binaries(build_dir: Path, build_type: str) -> Dict[str, Path]:
     return binaries
 
 
-def run_gtest_binary(binary: Path, gtest_filter: Optional[str], build_type: str,
-                     verbose: bool) -> None:
+def run_gtest_binary(
+    binary: Path, gtest_filter: Optional[str], build_type: str, verbose: bool, xml_output: Optional[Path] = None
+) -> None:
     cmd: List[str] = [str(binary)]
     if gtest_filter:
         cmd.append(f"--gtest_filter={gtest_filter}")
+
+    if xml_output:
+        xml_output.parent.mkdir(parents=True, exist_ok=True)
+        cmd.append(f"--gtest_output=xml:{xml_output}")
 
     # costmodel ST test data is under build_dir/..., and tests use paths like "../<suite.case>/input1.bin".
     # For multi-config generators on Windows, binaries are under build/bin/<Config>/, so we run from build/bin/.
@@ -723,23 +728,31 @@ def execute_tests(args, source_dir, build_dir) -> int:
     else:
         selected = sorted(binaries.items(), key=lambda x: x[0])
 
-    results = run_selected_tests(args, source_dir, build_dir, selected)
+    xml_dir: Optional[Path] = None
+    if args.xml_dir:
+        xml_dir = Path(args.xml_dir)
+        if not xml_dir.is_absolute():
+            xml_dir = build_dir / xml_dir
+
+    results = run_selected_tests(args, source_dir, build_dir, selected, xml_dir)
     if results:
         print_test_summary(results)
     return 0
 
 
-def run_selected_tests(args, source_dir, build_dir, selected) -> List[List[str]]:
+def run_selected_tests(args, source_dir, build_dir, selected, xml_dir=None) -> List[List[str]]:
     logging.info("\n== TESTS ==")
     results: List[List[str]] = []
     for testcase, binary in selected:
+        xml_output = xml_dir / f"{testcase}.xml" if xml_dir else None
         t0 = time.perf_counter()
         try:
             run_gtest_binary(
                 binary=binary,
                 gtest_filter=args.gtest_filter,
                 build_type=args.build_type,
-                verbose=args.verbose
+                verbose=args.verbose,
+                xml_output=xml_output,
             )
             status = "PASS"
         except Exception:
