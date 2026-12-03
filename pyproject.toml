@@ -12,7 +12,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "pto-isa"
-version = "9.1.0"
+version = "9.3.0"
 description = "PTO Tile Library - A tile-based programming library for AI Core"
 readme = "README_en.md"
 requires-python = ">=3.9"
