@@ -26,5 +26,6 @@ See LICENSE in the root of the software repository for the full text of the Lice
 #include "pto/npu/a6r2/TMatmul.hpp"
 #include "pto/npu/a6r2/TPush.hpp"
 #include "pto/npu/a6r2/TPop.hpp"
+#include "pto/npu/a6r2/TQuant.hpp"
 
 #endif // PTO_NPU_A6R2_HEADER_HPP

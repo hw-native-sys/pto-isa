@@ -45,12 +45,17 @@ PTO_INTERNAL void PopRMaxTileFromFiFo(RingFiFo& fifo, int entryOffset, RMaxTile&
 // Infer GroupMax valid shape from popTile (fixpipe src) valid shape + TConfig::group_num:
 //   NZ2ND (RowMajor): [srcValidRow, srcValidCol/group_num]
 //   NZ2DN (ColMajor): [srcValidCol/group_num, srcValidRow]
+// Storage Cols must match the FIXP's 32-B-padded gMax row stride
+// (MaxTrackGMaxStorageCols): NZ2ND pads the group count, NZ2DN pads the M
+// extent. When the packed row is already 32-B aligned this equals the packed
+// shape, so aligned tiles are unchanged.
 template <typename PopTile, typename GMaxTile, typename TConfig>
 PTO_INTERNAL void SetMaxTrackGMaxValidShape(PopTile& popTile, GMaxTile& gMaxTile)
 {
     static_assert(
         GMaxTile::ValidRow == DYNAMIC && GMaxTile::ValidCol == DYNAMIC,
         "Fix: MaxTrack gMaxTile ValidRow/ValidCol must be DYNAMIC.");
+    using T = typename GMaxTile::DType;
     constexpr unsigned groupNum = static_cast<unsigned>(TConfig::group_num);
     static_assert(groupNum > 0, "Fix: MaxTrack TConfig::group_num must be > 0.");
     static_assert(
@@ -59,13 +64,18 @@ PTO_INTERNAL void SetMaxTrackGMaxValidShape(PopTile& popTile, GMaxTile& gMaxTile
     const unsigned srcValidCol = popTile.GetValidCol();
     if constexpr (PopTile::isRowMajor) {
         static_assert(
-            GMaxTile::Cols == PopTile::Cols / groupNum,
-            "Fix: MaxTrack NZ2ND gMaxTile Cols must equal popTile Cols / TConfig::group_num.");
+            GMaxTile::Cols == MaxTrackGMaxStorageCols<T>(PopTile::Cols / static_cast<int>(groupNum)),
+            "Fix: MaxTrack NZ2ND gMaxTile storage Cols must equal the 32B-padded "
+            "popTile Cols / TConfig::group_num (MaxTrackGMaxStorageCols).");
         gMaxTile.SetValidShape(srcValidRow, srcValidCol / groupNum);
     } else {
         static_assert(
             GMaxTile::Rows == PopTile::Cols / groupNum,
             "Fix: MaxTrack NZ2DN gMaxTile Rows must equal popTile Cols / TConfig::group_num.");
+        static_assert(
+            GMaxTile::Cols == MaxTrackGMaxStorageCols<T>(PopTile::Rows),
+            "Fix: MaxTrack NZ2DN gMaxTile storage Cols must equal the 32B-padded "
+            "popTile Rows (MaxTrackGMaxStorageCols).");
         gMaxTile.SetValidShape(srcValidCol / groupNum, srcValidRow);
     }
 }

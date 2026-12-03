@@ -3252,6 +3252,30 @@ PTO_INST RecordEvent TQUANT(
     return {};
 }
 
+#if defined(PTO_NPU_ARCH_A6R2)
+// A6R2 MaxTrack only: TQUANT with the group max provided by the FIXP unit
+// (TPUSH MaxTrack abs+groupmax + TPOP gMaxTile). Stage 1 (AbsReduceMax) is
+// skipped; stages 2-3 run on the popped src tile. `max` is the popped GMaxTile
+// (input, group size 32, 32-B-padded rows). TQUANT_IMPL lives in
+// a6r2/TQuant.hpp (included only for dav-920r2). The explicit MxMaxSource tag
+// keeps this overload invisible to existing call sites.
+template <
+    int grp_axis, auto mx_alg, MxMaxSource maxSrc, typename TileDataOut = void, typename TileDataSrc = void,
+    typename TileDataExp = void, typename TileDataMax = void, typename TileDataScaling = void, typename... WaitEvents>
+PTO_INST RecordEvent TQUANT(
+    TileDataOut& dst, TileDataSrc& src, TileDataExp* exp, TileDataMax* max, TileDataScaling* scaling,
+    WaitEvents&... events)
+{
+    detail::PtoWaitEvents(events...);
+    MAP_INSTR_IMPL_T_ROLES(
+        TQUANT,
+        PTO_TEMPLATE_ARGS(
+            grp_axis, mx_alg, maxSrc, TileDataOut, TileDataSrc, TileDataExp, TileDataMax, TileDataScaling),
+        "OIIOO", dst, src, exp, max, scaling);
+    return {};
+}
+#endif // PTO_NPU_ARCH_A6R2
+
 template <typename TileDataDst, typename TileDataSrc, typename... WaitEvents>
 PTO_INST RecordEvent
 TINTERLEAVE(TileDataDst& dst1, TileDataDst& dst0, TileDataSrc& src1, TileDataSrc& src0, WaitEvents&... events)

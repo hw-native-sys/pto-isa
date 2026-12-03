@@ -161,6 +161,7 @@ endfunction()
 set(ALL_TESTCASES
     tadd
     tpushpop_c2v_maxtrack
+    tquant_gmax
     tmatmul
     tmatmul_mx
     tmatmul_acc

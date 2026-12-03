@@ -42,6 +42,7 @@ For a tile $x \in \mathbb{R}^{M \times N}$ grouped along axis `grp_axis` (ND: ax
 - $V_{\max}$ = destination MAX_NORM (448 for e4m3, 6 for e2m1).
 - Stages 1–2 use exact IEEE-754 bit manipulation (no FP `log`/`floor`); stage 3 uses hardware cast with stochastic rounding (`SPR.CTRL[50]=1`).
 - **ND** ("normal direction", `grp_axis=1`): groups of 32 consecutive **columns** — the default/standard grouping. **DN** (`grp_axis=0`): groups of 32 consecutive **rows** — a transposed-style grouping along axis-0; exponent tile shape `M̂×N`, `M̂ = M/32`.
+- **A6R2**: when the producer pushes the source tile through `TPUSH` with `FixpipeParams<..., MaxTrack<abs_en=true, groupmax_en=true, ..., group_num=32>>`, the FIXP unit already computes stage 1 (abs + group max on the fixpipe-converted stream). The A6R2 MaxTrack `TQUANT` overload below then runs **stages 2–3 only**, consuming the popped `gMaxTile` as the stage-1 result.
 
 ### Integer INT8 (affine, 5-stage cast)
 
@@ -67,6 +68,27 @@ PTO_INST RecordEvent TQUANT(TileDataOut &dst, TileDataSrc &src, TileDataExp *exp
 |----------------|--------|---------|
 | `grp_axis` | `0` = DN (axis-0 groups), `1` = ND (axis-1 groups) | Quantization group axis |
 | `mx_alg` | `MxQuantAlg::OcpMxFp8E4M3`, `NvMxFp8E4M3`, `OcpMxFp4E2M1`, `NvMxFp4E2M1` | Format + scale algorithm |
+
+### A6R2 MX — group max from the FIXP (`MxMaxSource::FixpGMax`)
+
+```cpp
+template <int grp_axis, auto mx_alg, MxMaxSource maxSrc, typename TileDataOut, typename TileDataSrc,
+          typename TileDataExp, typename TileDataMax, typename TileDataScaling, typename... WaitEvents>
+PTO_INST RecordEvent TQUANT(TileDataOut &dst, TileDataSrc &src, TileDataExp *exp, TileDataMax *max,
+                            TileDataScaling *scaling, WaitEvents &...events);
+```
+
+Available only when `PTO_NPU_ARCH_A6R2` is defined. `maxSrc = MxMaxSource::FixpGMax` selects the MaxTrack path: `max` is the **popped `gMaxTile`** from `TPOP(pipe, vecTile, gMaxTile)` (an input, not scratch), so stage 1 is skipped and only stages 2–3 run. The third explicit template argument is a scoped-enum value, so it never captures the `bool interleave` or type parameters of the other overloads — existing call sites are unaffected. Implementation lives in `include/pto/npu/a6r2/TQuant.hpp`.
+
+Contract:
+
+- `mx_alg` ∈ {`OcpMxFp8E4M3`, `NvMxFp8E4M3`} (MXFP8 only), `grp_axis == 1` (ND), `src` RowMajor — the NZ2ND pop tile.
+- `max` (gMax) dtype == `src` dtype (`float` / `half` / `bfloat16_t` — the fixpipe consumer dtype), Rows == src Rows, storage `Cols == MaxTrackGMaxStorageCols<T>(srcCols / 32)` (the 32-B-padded FIXP gMax row; group size 32 pinned), valid shape `[srcValidRow, srcValidCol / 32]`.
+- `exp` uint8; 2D `[srcRows, stride]` or flat `[1, srcRows * stride]` with `stride >= srcCols / 32` and `stride % 32 == 0` — stage 2 stores each row's exponents with one 32-B-aligned packed VST, so a packed `srcCols / 32` stride is rejected. Stride lanes past `srcCols / 32` are never written (zero-init them to store/check padded rows).
+- `scaling` scratch; same shape rule with `stride * sizeof(T) % 32 == 0`. Stride lanes past `srcCols / 32` are never read by stage 3.
+- `dst` RowMajor with `RowStride == srcCols` (or 1-row flat); `srcCols` a multiple of 32.
+
+End-to-end reference: `tests/npu/a6r2/src/st/testcase/tquant_gmax` (BF16 matmul → `TPUSH` MaxTrack g32 → `TPOP` → `TQUANT<1, OcpMxFp8E4M3, FixpGMax>` → stores of fp8 / exp / vec / padded gMax, bit-exact against the numpy golden).
 
 ### MX — ND legacy (`QuantType` + `QuantScaleAlg`)
 

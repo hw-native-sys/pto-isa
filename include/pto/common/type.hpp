@@ -224,6 +224,18 @@ enum class MxQuantAlg {
     Hif4 = 4,         // HiFloat4 (BF16 -> FP4 e1m2)
 };
 
+// Source of the MX group max (stage-1 abs+group-max) for TQUANT.
+//   Compute  — TQUANT reduces the group max itself (default 5-tile path).
+//   FixpGMax — A6R2 only: the group max was already produced by the FIXP unit
+//              (TPUSH MaxTrack) and popped via TPOP(pipe, vec, gMax). TQUANT
+//              skips stage 1 and runs stages 2-3 on the popped tiles.
+// Used as an explicit template argument on the A6R2 TQUANT overload so it
+// never participates in overload resolution unless requested.
+enum class MxMaxSource {
+    Compute = 0,
+    FixpGMax = 1,
+};
+
 enum class VecStoreMode {
     ND = 0,
     NZ = 1,

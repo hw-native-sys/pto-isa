@@ -19,24 +19,57 @@ namespace pto {
 // Pack A6R2 FIXP MaxTrack sideband for set_fixp_max_cfg:
 //   rowmax_compare_en [0]
 //   rowmax_output     [1]
-//   group_num         [5:2]
+//   groupmax8_en      [5]      — group granularity: 8 when set, 16 when clear
+//   GROUP_N           [4:2]    — 0-based group-size multiplier minus one
 //   abs_en            [8]
 //   groupmax_addr     [31:16]  — UB offset in C0 (32B) units
 //   rowmax_addr       [47:32]  — UB offset in C0 (32B) units
+// HW decodes the group size as (GROUP_N + 1) * (groupmax8_en ? 8 : 16), so the
+// supported sizes are the multiples of 8 up to 64 and the multiples of 16 up to
+// 128. Encoding groupNum as a raw nibble only happens to be right for 8 and 16;
+// 32 would truncate to 0 and silently program group 16. Use FixpGroupNumField()
+// instead.
 // Byte addresses must be converted: field = byteAddr / C0_SIZE_BYTE.
 // Passing raw bytes (e.g. 0x28000) truncates via &0xFFFF to 0x8000; if HW
 // treats that as 32B units it becomes 0x100000 and trips "fixp write ub overflow".
+PTO_INTERNAL constexpr bool IsFixpGroupNumSupported(uint8_t groupNum)
+{
+    if (groupNum == 0) {
+        return false;
+    }
+    // Base-8 sizes: 8, 24, 40, 56 (multiples of 8 that are not multiples of 16).
+    // Base-16 sizes: 16, 32, 48, ..., 128 (GROUP_N field is 3 bits).
+    if ((groupNum % 8) != 0) {
+        return false;
+    }
+    const uint32_t groupN = (groupNum % 16 == 0) ? (groupNum / 16 - 1) : (groupNum / 8 - 1);
+    return groupN <= 7;
+}
+
+// Encode groupNum into the 4-bit [5:2] field: bit 3 is groupmax8_en, bits [2:0]
+// are GROUP_N. Only call after IsFixpGroupNumSupported(groupNum).
+PTO_INTERNAL constexpr uint8_t FixpGroupNumField(uint8_t groupNum)
+{
+    if (groupNum % 16 == 0) {
+        return static_cast<uint8_t>((groupNum / 16 - 1) & 0x7);
+    }
+    return static_cast<uint8_t>(0x8 | ((groupNum / 8 - 1) & 0x7));
+}
+
 PTO_INTERNAL uint64_t MakeFixpMaxConfig(
     bool rowmaxCompareEn, bool rowmaxOutput, uint8_t groupNum, bool absEn, uint32_t groupmaxAddr, uint32_t rowmaxAddr)
 {
     PTO_CPU_ASSERT((groupmaxAddr % C0_SIZE_BYTE) == 0, "Fix: groupmax UB addr must be 32B-aligned.");
     PTO_CPU_ASSERT((rowmaxAddr % C0_SIZE_BYTE) == 0, "Fix: rowmax UB addr must be 32B-aligned.");
+    PTO_CPU_ASSERT(
+        IsFixpGroupNumSupported(groupNum),
+        "Fix: FIXP MaxTrack group_num must be a multiple of 8 (<= 64) or 16 (<= 128).");
     const uint32_t groupmaxC0 = groupmaxAddr / static_cast<uint32_t>(C0_SIZE_BYTE);
     const uint32_t rowmaxC0 = rowmaxAddr / static_cast<uint32_t>(C0_SIZE_BYTE);
     uint64_t cfg = 0;
     cfg |= (rowmaxCompareEn ? 1ULL : 0ULL) << 0;
     cfg |= (rowmaxOutput ? 1ULL : 0ULL) << 1;
-    cfg |= (static_cast<uint64_t>(groupNum) & 0xFULL) << 2;
+    cfg |= static_cast<uint64_t>(FixpGroupNumField(groupNum)) << 2;
     cfg |= (absEn ? 1ULL : 0ULL) << 8;
     cfg |= (static_cast<uint64_t>(groupmaxC0) & 0xFFFFULL) << 16;
     cfg |= (static_cast<uint64_t>(rowmaxC0) & 0xFFFFULL) << 32;
