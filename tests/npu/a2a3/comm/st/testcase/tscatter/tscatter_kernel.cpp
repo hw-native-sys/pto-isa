@@ -111,6 +111,13 @@ bool RunScatterKernel(
     if (aclrtMallocHost(reinterpret_cast<void**>(&src_host), src_size) != 0 ||
         aclrtMallocHost(reinterpret_cast<void**>(&dst_host), dst_size) != 0) {
         std::cerr << "[ERROR] aclrtMallocHost failed!" << std::endl;
+        if (dst_host != nullptr) {
+            aclrtFreeHost(dst_host);
+        }
+        if (src_host != nullptr) {
+            aclrtFreeHost(src_host);
+        }
+        ctx.Finalize();
         return false;
     }
 
@@ -267,6 +274,13 @@ bool RunScatterEmptyKernel(
     if (aclrtMallocHost(reinterpret_cast<void**>(&src_host), src_size) != 0 ||
         aclrtMallocHost(reinterpret_cast<void**>(&dst_host), dst_size) != 0) {
         std::cerr << "[ERROR] aclrtMallocHost failed!" << std::endl;
+        if (dst_host != nullptr) {
+            aclrtFreeHost(dst_host);
+        }
+        if (src_host != nullptr) {
+            aclrtFreeHost(src_host);
+        }
+        ctx.Finalize();
         return false;
     }
 
@@ -402,6 +416,13 @@ bool RunScatterLargeShapeKernel(
     if (aclrtMallocHost(reinterpret_cast<void**>(&src_host), n_ranks * total_count * sizeof(T)) != 0 ||
         aclrtMallocHost(reinterpret_cast<void**>(&dst_host), total_count * sizeof(T)) != 0) {
         std::cerr << "[ERROR] aclrtMallocHost failed!" << std::endl;
+        if (dst_host != nullptr) {
+            aclrtFreeHost(dst_host);
+        }
+        if (src_host != nullptr) {
+            aclrtFreeHost(src_host);
+        }
+        ctx.Finalize();
         return false;
     }
 
@@ -577,6 +598,13 @@ bool RunScatterPingPongKernel(
     if (aclrtMallocHost(reinterpret_cast<void**>(&src_host), n_ranks * total_count * sizeof(T)) != 0 ||
         aclrtMallocHost(reinterpret_cast<void**>(&dst_host), total_count * sizeof(T)) != 0) {
         std::cerr << "[ERROR] aclrtMallocHost failed!" << std::endl;
+        if (dst_host != nullptr) {
+            aclrtFreeHost(dst_host);
+        }
+        if (src_host != nullptr) {
+            aclrtFreeHost(src_host);
+        }
+        ctx.Finalize();
         return false;
     }
 

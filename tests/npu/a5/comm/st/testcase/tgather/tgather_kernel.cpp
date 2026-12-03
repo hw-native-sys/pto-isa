@@ -115,6 +115,13 @@ bool RunGatherKernel(
     if (aclrtMallocHost(reinterpret_cast<void**>(&src_host), src_size) != 0 ||
         aclrtMallocHost(reinterpret_cast<void**>(&dst_host), dst_size) != 0) {
         std::cerr << "[ERROR] aclrtMallocHost failed!" << std::endl;
+        if (dst_host != nullptr) {
+            aclrtFreeHost(dst_host);
+        }
+        if (src_host != nullptr) {
+            aclrtFreeHost(src_host);
+        }
+        ctx.Finalize();
         return false;
     }
 
@@ -289,6 +296,13 @@ bool RunGatherEmptyKernel(
     if (aclrtMallocHost(reinterpret_cast<void**>(&src_host), src_size) != 0 ||
         aclrtMallocHost(reinterpret_cast<void**>(&dst_host), dst_size) != 0) {
         std::cerr << "[ERROR] aclrtMallocHost failed!" << std::endl;
+        if (dst_host != nullptr) {
+            aclrtFreeHost(dst_host);
+        }
+        if (src_host != nullptr) {
+            aclrtFreeHost(src_host);
+        }
+        ctx.Finalize();
         return false;
     }
 
@@ -430,6 +444,13 @@ bool RunGatherLargeShapeKernel(
     if (aclrtMallocHost(reinterpret_cast<void**>(&src_host), total_count * sizeof(T)) != 0 ||
         aclrtMallocHost(reinterpret_cast<void**>(&dst_host), n_ranks * total_count * sizeof(T)) != 0) {
         std::cerr << "[ERROR] aclrtMallocHost failed!" << std::endl;
+        if (dst_host != nullptr) {
+            aclrtFreeHost(dst_host);
+        }
+        if (src_host != nullptr) {
+            aclrtFreeHost(src_host);
+        }
+        ctx.Finalize();
         return false;
     }
 
@@ -610,6 +631,13 @@ bool RunGatherPingPongKernel(int rank_id, int n_ranks, int n_devices, int first_
     if (aclrtMallocHost(reinterpret_cast<void**>(&src_host), total_count * sizeof(T)) != 0 ||
         aclrtMallocHost(reinterpret_cast<void**>(&dst_host), n_ranks * total_count * sizeof(T)) != 0) {
         std::cerr << "[ERROR] aclrtMallocHost failed!" << std::endl;
+        if (dst_host != nullptr) {
+            aclrtFreeHost(dst_host);
+        }
+        if (src_host != nullptr) {
+            aclrtFreeHost(src_host);
+        }
+        ctx.Finalize();
         return false;
     }
 

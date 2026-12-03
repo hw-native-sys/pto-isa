@@ -99,12 +99,23 @@ bool RunBroadCastKernel(
     T* input_host = nullptr;
     if (aclrtMallocHost(reinterpret_cast<void**>(&input_host), count * sizeof(T)) != 0) {
         std::cerr << "[ERROR] aclrtMallocHost failed!" << std::endl;
+        if (input_host != nullptr) {
+            aclrtFreeHost(input_host);
+        }
+        ctx.Finalize();
         return false;
     }
 
     T* output_host = nullptr;
     if (aclrtMallocHost(reinterpret_cast<void**>(&output_host), count * sizeof(T)) != 0) {
         std::cerr << "[ERROR] aclrtMallocHost failed!" << std::endl;
+        if (output_host != nullptr) {
+            aclrtFreeHost(output_host);
+        }
+        if (input_host != nullptr) {
+            aclrtFreeHost(input_host);
+        }
+        ctx.Finalize();
         return false;
     }
 
@@ -264,12 +275,23 @@ bool RunBroadCastLargeShapeKernel(
     T* input_host = nullptr;
     if (aclrtMallocHost(reinterpret_cast<void**>(&input_host), total_count * sizeof(T)) != 0) {
         std::cerr << "[ERROR] aclrtMallocHost failed!" << std::endl;
+        if (input_host != nullptr) {
+            aclrtFreeHost(input_host);
+        }
+        ctx.Finalize();
         return false;
     }
 
     T* output_host = nullptr;
     if (aclrtMallocHost(reinterpret_cast<void**>(&output_host), total_count * sizeof(T)) != 0) {
         std::cerr << "[ERROR] aclrtMallocHost failed!" << std::endl;
+        if (output_host != nullptr) {
+            aclrtFreeHost(output_host);
+        }
+        if (input_host != nullptr) {
+            aclrtFreeHost(input_host);
+        }
+        ctx.Finalize();
         return false;
     }
 
@@ -459,12 +481,23 @@ bool RunBroadCastPingPongKernel(
     T* input_host = nullptr;
     if (aclrtMallocHost(reinterpret_cast<void**>(&input_host), total_count * sizeof(T)) != 0) {
         std::cerr << "[ERROR] aclrtMallocHost failed!" << std::endl;
+        if (input_host != nullptr) {
+            aclrtFreeHost(input_host);
+        }
+        ctx.Finalize();
         return false;
     }
 
     T* output_host = nullptr;
     if (aclrtMallocHost(reinterpret_cast<void**>(&output_host), total_count * sizeof(T)) != 0) {
         std::cerr << "[ERROR] aclrtMallocHost failed!" << std::endl;
+        if (output_host != nullptr) {
+            aclrtFreeHost(output_host);
+        }
+        if (input_host != nullptr) {
+            aclrtFreeHost(input_host);
+        }
+        ctx.Finalize();
         return false;
     }
 
