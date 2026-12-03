@@ -61,12 +61,6 @@ void LaunchTest()
 
     auto readResult = ReadFile(GetGoldenDir() + "/x1_gm.bin", srcFileSize, srcHost, srcFileSize);
 
-    if (!readResult && std::string(testing::UnitTest::GetInstance()->current_test_info()->name()) == "case_hifloat8") {
-        GTEST_SKIP() << "Skipping case hifloat8: "
-                     << "Source data was not generated, probably because en_dtypes package is missing.";
-        return;
-    }
-
     CHECK_RESULT_GTEST(readResult);
 
     aclrtMemcpy(srcDevice, srcFileSize, srcHost, srcFileSize, ACL_MEMCPY_HOST_TO_DEVICE);
@@ -100,7 +94,14 @@ void LaunchTest()
 
 TEST_F(TTRANSTest, case_float32) { LaunchTest<float>(); }
 
-TEST_F(TTRANSTest, case_hifloat8) { LaunchTest<hifloat8_t>(); }
+TEST_F(TTRANSTest, case_hifloat8)
+{
+    if (!std::filesystem::is_regular_file(GetGoldenDir() + "/x1_gm.bin")) {
+        GTEST_SKIP() << "Skipping case hifloat8: source data was not generated, "
+                        "probably because en_dtypes package is missing.";
+    }
+    LaunchTest<hifloat8_t>();
+}
 
 // GNC1HWC0 [1,1,1,2,4,8] -> GNCHW [1,1,8,2,4], float.
 void LaunchTTRANSConvG2G()
