@@ -11,10 +11,15 @@ See LICENSE in the root of the software repository for the full text of the Lice
 #ifndef PTO_COMM_ASYNC_RDMA_BACKENDS_IN_DIE_WORKSPACE_MANAGER_HPP
 #define PTO_COMM_ASYNC_RDMA_BACKENDS_IN_DIE_WORKSPACE_MANAGER_HPP
 
+#include <memory>
 #include <vector>
 
-#include "pto/comm/async/rdma/backends/in_die/in_die_connection.hpp"
+#include "pto/comm/async/rdma/backends/in_die/in_die_host_submit.hpp"
 #include "pto/comm/async/rdma/rdma_workspace_config.hpp"
+
+namespace pto::comm::rdma {
+class RdmaWorkspaceManager;
+}
 
 namespace pto::comm::rdma::in_die {
 
@@ -36,7 +41,7 @@ public:
         return ACL_SUCCESS;
     }
 
-    bool Init(const WorkspaceConfig& config, void* workspace, uint64_t bytes)
+    bool Init(const WorkspaceConfig& config, void* workspace, uint64_t bytes, aclrtStream hostStream = nullptr)
     {
         if (device_ != nullptr && !Finalize()) {
             return false;
@@ -45,10 +50,15 @@ public:
         const uint64_t base = reinterpret_cast<uint64_t>(workspace);
         const uint64_t symmetricBase = reinterpret_cast<uint64_t>(config.symmetricAddr);
         rdev local{};
-        if (!workspace || reinterpret_cast<uintptr_t>(workspace) % alignof(RdmaInfo) ||
-            GetWorkspaceSize(config.rankCount, &required, config.qpNum) != ACL_SUCCESS || bytes < required ||
-            base > UINT64_MAX - required || config.rankId >= config.rankCount || !config.symmetricAddr ||
-            !config.symmetricSize || config.symmetricSize > UINT64_MAX - symmetricBase || !config.basePort ||
+        const bool host = hostStream != nullptr;
+        if (host ? config.qpNum != 1 :
+                   (!workspace || base % alignof(RdmaInfo) ||
+                    GetWorkspaceSize(config.rankCount, &required, config.qpNum) != ACL_SUCCESS || bytes < required ||
+                    base > UINT64_MAX - required)) {
+            return false;
+        }
+        if (config.rankId >= config.rankCount || !config.symmetricAddr || !config.symmetricSize ||
+            config.symmetricSize > UINT64_MAX - symmetricBase || !config.basePort ||
             config.peerIps.size() != config.rankCount || config.peerPhyIds.size() != config.rankCount ||
             (config.peerSymAddrs.size() != config.rankCount ||
              config.peerSymAddrs[config.rankId] != reinterpret_cast<uintptr_t>(config.symmetricAddr)) ||
@@ -66,8 +76,8 @@ public:
             return false;
         }
         local.phyId = config.phyId;
-        device_ = AcquireDevice(local);
-        if (!device_) {
+        device_ = AcquireDevice(local, nullptr, false, host);
+        if (!device_ || (host && !HostQueues::Available(device_->handle))) {
             return false;
         }
         mr_.addr = config.symmetricAddr;
@@ -77,20 +87,15 @@ public:
             return false;
         }
         const size_t count = static_cast<size_t>(config.rankCount) * config.qpNum;
-        std::vector<Queue> queues(count);
+        std::vector<Queue> queues(host ? 0 : count);
         std::vector<RdmaMemInfo> memory(size_t(config.rankCount) + 1);
-        const uint64_t metadataBytes = sizeof(RdmaInfo) + count * sizeof(Queue) + memory.size() * sizeof(RdmaMemInfo);
-        const uint64_t operandBase = (base + metadataBytes + kOperandPageBytes - 1) & ~uint64_t(kOperandPageBytes - 1);
-        operands_.addr = reinterpret_cast<void*>(operandBase);
-        operands_.size = count * kOperandPageBytes;
-        operands_.access = RA_ACCESS_LOCAL_WRITE;
-        if (!Checked("RaRegisterMr(operands)", Api().RaRegisterMr(device_->handle, &operands_, &operandHandle_))) {
+        if (!host && !RegisterOperands(base, count, memory)) {
             return false;
         }
-        memory.back() = {operands_.size, operandBase, operands_.lkey, 0};
         memory[config.rankId] = {mr_.size, reinterpret_cast<uint64_t>(mr_.addr), mr_.lkey, mr_.rkey};
         if (config.rankCount > 1) {
-            if (!Checked("RaSocketInit", Api().RaSocketInit(NETWORK_OFFLINE, local, &socket_))) {
+            socket_ = device_->AcquireSocket(config.basePort);
+            if (!socket_) {
                 return false;
             }
             connections_.resize(count);
@@ -124,11 +129,18 @@ public:
                         !link.Exchange(
                             config.rankId, peer, config.rankCount, config.qpNum, memory[config.rankId],
                             config.peerSymAddrs[peer], memory[peer]) ||
-                        !link.CreateQp(device_->handle, mr_, operands_, queues[index]) || !link.LinkQp()) {
+                        !(host ? HostQueues::CreateQp(device_->handle, link) :
+                                 link.CreateQp(device_->handle, mr_, operands_, queues[index])) ||
+                        !link.LinkQp()) {
                         return false;
                     }
                 }
             }
+        }
+        if (host) {
+            memory.resize(config.rankCount);
+            hostQueues_ = std::make_unique<HostQueues>();
+            return hostQueues_->Init(hostStream, config.rankId, connections_, std::move(memory));
         }
         RdmaInfo header{};
         header.magic = kRdmaWorkspaceMagic;
@@ -153,6 +165,11 @@ public:
 
     bool Finalize()
     {
+        if (hostQueues_ && !hostQueues_->SynchronizeDoorbells()) {
+            return false;
+        }
+        // A retry after a QP close failure resumes with the remaining HCCP handles.
+        hostQueues_.reset();
         bool ok = true;
         for (auto it = connections_.rbegin(); it != connections_.rend(); ++it) {
             ok &= it->Close();
@@ -167,11 +184,8 @@ public:
             }
             listening_ = false;
         }
-        if (socket_) {
-            if (!Checked("RaSocketDeinit", Api().RaSocketDeinit(socket_))) {
-                return false;
-            }
-            socket_ = nullptr;
+        if (socket_ && !device_->ReleaseSocket(socket_)) {
+            return false;
         }
         if (operandHandle_) {
             if (!Checked("RaDeregisterMr(operands)", Api().RaDeregisterMr(device_->handle, operandHandle_))) {
@@ -196,13 +210,31 @@ public:
     void* GetWorkspaceAddr() const { return workspace_; }
     uint64_t GetWorkspaceSize() const { return bytes_; }
 
+    static bool InitHost(RdmaWorkspaceManager& manager, const WorkspaceConfig& config, aclrtStream stream);
+    static HostQueues* GetHostQueues(const RdmaWorkspaceManager* manager);
+
 private:
+    bool RegisterOperands(uint64_t base, size_t count, std::vector<RdmaMemInfo>& memory)
+    {
+        const uint64_t metadataBytes = sizeof(RdmaInfo) + count * sizeof(Queue) + memory.size() * sizeof(RdmaMemInfo);
+        const uint64_t operandBase = (base + metadataBytes + kOperandPageBytes - 1) & ~uint64_t(kOperandPageBytes - 1);
+        operands_.addr = reinterpret_cast<void*>(operandBase);
+        operands_.size = count * kOperandPageBytes;
+        operands_.access = RA_ACCESS_LOCAL_WRITE;
+        if (!Checked("RaRegisterMr(operands)", Api().RaRegisterMr(device_->handle, &operands_, &operandHandle_))) {
+            return false;
+        }
+        memory.back() = {operands_.size, operandBase, operands_.lkey, 0};
+        return true;
+    }
+
     static bool Copy(uint64_t dest, const void* source, size_t bytes)
     {
         return Checked(
             "aclrtMemcpy", aclrtMemcpy(reinterpret_cast<void*>(dest), bytes, source, bytes, ACL_MEMCPY_HOST_TO_DEVICE));
     }
 
+    std::unique_ptr<HostQueues> hostQueues_;
     Device* device_{nullptr};
     void* mrHandle_{nullptr};
     MrInfoT mr_{};

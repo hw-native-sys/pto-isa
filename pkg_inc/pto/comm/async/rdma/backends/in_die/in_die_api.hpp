@@ -124,6 +124,13 @@ public:
         available = available && TsdOpenNetService != nullptr;
     }
 
+    // Host submission resolves its optional HCCP operations on first use.
+    template <typename Function>
+    Function Find(const char* name) const
+    {
+        return ra_ ? reinterpret_cast<Function>(dlsym(ra_, name)) : nullptr;
+    }
+
     HccpApi(const HccpApi&) = delete;
     HccpApi& operator=(const HccpApi&) = delete;
 

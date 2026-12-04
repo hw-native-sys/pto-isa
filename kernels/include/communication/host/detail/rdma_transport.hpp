@@ -91,6 +91,20 @@ inline HostExchange GetRdmaExchange(const CommConfig& cfg, CommContext& ctx)
 inline bool BackfillRdmaWindows(const CommConfig& cfg, CommContext& ctx, void* deviceContext)
 {
 #ifdef PTO_RDMA_BACKEND_IN_DIE_SUPPORTED
+    if (cfg.rdma.submitter == RdmaSubmitter::Host) {
+        auto* queues = rdma::in_die::WorkspaceManager::GetHostQueues(ctx.rdmaMgr.get());
+        if (!queues || queues->Windows().size() != static_cast<size_t>(cfg.rankNum)) {
+            return false;
+        }
+        auto& table = ctx.rdmaHostCtx;
+        table.rankId = static_cast<uint32_t>(cfg.rankId);
+        table.rankNum = static_cast<uint32_t>(cfg.rankNum);
+        table.winSize = cfg.symBytes;
+        for (uint32_t peer = 0; peer < table.rankNum; ++peer) {
+            table.windowsIn[peer] = table.windowsOut[peer] = queues->Windows()[peer].addr;
+        }
+        return true;
+    }
     rdma::RdmaInfo info{};
     std::array<rdma::RdmaMemInfo, kMaxRankNum> memory{};
     if (aclrtMemcpy(&info, sizeof(info), ctx.rdmaWs, sizeof(info), ACL_MEMCPY_DEVICE_TO_HOST) != ACL_SUCCESS ||

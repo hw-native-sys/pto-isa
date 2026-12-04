@@ -8,6 +8,19 @@
 # See LICENSE in the root of the software repository for the full text of the License.
 # --------------------------------------------------------------------------------
 
+function(pto_comm_find_hccp)
+    if(NOT PTO_HCCP_INCLUDE_DIR AND NOT "$ENV{PTO_HCCP_INCLUDE_DIR}" STREQUAL "")
+        set(PTO_HCCP_INCLUDE_DIR "$ENV{PTO_HCCP_INCLUDE_DIR}" CACHE PATH "HCCP header directory" FORCE)
+    endif()
+    find_path(PTO_HCCP_INCLUDE_DIR hccp.h
+        HINTS "${ASCEND_HOME_PATH}/include" "${ASCEND_HOME_PATH}/pkg_inc" ENV CPATH
+        PATH_SUFFIXES hccp)
+    if(NOT EXISTS "${PTO_HCCP_INCLUDE_DIR}/hccp.h" OR NOT EXISTS "${PTO_HCCP_INCLUDE_DIR}/hccp_common.h")
+        message(FATAL_ERROR "IN_DIE requires hccp.h and hccp_common.h matching the installed HCOMM runtime. "
+                            "Set PTO_HCCP_INCLUDE_DIR to the directory containing these headers.")
+    endif()
+endfunction()
+
 function(pto_comm_st NAME)
     set(_PTO_COMM_KERNEL_SOURCE "${NAME}_kernel.cpp")
     if(ARGC GREATER 1)
@@ -93,16 +106,7 @@ function(pto_comm_st NAME)
         stdc++ ascendcl hcomm m tiling_api platform c_sec dl nnopbase GTest::gtest pthread
     )
     if(NAME IN_LIST RDMA_TESTCASES)
-        if(NOT PTO_HCCP_INCLUDE_DIR AND NOT "$ENV{PTO_HCCP_INCLUDE_DIR}" STREQUAL "")
-            set(PTO_HCCP_INCLUDE_DIR "$ENV{PTO_HCCP_INCLUDE_DIR}" CACHE PATH "HCCP header directory" FORCE)
-        endif()
-        find_path(PTO_HCCP_INCLUDE_DIR hccp.h
-            HINTS "${ASCEND_HOME_PATH}/include" "${ASCEND_HOME_PATH}/pkg_inc" ENV CPATH
-            PATH_SUFFIXES hccp)
-        if(NOT EXISTS "${PTO_HCCP_INCLUDE_DIR}/hccp.h" OR NOT EXISTS "${PTO_HCCP_INCLUDE_DIR}/hccp_common.h")
-            message(FATAL_ERROR "IN_DIE requires hccp.h and hccp_common.h matching the installed HCOMM runtime. "
-                                "Set PTO_HCCP_INCLUDE_DIR to the directory containing these headers.")
-        endif()
+        pto_comm_find_hccp()
         foreach(rdma_target IN ITEMS ${NAME} ${NAME}_kernel)
             target_compile_definitions(${rdma_target} PRIVATE PTO_NPU_ARCH_A2A3 PTO_RDMA_SUPPORTED PTO_RDMA_BACKEND_IN_DIE_SUPPORTED)
             target_include_directories(${rdma_target} PRIVATE ${PTO_HCCP_INCLUDE_DIR} ${PROJECT_SOURCE_DIR}/../../../../../kernels/include ${ASCEND_HOME_PATH}/pkg_inc
@@ -113,6 +117,27 @@ function(pto_comm_st NAME)
     endif()
 endfunction()
 
+
+function(pto_comm_host_rdma_st NAME)
+    pto_comm_find_hccp()
+    find_path(PTO_RDMA_LITE_INCLUDE_DIR rdma_lite.h
+        HINTS "${PTO_HCCP_INCLUDE_DIR}" "${PTO_HCCP_INCLUDE_DIR}/../../external_depends/host_lite"
+              "${ASCEND_HOME_PATH}/include" "${ASCEND_HOME_PATH}/pkg_inc" ENV CPATH)
+    find_path(PTO_RDMA_LITE_COMMON_INCLUDE_DIR rdma_lite_common.h
+        HINTS "${PTO_HCCP_INCLUDE_DIR}" "${PTO_HCCP_INCLUDE_DIR}/../private/network"
+              "${ASCEND_HOME_PATH}/include" "${ASCEND_HOME_PATH}/pkg_inc" ENV CPATH)
+
+    add_executable(${NAME} main.cpp)
+    target_compile_options(${NAME} PRIVATE ${CMAKE_CPP_COMPILE_OPTIONS} "-iquote${PROJECT_SOURCE_DIR}/../../../../../kernels/include")
+    target_compile_definitions(${NAME} PRIVATE PTO_NPU_ARCH_A2A3 PTO_RDMA_SUPPORTED PTO_RDMA_BACKEND_IN_DIE_SUPPORTED)
+    target_include_directories(${NAME} PRIVATE ${PTO_HCCP_INCLUDE_DIR} ${ASCEND_HOME_PATH}/pkg_inc
+                                               ${ASCEND_HOME_PATH}/pkg_inc/aicpu)
+    if(PTO_RDMA_LITE_INCLUDE_DIR AND PTO_RDMA_LITE_COMMON_INCLUDE_DIR)
+        target_include_directories(${NAME} PRIVATE ${PTO_RDMA_LITE_INCLUDE_DIR} ${PTO_RDMA_LITE_COMMON_INCLUDE_DIR})
+    endif()
+    target_link_directories(${NAME} PRIVATE ${ASCEND_HOME_PATH}/lib64)
+    target_link_libraries(${NAME} PRIVATE stdc++ ascendcl hccl hcomm runtime nnopbase c_sec dl m pthread GTest::gtest)
+endfunction()
 
 # Test case list - add new test directories here
 # Aligned with SPEC: docs/en/isa/comm/README.md
@@ -141,7 +166,7 @@ if(NOT DEFINED PTO_RDMA_BACKEND)
 endif()
 if("${PTO_RDMA_BACKEND}" STREQUAL "IN_DIE")
     set(RDMA_TESTCASES tput_async_rdma tget_async_rdma tput_async_notify_rdma)
-    list(APPEND ALL_TESTCASES ${RDMA_TESTCASES})
+    list(APPEND ALL_TESTCASES ${RDMA_TESTCASES} hput_async_rdma hget_async_rdma)
 endif()
 
 if(TEST_CASE IN_LIST ALL_TESTCASES)

@@ -11,7 +11,18 @@ See LICENSE in the root of the software repository for the full text of the Lice
 #ifndef _PTO_INCLUDE_NPU_TYPE_H_
 #define _PTO_INCLUDE_NPU_TYPE_H_
 #include <cstdint>
-#if !defined(__CPU_SIM) && !defined(__COSTMODEL)
+// A native Host RDMA translation unit uses real CANN and only tensor metadata.
+#if defined(PTO_RDMA_BACKEND_IN_DIE_SUPPORTED) && !defined(__CCE__) && !defined(__DAV__) && \
+    !defined(__CCE_AICORE__) && !defined(__CCE_KT_TEST__) && !defined(__CPU_SIM) && !defined(__COSTMODEL)
+#define PTO_RDMA_NATIVE_HOST 1
+#ifndef __gm__
+#define __gm__
+#endif
+#ifndef __ubuf__
+#define __ubuf__
+#endif
+#endif
+#if !defined(__CPU_SIM) && !defined(__COSTMODEL) && !defined(PTO_RDMA_NATIVE_HOST)
 #define AICORE [aicore]
 #else
 #define AICORE
@@ -64,7 +75,7 @@ See LICENSE in the root of the software repository for the full text of the Lice
 #define PTO_DETAIL_GET_MACRO(_1, _2, NAME, ...) NAME
 #define PTO_STATIC_ASSERT(...) PTO_DETAIL_GET_MACRO(__VA_ARGS__, PTO_STATIC_ASSERT_2, PTO_STATIC_ASSERT_1)(__VA_ARGS__)
 
-#if defined(__CPU_SIM) || defined(__COSTMODEL)
+#if defined(__CPU_SIM) || defined(__COSTMODEL) || defined(PTO_RDMA_NATIVE_HOST)
 #include <cstdio>
 #include <cstdlib>
 

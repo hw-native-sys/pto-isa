@@ -30,6 +30,24 @@ inline bool FinalizeRdmaWorkspace(CommContext& ctx)
     return true;
 }
 
+inline bool CreateRdmaWorkspace(
+    CommContext& ctx, const rdma::WorkspaceConfig& config, const CommWorkspaceAddresses& addresses,
+    const CommWorkspaceSizes& capacities, bool host)
+{
+    ctx.rdmaMgr = std::make_unique<rdma::RdmaWorkspaceManager>();
+    if (host) {
+        ctx.rdmaWs = nullptr;
+#ifdef PTO_RDMA_BACKEND_IN_DIE_SUPPORTED
+        return rdma::in_die::WorkspaceManager::InitHost(*ctx.rdmaMgr, config, ctx.stream);
+#else
+        return false;
+#endif
+    }
+    const auto created = ctx.rdmaMgr->Init(config, addresses.rdma, capacities.rdma);
+    ctx.rdmaWs = ctx.rdmaMgr->GetWorkspaceAddr();
+    return created == rdma::WorkspaceInitResult::READY && ctx.rdmaWs != nullptr;
+}
+
 inline aclError InitRdmaWorkspace(
     const CommConfig& cfg, const CommWorkspaceAddresses& addresses, const CommWorkspaceSizes& capacities,
     HostExchange exchange, CommContext& ctx)
@@ -57,15 +75,20 @@ inline aclError InitRdmaWorkspace(
     transport.rankCount = local.ranks;
     transport.symmetricAddr = addresses.rdmaSymmetric;
     transport.symmetricSize = cfg.symBytes;
+    const bool host = cfg.rdma.submitter == RdmaSubmitter::Host;
+    if (host) {
+        local.version = 2; // Reject mixed Host and AIV queue protocols before connecting.
+    }
     uint64_t required = 0;
     const aclError sizeResult = rdma::RdmaWorkspaceManager::GetWorkspaceSize(local.ranks, &required, local.qpNum);
-    if (sizeResult == ACL_ERROR_FEATURE_UNSUPPORTED) {
+    if (sizeResult == ACL_ERROR_FEATURE_UNSUPPORTED || (host && !ctx.stream)) {
         local.status = RdmaInitStatus::Unavailable;
     } else if (
-        sizeResult != ACL_SUCCESS || addresses.rdma == nullptr || capacities.rdma < required || local.port == 0 ||
-        local.base == 0 || local.bytes == 0 || local.bytes > UINT64_MAX - local.base ||
-        capacities.rdmaSymmetric < cfg.symBytes || addresses.rdmaDeviceContext == nullptr ||
-        capacities.rdmaDeviceContext < sizeof(CommDeviceContext)) {
+        sizeResult != ACL_SUCCESS || (cfg.rdma.submitter != RdmaSubmitter::Aiv && !host) ||
+        (host && local.qpNum != 1) || local.port == 0 || local.base == 0 || local.bytes == 0 ||
+        local.bytes > UINT64_MAX - local.base || capacities.rdmaSymmetric < cfg.symBytes ||
+        (!host && (addresses.rdma == nullptr || capacities.rdma < required || addresses.rdmaDeviceContext == nullptr ||
+                   capacities.rdmaDeviceContext < sizeof(CommDeviceContext)))) {
         local.status = RdmaInitStatus::InvalidConfig;
     }
     if (!bootstrap.Gather(local, report) || report.status != RdmaInitStatus::Ready) {
@@ -88,10 +111,7 @@ inline aclError InitRdmaWorkspace(
     }
     if (exchanged && report.status == RdmaInitStatus::Ready) {
         try {
-            ctx.rdmaMgr = std::make_unique<rdma::RdmaWorkspaceManager>();
-            const auto created = ctx.rdmaMgr->Init(transport, addresses.rdma, capacities.rdma);
-            ctx.rdmaWs = ctx.rdmaMgr->GetWorkspaceAddr();
-            local.status = created == rdma::WorkspaceInitResult::READY && ctx.rdmaWs != nullptr ?
+            local.status = CreateRdmaWorkspace(ctx, transport, addresses, capacities, host) ?
                                RdmaInitStatus::Ready :
                                RdmaInitStatus::LinkFailed;
         } catch (const std::exception&) {

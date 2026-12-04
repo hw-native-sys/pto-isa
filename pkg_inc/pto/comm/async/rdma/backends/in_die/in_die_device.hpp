@@ -111,14 +111,64 @@ struct Device {
     bool rdevOwned{false};
     bool closing{false};
 
+    // HCCP deinitializes sockets by local IP. Keep a handle per live domain
+    // and deinitialize them only after the last user of this device exits.
+    struct ControlSocket {
+        void* handle{nullptr};
+        uint16_t port{0};
+    };
+    std::mutex socketMutex;
+    std::vector<ControlSocket> sockets;
+
+    void* AcquireSocket(uint16_t port)
+    {
+        std::lock_guard<std::mutex> lock(socketMutex);
+        ControlSocket* idle = nullptr;
+        for (auto& socket : sockets) {
+            if (socket.port == port) {
+                PTO_HOST_LOG_ERROR("RDMA", "[IN_DIE] control port " << port << " is in use on this device");
+                return nullptr;
+            }
+            if (socket.port == 0) {
+                idle = &socket;
+            }
+        }
+        if (idle == nullptr) {
+            sockets.emplace_back();
+            idle = &sockets.back();
+            if (!Checked("RaSocketInit", Api().RaSocketInit(NETWORK_OFFLINE, address, &idle->handle)) ||
+                idle->handle == nullptr) {
+                sockets.pop_back();
+                return nullptr;
+            }
+        }
+        idle->port = port;
+        return idle->handle;
+    }
+
+    bool ReleaseSocket(void*& controlHandle)
+    {
+        std::lock_guard<std::mutex> lock(socketMutex);
+        for (auto& socket : sockets) {
+            if (socket.handle == controlHandle && socket.port != 0) {
+                socket.port = 0;
+                controlHandle = nullptr;
+                return true;
+            }
+        }
+        PTO_HOST_LOG_ERROR("RDMA", "[IN_DIE] unknown control socket");
+        return false;
+    }
+
     // Mixed host/kernel sources only need the declaration during the AI Core pass.
 #ifdef __CCE_AICORE__
-    bool Open(bool borrowService);
+    bool Open(bool borrowService, bool hostPoll);
 #else
-    bool Open(bool borrowService)
+    bool Open(bool borrowService, bool hostPoll)
     {
         if (Api().RaRdevGetHandle(address.phyId, &handle) == 0 && handle != nullptr) {
-            return address.family != 0 || DiscoverAddress(address);
+            // A borrowed rdev may have a background thread consuming the send CQ.
+            return !hostPoll && (address.family != 0 || DiscoverAddress(address));
         }
         handle = nullptr;
         if (Api().RaGetIfnum != nullptr) {
@@ -175,6 +225,8 @@ struct Device {
         init.mode = NETWORK_OFFLINE;
         init.notifyType = NOTIFY;
         init.enabled2mbLite = true;
+        // AI QPs use device-side CQs. Reserve Lite send completions for Host QPs on this rdev.
+        init.disabledLiteThread = true;
         rdevOwned = Checked("RaRdevInitV2", Api().RaRdevInitV2(init, address, &handle));
         return rdevOwned && handle != nullptr;
     }
@@ -182,6 +234,22 @@ struct Device {
     bool Close()
     {
         closing = true;
+        while (!sockets.empty()) {
+            auto& socket = sockets.back();
+            // RaSocketDeinit consumes a valid handle even when service-side cleanup fails.
+            // A later close retries that IP with a fresh handle.
+            if (!socket.handle &&
+                (!Checked("RaSocketInit", Api().RaSocketInit(NETWORK_OFFLINE, address, &socket.handle)) ||
+                 socket.handle == nullptr)) {
+                return false;
+            }
+            void* controlHandle = socket.handle;
+            socket.handle = nullptr;
+            if (!Checked("RaSocketDeinit", Api().RaSocketDeinit(controlHandle))) {
+                return false;
+            }
+            sockets.pop_back();
+        }
         if (rdevOwned) {
             if (!Checked("RaRdevDeinit", Api().RaRdevDeinit(handle, NOTIFY))) {
                 return false;
@@ -211,7 +279,8 @@ struct Device {
 inline std::mutex deviceMutex;
 inline std::map<uint32_t, Device> devices;
 
-inline Device* AcquireDevice(const rdev& address, bool* cleanupFailed = nullptr, bool borrowService = false)
+inline Device* AcquireDevice(
+    const rdev& address, bool* cleanupFailed = nullptr, bool borrowService = false, bool hostPoll = false)
 {
     if (cleanupFailed != nullptr) {
         *cleanupFailed = false;
@@ -237,7 +306,7 @@ inline Device* AcquireDevice(const rdev& address, bool* cleanupFailed = nullptr,
     if (device.users == 0) {
         device.logicalId = logical;
         device.address = address;
-        if (!device.Open(borrowService)) {
+        if (!device.Open(borrowService, hostPoll)) {
             if (device.Close()) {
                 devices.erase(address.phyId);
             } else if (cleanupFailed != nullptr) {
@@ -245,6 +314,8 @@ inline Device* AcquireDevice(const rdev& address, bool* cleanupFailed = nullptr,
             }
             return nullptr;
         }
+    } else if (hostPoll && !device.rdevOwned) {
+        return nullptr;
     } else if (
         address.family != 0 && (device.address.family != address.family ||
                                 std::memcmp(&device.address.localIp, &address.localIp, sizeof(address.localIp)) != 0)) {
