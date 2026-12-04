@@ -24,8 +24,8 @@ struct MaxTrackSideTag {
 
 AICORE constexpr bool IsValidMaxTrackGroupNum(uint8_t groupNum)
 {
-    return groupNum == 8 || groupNum == 16 || groupNum == 32 || groupNum == 48 || groupNum == 64 || groupNum == 80 ||
-           groupNum == 96 || groupNum == 112 || groupNum == 128;
+    // 8, or a non-zero multiple of 16 up to 128 (16/32/48/64/80/96/112/128).
+    return groupNum == NUM_8 || (groupNum != 0 && groupNum % NUM_16 == 0 && groupNum <= NUM_128);
 }
 
 AICORE constexpr bool IsValidMaxTrackQuantMode(QuantMode_t quantMode)
@@ -50,7 +50,7 @@ PTO_INTERNAL constexpr void CheckMaxTrackTMOV()
     static_assert(TConfig::SubBlockId == 0, "Fix: MaxTrack TMOV only supports SubBlockId 0.");
     static_assert(
         IsValidMaxTrackGroupNum(TConfig::group_num),
-        "Fix: MaxTrack TMOV group_num must be one of 8/16/32/48/64/80/96/112/128.");
+        "Fix: MaxTrack TMOV group_num must be 8 or a multiple of 16, and at most 128.");
     static_assert(
         IsValidMaxTrackQuantMode(TConfig::QuantPre),
         "Fix: MaxTrack TMOV QuantMode only supports NoQuant/F322F16/F322BF16/QF322F32_PRE/VQF322F32_PRE/"
