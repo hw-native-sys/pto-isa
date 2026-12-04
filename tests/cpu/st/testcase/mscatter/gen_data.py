@@ -139,6 +139,25 @@ add(
     "MSCATTERTest.case_row_float_atomicadd_8x32_8rows",
     lambda n: case_row(n, np.float32, 8, 32, 8, atomic="add", conflict="default", idx_kind="random"),
 )
+
+
+def case_row_atomic_duplicate(atomic):
+    if atomic == "max":
+        src = np.empty((8, 8), dtype=np.int32)
+        src[0] = np.arange(1000, 1008)
+        src[1:] = np.arange(1, 8)[:, None] + np.arange(8)[None, :]
+    elif atomic == "min":
+        src = np.empty((8, 8), dtype=np.int32)
+        src[0] = np.arange(-1000, -1008, -1)
+        src[1:] = -np.arange(1, 8)[:, None] - np.arange(8)[None, :]
+    else:
+        raise ValueError(atomic)
+    idx = np.full((8, 1), 2, dtype=np.int32)
+    return src, idx, golden_row(src, idx, 4, 8, atomic, "undefined", "default")
+
+
+add("MSCATTERTest.case_row_int32_atomicmax_8x8_4rows", lambda n: case_row_atomic_duplicate("max"))
+add("MSCATTERTest.case_row_int32_atomicmin_8x8_4rows", lambda n: case_row_atomic_duplicate("min"))
 add(
     "MSCATTERTest.case_row_float_skip_8x32_8rows",
     lambda n: case_row(n, np.float32, 8, 32, 8, oob="skip", idx_kind="oob"),
