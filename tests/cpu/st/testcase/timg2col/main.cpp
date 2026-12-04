@@ -168,3 +168,48 @@ TEST(TImg2colCpuSimTest, AutoMetadataPathMatchesReferenceForSplitKChunk)
         EXPECT_EQ(dst.data()[i], expected[i]);
     }
 }
+
+TEST(TImg2colCpuSimTest, RightMatrixExpansionMatchesReferenceForSplitKChunk)
+{
+    using SrcTile = ConvTile<TileType::Mat, float, 1 * 1 * 4 * 4 * 8, Layout::NC1HWC0, ConvTileShape<1, 1, 4, 4, 8>>;
+    using DstTile = TileRight<float, 16, 32, 4, 32>;
+    std::vector<float> storage(SrcTile::bufferSize, 0.0f);
+    SrcTile src;
+    DstTile dst;
+    src.data() = storage.data();
+    TASSIGN(dst, 0);
+
+    for (int h = 0; h < 4; ++h) {
+        for (int w = 0; w < 4; ++w) {
+            for (int c0 = 0; c0 < 8; ++c0) {
+                src.data()[Nc1hwc0Offset<SrcTile>(0, 0, h, w, c0)] = static_cast<float>(100 * h + 10 * w + c0);
+            }
+        }
+    }
+    uint8_t padList[] = {0, 0, 0, 0};
+    src.SetPadListArray(padList);
+    src.SetFmapH(4);
+    src.SetFmapW(4);
+    src.SetFilterH(2);
+    src.SetFilterW(2);
+    src.SetStrideH(1);
+    src.SetStrideW(1);
+    src.SetDilationH(1);
+    src.SetDilationW(1);
+    src.SetChannelSize(8);
+    src.SetPadValue(-1.0f);
+    src.SetRepeatStride(0);
+    src.SetRepeatTime(1);
+    src.SetRepeatMode(0);
+    src.SetDstStride(1);
+
+    SETFMATRIX<SrcTile, SetFmatrixMode::FMATRIX_B_MANUAL>(src);
+    SET_IMG2COL_PADDING<SrcTile, SetFmatrixMode::FMATRIX_B_MANUAL>(src);
+    SET_IMG2COL_RPT<SrcTile, SetFmatrixMode::FMATRIX_B_MANUAL>(src);
+    TIMG2COL<DstTile, SrcTile, SetFmatrixMode::FMATRIX_B_MANUAL>(dst, src, 4, 0);
+
+    const auto expected = BuildExpected<DstTile>(src, 4, 0);
+    for (int i = 0; i < DstTile::Numel; ++i) {
+        EXPECT_FLOAT_EQ(dst.data()[i], expected[i]);
+    }
+}

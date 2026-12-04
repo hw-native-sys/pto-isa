@@ -39,13 +39,17 @@ template <typename TileData, typename ConvTileData>
 inline void Timg2colCheck()
 {
     static_assert(ConvTileData::Loc == TileType::Mat, "TImg2col: Source TileType only support Mat.");
-    static_assert(TileData::Loc == TileType::Left, "TImg2col: Destination TileType only support Left.");
+    static_assert(
+        TileData::Loc == TileType::Left || TileData::Loc == TileType::Right,
+        "TImg2col: Destination TileType only support Left and Right.");
     static_assert(
         (ConvTileData::layout == Layout::NC1HWC0) || (ConvTileData::layout == Layout::NDC1HWC0),
         "TImg2col: Source layout only support NC1HWC0/NDC1HWC0.");
     static_assert(
-        TileData::SFractal == SLayout::RowMajor && !TileData::isRowMajor,
-        "TImg2col: Destination layout only support SLayout RowMajor + BLayout ColMajor.");
+        ((TileData::Loc == TileType::Left) && TileData::SFractal == SLayout::RowMajor && !TileData::isRowMajor) ||
+            ((TileData::Loc == TileType::Right) && TileData::SFractal == SLayout::ColMajor && TileData::isRowMajor),
+        "TImg2col: Left destination requires SLayout RowMajor + BLayout ColMajor; Right destination requires "
+        "SLayout ColMajor + BLayout RowMajor.");
     static_assert(
         std::is_same_v<typename ConvTileData::DType, typename TileData::DType>,
         "TImg2col: Destination and source tile data types must match.");
