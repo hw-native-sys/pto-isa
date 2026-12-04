@@ -262,7 +262,6 @@ tput_async_urma_gather
 tput_async_urma_batch
 tput_async_notify_urma
 tget_async_urma
-tget_async_urma_scatter
 # Signal-Based Synchronization
 tnotify
 twait

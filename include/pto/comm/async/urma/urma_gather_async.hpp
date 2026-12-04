@@ -484,10 +484,13 @@ AICORE inline AsyncEvent SubmitUrmaGather(
 }
 
 // One PUT: local segments are concatenated into dst on a single peer.
+// Instantiate the Gather planner only when a kernel calls Gather PUT.
+template <DmaEngine engine = DmaEngine::URMA>
 AICORE inline AsyncEvent SubmitUrmaGatherPut(
     __gm__ uint8_t* dst, __gm__ const GatherSegment* segs, uint32_t segCount, uint32_t peer,
     const AsyncSession& session)
 {
+    static_assert(engine == DmaEngine::URMA, "Gather TPUT_ASYNC is supported only by URMA.");
     UrmaGatherRuntimeView runtime{};
     if (!GetUrmaGatherRuntime(session, runtime) ||
         peer >= reinterpret_cast<__gm__ const UrmaInfo*>(session.contextGm)->rankCount) {

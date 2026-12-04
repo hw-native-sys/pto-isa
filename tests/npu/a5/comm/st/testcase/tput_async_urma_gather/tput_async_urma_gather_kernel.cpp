@@ -1388,12 +1388,17 @@ bool RunPutAsyncUrmaGatherMultiAiv(int rankCount, int deviceCount, int firstRank
 }
 
 // ============================================================================
-// 256 MiB WQE byte boundary. Three destinations force the public API through
-// SIMT while sharing identical source/remote ranges to bound the MR footprint.
+// 256 MiB WQE byte boundary for the public single-target API. Submissions reuse
+// the same source and remote ranges to bound the MR footprint.
 // ============================================================================
 constexpr uint32_t kByteBoundaryDestinationCount = 3U;
 constexpr uint32_t kByteBoundaryExactSegments = 2U;
 constexpr uint32_t kByteBoundarySplitSegments = 3U;
+// Scalar packing uses two BBs for the two-SGE 256 MiB WQE and one BB for
+// the one-SGE tail WQE.
+constexpr uint32_t kByteBoundaryFullWqeBb = 2U;
+constexpr uint32_t kByteBoundaryExactBb = kByteBoundaryDestinationCount * kByteBoundaryFullWqeBb;
+constexpr uint32_t kByteBoundarySplitBb = kByteBoundaryDestinationCount * (kByteBoundaryFullWqeBb + 1U);
 constexpr uint64_t kByteBoundaryHalfBytes = pto::comm::urma::kUrmaMaxWqeTransferBytes / 2U;
 constexpr uint64_t kByteBoundaryTailBytes = 32U;
 constexpr size_t kByteBoundaryDestinationOffset = kGatherDescriptorOffset;
@@ -1462,7 +1467,7 @@ __global__ AICORE void TPutAsyncUrmaGatherByteBoundaryKernel(
             status[0] = -21;
             return;
         }
-        if (exactEndHead != exactStartHead + 2U * kByteBoundaryDestinationCount) {
+        if (exactEndHead - exactStartHead != kByteBoundaryExactBb) {
             status[0] = -22;
             return;
         }
@@ -1497,7 +1502,7 @@ __global__ AICORE void TPutAsyncUrmaGatherByteBoundaryKernel(
             status[0] = -31;
             return;
         }
-        if (splitEndHead != splitStartHead + 4U * kByteBoundaryDestinationCount) {
+        if (splitEndHead - splitStartHead != kByteBoundarySplitBb) {
             status[0] = -32;
             return;
         }
@@ -1576,7 +1581,8 @@ bool RunPutAsyncUrmaGatherByteBoundaryKernel(
 
     bool success = setupOk && syncResult == 0;
     if (rankId == rootRank) {
-        success = success && status[0] == 1 && status[1] == 6 && status[2] == 12;
+        success = success && status[0] == 1 && status[1] == static_cast<int32_t>(kByteBoundaryExactBb) &&
+                  status[2] == static_cast<int32_t>(kByteBoundarySplitBb);
     } else if (rankId - firstRankId == 1) {
         constexpr size_t kSampleCount = 5U;
         const size_t offsets[kSampleCount] = {
