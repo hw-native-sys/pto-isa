@@ -96,6 +96,11 @@ PTO_INTERNAL bool BuildSdmaSession(
         return false;
     }
     session.valid = detail::InitializeRuntimeCtx(session.execCtx, session.runtimeCtx);
+#if PTO_SDMA_SIMT_SQE
+    if (session.valid) {
+        detail::CheckSdmaSimtSqeLayout();
+    }
+#endif
     return session.valid;
 }
 
@@ -132,6 +137,11 @@ PTO_INTERNAL bool BuildSdmaSession(
     // is the only input, so initialize session.rt.sdma in place instead of routing it through a
     // temporary SdmaSession and copying the result back.
     session.valid = detail::InitializeRuntimeCtx(execCtx, session.rt.sdma);
+#if PTO_SDMA_SIMT_SQE
+    if (session.valid) {
+        detail::CheckSdmaSimtSqeLayout();
+    }
+#endif
     return session.valid;
 }
 

@@ -17,6 +17,7 @@ comm/
 │                                #   宏选择对应架构实现
 ├── comm_types.hpp               # 公共类型：ParallelGroup、Signal、Signal2D、
 │                                #   NotifyOp、WaitCmp、ReduceOp、DmaEngine、AsyncEvent
+├── host/                        # Host 异步读写：HPUT_ASYNC、HGET_ASYNC
 │
 ├── a2a3/                        # A2/A3（Ascend 910B/910C）架构实现
 │   ├── TPut.hpp                 # TPUT_IMPL  — 远程写（本地 GM → UB → 远端 GM）
@@ -39,7 +40,7 @@ comm/
 │       └── TGetAsync.hpp        # TGET_ASYNC_IMPL（SDMA + URMA + RDMA）
 │
 └── async_common/                # 异步公共实现（a2a3/a5 共享）
-    ├── async_types.hpp          # SDMA/URMA/RDMA 会话与上下文类型
+    ├── async_types.hpp          # Host 和设备共用的 AsyncSession，以及 SDMA/URMA/RDMA 上下文类型
     ├── async_event_impl.hpp     # AsyncEvent::Wait/Test、BuildAsyncSession
     ├── TPutAsyncCommonDetail.hpp # TPUT_ASYNC 公共辅助函数 + SDMA 实现
     └── TGetAsyncCommonDetail.hpp # TGET_ASYNC 公共辅助函数 + SDMA 实现

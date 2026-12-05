@@ -50,7 +50,9 @@ enum class QuantMode_t {
     VQF322BF16_PRE,
     VREQ8,
     VDEQF16,
-    VQS322BF16_PRE
+    VQS322BF16_PRE,
+    VQF322F32_PRE,
+    QF322F32_PRE
 };
 enum class DistVST;
 } // namespace pto

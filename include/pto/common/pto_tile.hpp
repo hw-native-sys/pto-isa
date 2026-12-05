@@ -16,13 +16,14 @@ See LICENSE in the root of the software repository for the full text of the Lice
 #include <type_traits>
 
 #include <pto/common/arch_macro.hpp>
+#include <pto/common/type.hpp>
+#ifndef PTO_RDMA_NATIVE_HOST
 #if !defined(__CPU_SIM) && !defined(__COSTMODEL) &&                                        \
     (defined(PTO_NPU_ARCH_A2A3) || defined(PTO_NPU_ARCH_A5) || defined(PTO_NPU_ARCH_A6) || \
      defined(PTO_NPU_ARCH_KIRIN9030) || defined(PTO_NPU_ARCH_KIRIN9050) || defined(PTO_NPU_ARCH_KIRINX90))
 #include <pto/common/buffer_limits.hpp>
 #endif
 #include "pto/common/memory.hpp"
-#include <pto/common/type.hpp>
 #include <pto/common/constants.hpp>
 #include <pto/common/arch_capability.hpp>
 #include "pto/common/debug.h"
@@ -33,6 +34,7 @@ See LICENSE in the root of the software repository for the full text of the Lice
 #include <iomanip>
 #include <vector>
 #endif
+#endif // PTO_RDMA_NATIVE_HOST
 
 namespace pto {
 PTO_CPU_TARGET_NAMESPACE_BEGIN
@@ -669,6 +671,7 @@ template <typename Element_, typename Shape_, typename Stride_, Layout Layout_>
 const typename GlobalTensor<Element_, Shape_, Stride_, Layout_>::Stride
     GlobalTensor<Element_, Shape_, Stride_, Layout_>::defaultStride{1, 1, 1, 1, 1};
 
+#ifndef PTO_RDMA_NATIVE_HOST
 template <typename T, int64_t rows = DYNAMIC, int64_t cols = DYNAMIC, Layout Layout_ = Layout::ND>
 struct TileShape2D;
 
@@ -2087,6 +2090,8 @@ PTO_INTERNAL size_t GetTileOffset(int row, int col)
         }
     }
 }
+
+#endif // PTO_RDMA_NATIVE_HOST
 
 PTO_CPU_TARGET_NAMESPACE_END
 } // namespace pto

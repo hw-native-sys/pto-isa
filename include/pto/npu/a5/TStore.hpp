@@ -15,80 +15,6 @@ See LICENSE in the root of the software repository for the full text of the Lice
 
 namespace pto {
 
-template <typename SrcType, typename DstType>
-PTO_INTERNAL constexpr QuantMode_t GetCastPreQuantModeGm()
-{
-    QuantMode_t quantPre = QuantMode_t::NoQuant;
-    if constexpr (caps::IsFP32<SrcType>()) {
-        if constexpr (caps::IsBF16<DstType>()) {
-            quantPre = QuantMode_t::F322BF16;
-        } else if constexpr (caps::IsFP16<DstType>()) {
-            quantPre = QuantMode_t::F322F16;
-        }
-    }
-    return quantPre;
-}
-
-template <typename SrcType, typename DstType>
-PTO_INTERNAL constexpr QuantMode_t GetScalarPreQuantModeGm()
-{
-    QuantMode_t quantPre = QuantMode_t::NoQuant;
-    if constexpr (caps::IsFP32<SrcType>()) {
-        if constexpr (caps::IsInt8<DstType>()) {
-            quantPre = QuantMode_t::QF322B8_PRE;
-        } else if constexpr (caps::IsHF8<DstType>()) {
-            quantPre = QuantMode_t::QF322HIF8_PRE;
-        } else if constexpr (caps::IsFP16<DstType>()) {
-            quantPre = QuantMode_t::QF322F16_PRE;
-        } else if constexpr (caps::IsBF16<DstType>()) {
-            quantPre = QuantMode_t::QF322BF16_PRE;
-        } else if constexpr (caps::IsFP8E4M3<DstType>()) {
-            quantPre = QuantMode_t::QF322FP8_PRE;
-        } else if constexpr (caps::IsFP32<DstType>()) {
-            quantPre = QuantMode_t::QF322F32_PRE;
-        }
-    } else if constexpr (caps::IsSInt32<SrcType>()) {
-        if constexpr (caps::IsInt8<DstType>()) {
-            quantPre = QuantMode_t::REQ8;
-        } else if constexpr (caps::IsFP16<DstType>()) {
-            quantPre = QuantMode_t::DEQF16;
-        } else if constexpr (caps::IsBF16<DstType>()) {
-            quantPre = QuantMode_t::QS322BF16_PRE;
-        }
-    }
-    return quantPre;
-}
-
-template <typename SrcType, typename DstType>
-PTO_INTERNAL constexpr QuantMode_t GetVectorPreQuantModeGm()
-{
-    QuantMode_t quantPre = QuantMode_t::NoQuant;
-    if constexpr (caps::IsFP32<SrcType>()) {
-        if constexpr (caps::IsInt8<DstType>()) {
-            quantPre = QuantMode_t::VQF322B8_PRE;
-        } else if constexpr (caps::IsHF8<DstType>()) {
-            quantPre = QuantMode_t::VQF322HIF8_PRE;
-        } else if constexpr (caps::IsFP16<DstType>()) {
-            quantPre = QuantMode_t::VQF322F16_PRE;
-        } else if constexpr (caps::IsBF16<DstType>()) {
-            quantPre = QuantMode_t::VQF322BF16_PRE;
-        } else if constexpr (caps::IsFP8E4M3<DstType>()) {
-            quantPre = QuantMode_t::VQF322FP8_PRE;
-        } else if constexpr (caps::IsFP32<DstType>()) {
-            quantPre = QuantMode_t::VQF322F32_PRE;
-        }
-    } else if constexpr (caps::IsSInt32<SrcType>()) {
-        if constexpr (caps::IsInt8<DstType>()) {
-            quantPre = QuantMode_t::VREQ8;
-        } else if constexpr (caps::IsFP16<DstType>()) {
-            quantPre = QuantMode_t::VDEQF16;
-        } else if constexpr (caps::IsBF16<DstType>()) {
-            quantPre = QuantMode_t::VQS322BF16_PRE;
-        }
-    }
-    return quantPre;
-}
-
 template <typename T>
 PTO_INTERNAL void SetAtomicAdd()
 {
@@ -315,7 +241,7 @@ PTO_INTERNAL void TSTORE_IMPL(GlobalData& dst, TileData& src)
         using DstT = typename GlobalData::RawDType;
         CheckStaticAcc<TileData, GlobalData, false>();
 
-        constexpr QuantMode_t quantPre = GetCastPreQuantModeGm<L0cT, DstT>();
+        constexpr QuantMode_t quantPre = GetCastPreQuantMode<L0cT, DstT>();
         TStoreAcc<GlobalData, TileData, quantPre, ReluPreMode::NoRelu, Phase, l2Control>(
             dst.data(), src.data(), dst.GetShape(pto::GlobalTensorDim::DIM_0),
             dst.GetShape(pto::GlobalTensorDim::DIM_1), dst.GetShape(pto::GlobalTensorDim::DIM_2),
@@ -351,7 +277,7 @@ PTO_INTERNAL void TSTORE_IMPL(GlobalData& dst, TileData& src)
     if constexpr (atomicType == AtomicType::AtomicAdd) {
         SetAtomicAdd<DstT>();
     }
-    constexpr QuantMode_t quantPre = GetCastPreQuantModeGm<L0cT, DstT>();
+    constexpr QuantMode_t quantPre = GetCastPreQuantMode<L0cT, DstT>();
     TStoreAcc<GlobalData, TileData, quantPre, reluPreMode, Phase, l2Control>(
         dst.data(), src.data(), dst.GetShape(pto::GlobalTensorDim::DIM_0), dst.GetShape(pto::GlobalTensorDim::DIM_1),
         dst.GetShape(pto::GlobalTensorDim::DIM_2), dst.GetShape(pto::GlobalTensorDim::DIM_3),
@@ -378,7 +304,7 @@ PTO_INTERNAL void TSTORE_IMPL(GlobalData& dst, TileData& src, uint64_t preQuantS
     if constexpr (atomicType == AtomicType::AtomicAdd) {
         SetAtomicAdd<DstT>();
     }
-    constexpr QuantMode_t quantPre = GetScalarPreQuantModeGm<L0cT, DstT>();
+    constexpr QuantMode_t quantPre = GetScalarPreQuantMode<L0cT, DstT>();
     set_quant_pre(preQuantScalar);
     TStoreAcc<GlobalData, TileData, quantPre, reluPreMode, Phase, l2Control>(
         dst.data(), src.data(), dst.GetShape(pto::GlobalTensorDim::DIM_0), dst.GetShape(pto::GlobalTensorDim::DIM_1),
@@ -406,7 +332,7 @@ PTO_INTERNAL void TSTORE_IMPL(GlobalData& dst, TileData& src, FpTileData& fp)
     if constexpr (AtomicType::AtomicAdd == atomicType) {
         SetAtomicAdd<DstT>();
     }
-    constexpr QuantMode_t quantPre = GetVectorPreQuantModeGm<L0cT, DstT>();
+    constexpr QuantMode_t quantPre = GetVectorPreQuantMode<L0cT, DstT>();
     TStoreAccFp<GlobalData, TileData, FpTileData, quantPre, reluPreMode, Phase, l2Control>(
         dst.data(), src.data(), fp.data(), dst.GetShape(pto::GlobalTensorDim::DIM_0),
         dst.GetShape(pto::GlobalTensorDim::DIM_1), dst.GetShape(pto::GlobalTensorDim::DIM_2),

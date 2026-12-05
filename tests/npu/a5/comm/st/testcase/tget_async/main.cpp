@@ -57,6 +57,17 @@ TEST(TGetAsync, Vec_Float_CommOffset)
     SKIP_IF_RANKS_LT(2);
     ASSERT_TRUE((RunGetAsyncWithConfig<float, 2048>(2, 2, 0, 0, 1024 * 1024, 1024 * sizeof(float), 1)));
 }
+// 4096 * sizeof(int32_t) / 256 = 64 data SQEs, the SIMT threshold (iter_num >= 64).
+TEST(TGetAsync, Vec_Int32_SimtSqeSingleQueue)
+{
+    SKIP_IF_RANKS_LT(2);
+    ASSERT_TRUE((RunGetAsyncWithConfig<int32_t, 4096>(2, 2, 0, 0, 256, 0, 1)));
+}
+TEST(TGetAsync, Vec_Int32_SimtSqeQueueNum2)
+{
+    SKIP_IF_RANKS_LT(2);
+    ASSERT_TRUE((RunGetAsyncWithConfig<int32_t, 4096>(2, 2, 0, 0, 256, 0, 2)));
+}
 
 // ============================================================================
 // Multi-Core Tests (blockDim > 1)

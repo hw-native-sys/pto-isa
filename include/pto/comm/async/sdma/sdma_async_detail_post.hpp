@@ -190,29 +190,59 @@ PTO_INTERNAL bool ValidateSinglePostSqCapacity(
         }
         const uint32_t sqesPerPost = dataSqes + 1U;
         const uint32_t sqDepth = channels[queue].sq_depth;
-        if (sqDepth == 0U || sqesPerPost > sqDepth) {
+        if (sqDepth == 0U || channels[queue].sq_base == 0ULL || sqesPerPost > sqDepth) {
             return false;
         }
     }
     return true;
 }
 
+PTO_INTERNAL void AdvanceSdmaDataSqTails(
+    __gm__ BatchWriteChannelInfo* channels, const SdmaConfig& config, SdmaSqCursor& cursor)
+{
+    for (uint32_t queue = 0U; queue < config.queue_num; ++queue) {
+        uint32_t count = 0U;
+        if (queue < config.iter_num) {
+            count = (config.iter_num - 1U - queue) / config.queue_num + 1U;
+        }
+        cursor.sqTail[queue] = (cursor.sqTail[queue] + count) % channels[queue].sq_depth;
+    }
+}
+
 PTO_INTERNAL void SubmitDataTransferSqes(
     __gm__ BatchWriteChannelInfo* channels, __gm__ uint8_t* recvBuffer, __gm__ uint8_t* sendBuffer, uint64_t opcode,
-    const SdmaConfig& config, SdmaSqCursor& cursor)
+    const SdmaConfig& config, SdmaSqCursor& cursor
+#if PTO_SDMA_SIMT_SQE
+    ,
+    UbTmpBuf& tmpBuf, uint32_t syncId
+#endif
+)
 {
-    for (uint32_t index = 0U; index < config.iter_num; ++index) {
-        const uint32_t queue = index % config.queue_num;
-        uint32_t transferBytes = static_cast<uint32_t>(config.block_bytes);
-        if (index + 1U == config.iter_num) {
-            transferBytes = static_cast<uint32_t>(config.per_core_bytes - index * config.block_bytes);
+    bool simtStored = false;
+#if PTO_SDMA_SIMT_SQE
+    if (config.iter_num >= kSdmaSimtSqeThreshold) {
+        simtStored = StoreSdmaDataSqesSimt(
+            channels, recvBuffer, sendBuffer, opcode, config, cursor.sqTail, cursor.sqHead, tmpBuf, syncId);
+    }
+#else
+    (void)simtStored;
+#endif
+    if (!simtStored) {
+        for (uint32_t index = 0U; index < config.iter_num; ++index) {
+            const uint32_t queue = index % config.queue_num;
+            uint32_t transferBytes = static_cast<uint32_t>(config.block_bytes);
+            if (index + 1U == config.iter_num) {
+                transferBytes = static_cast<uint32_t>(config.per_core_bytes - index * config.block_bytes);
+            }
+            __gm__ uint8_t* src = sendBuffer + config.comm_block_offset + index * config.block_bytes;
+            __gm__ uint8_t* dst = recvBuffer + config.comm_block_offset + index * config.block_bytes;
+            AddOneMemcpySqe(
+                channels + queue, src, dst, opcode, transferBytes, cursor.sqTail[queue],
+                cursor.sqTail[queue] - cursor.sqHead[queue]);
+            cursor.sqTail[queue] = (cursor.sqTail[queue] + 1U) % channels[queue].sq_depth;
         }
-        __gm__ uint8_t* src = sendBuffer + config.comm_block_offset + index * config.block_bytes;
-        __gm__ uint8_t* dst = recvBuffer + config.comm_block_offset + index * config.block_bytes;
-        AddOneMemcpySqe(
-            channels + queue, src, dst, opcode, transferBytes, cursor.sqTail[queue],
-            cursor.sqTail[queue] - cursor.sqHead[queue]);
-        cursor.sqTail[queue] = (cursor.sqTail[queue] + 1U) % channels[queue].sq_depth;
+    } else {
+        AdvanceSdmaDataSqTails(channels, config, cursor);
     }
     pipe_barrier(PIPE_ALL);
 }
@@ -309,6 +339,8 @@ PTO_INTERNAL void FlushDataCacheAndRingDoorbells(
     uint32_t syncId)
 {
     __asm__ __volatile__("");
+    // Publish every dirty scalar line and drop stale ones. SIMT SQE stores do not enter this cache;
+    // the dsb below is what makes those stores visible to the DMA engine.
     dcci((__gm__ void*)channels->sq_base, cache_line_t::ENTIRE_DATA_CACHE);
     __asm__ __volatile__("");
     dsb(DSB_DDR);
@@ -473,7 +505,13 @@ PTO_INTERNAL AsyncEvent SdmaPostAsync(
     if (!BeginSdmaPost(messageLen, session, config, state)) {
         return {};
     }
-    SubmitDataTransferSqes(state.channels, recvBuffer, sendBuffer, opcode, config, state.cursor);
+    SubmitDataTransferSqes(
+        state.channels, recvBuffer, sendBuffer, opcode, config, state.cursor
+#if PTO_SDMA_SIMT_SQE
+        ,
+        state.tmpBuf, session.execCtx.syncId
+#endif
+    );
     return FinishSdmaPost(config, state, session);
 }
 
@@ -489,7 +527,7 @@ PTO_INTERNAL bool ValidateSingleNotifyPostSqCapacity(
     for (uint32_t queue = 0U; queue < postQueueCount; ++queue) {
         const uint32_t sqesPerPost = queue == 0U ? payloadSqeCount + 2U : 1U;
         const uint32_t sqDepth = channels[queue].sq_depth;
-        if (sqDepth == 0U || sqesPerPost > sqDepth) {
+        if (sqDepth == 0U || channels[queue].sq_base == 0ULL || sqesPerPost > sqDepth) {
             return false;
         }
     }
@@ -565,7 +603,13 @@ PTO_INTERNAL AsyncEvent SdmaPostAsyncNotify(
 
     SdmaConfig payloadConfig = config;
     payloadConfig.queue_num = 1U;
-    SubmitDataTransferSqes(state.channels, recvBuffer, sendBuffer, 0U, payloadConfig, state.cursor);
+    SubmitDataTransferSqes(
+        state.channels, recvBuffer, sendBuffer, 0U, payloadConfig, state.cursor
+#if PTO_SDMA_SIMT_SQE
+        ,
+        state.tmpBuf, session.execCtx.syncId
+#endif
+    );
     // Publish payload first so SDMA can start transferring while the signal and completion SQEs are prepared.
     FlushDataCacheAndRingDoorbells(
         state.channels, state.dataQueueCount, state.cursor.sqTail, state.tmpBuf, session.execCtx.syncId);
@@ -576,7 +620,6 @@ PTO_INTERNAL AsyncEvent SdmaPostAsyncNotify(
 
     const SdmaExecContext& execCtx = session.execCtx;
     PersistSqTails(state.channels, config.queue_num, session.runtimeCtx, state.cursor, state.tmpBuf, execCtx.syncId);
-    // Flush and publish the signal and postDone SQEs after the payload doorbell.
     FlushDataCacheAndRingDoorbells(
         state.channels, state.postQueueCount, state.cursor.sqTail, state.tmpBuf, execCtx.syncId);
     return AsyncEvent(state.eventHandle, DmaEngine::SDMA);

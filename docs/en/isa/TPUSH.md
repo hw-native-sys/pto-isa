@@ -51,6 +51,10 @@ On A6R2, when `TConfig` embeds `MaxTrack` with `groupmax_en=true`, the same `TPU
    - RowMax into `C2V_ROWMAX_BUF` when `groupmax_en && rowmax_en`.
 3. The matching consumer uses the A6R2 MaxTrack `TPOP` overloads (`vec`+`gMax`, or `vec`+`gMax`+`rMax`), then `TFREE`.
 
+GroupMax UB layout: the FIXP writes `[M, G]` values (`G = N / group_num` for NZ2ND) with each row padded to a 32-B multiple; pad lanes are zero. The gMax FIFO slot size is therefore `Rows * MaxTrackGMaxStorageCols<T>(G) * sizeof(T)` — for NZ2ND the group count is padded to whole 32-B rows, for NZ2DN the M extent is. `MaxTrackGMaxStorageCols<T>(groupsPerRow)` (`include/pto/common/fixpipe.hpp`) is the single source of this stride; `TPUSH` sizes slots with it and `TPOP` / A6R2 `TQUANT` static-assert against it. When `G * sizeof(T)` is already a 32-B multiple the padding is zero and the layout matches the plain aligned tile.
+
+Group size encoding: `set_fixp_max_cfg` packs `group_num` as `(GROUP_N + 1) * (groupmax8_en ? 8 : 16)`, so legal sizes are the multiples of 8 up to 64 and the multiples of 16 up to 128. `TPUSH` encodes this via `FixpGroupNumField` and rejects other sizes at compile/CPU-assert time. Note a raw `(group_num & 0xF) << 2` nibble is only correct for 8 and 16 — group 32 truncates to 0 and would silently program group 16.
+
 When `groupmax_en=false`, behavior matches the existing A5/A6 C2V Acc→UB path (vec only). Implementation lives in `include/pto/npu/a6r2/TPush.hpp`.
 
 ## C++ Intrinsic
@@ -129,7 +133,7 @@ constraints below continue to describe data FIFOs.
     - Construct `TPipe` with `TPipe(gm, C2V_CONSUMER_BUF, V2C_CONSUMER_BUF, C2V_GROUPMAX_BUF, C2V_ROWMAX_BUF)`.
     - `groupmax_en` / `rowmax_en` are effective only when `LayoutMode` is `NZ2ND` or `NZ2DN`.
     - Result dtype after `FixpipeConsDType` must be `float`, `half`, or `bfloat16_t`.
-    - `TileProd::Cols` must be a multiple of `group_num`; GroupMax row bytes must be 32B-aligned.
+    - `TileProd::Cols` must be a multiple of `group_num`; `group_num` must be a multiple of 8 (<= 64) or of 16 (<= 128) — the FIXP `GROUP_N`/`groupmax8_en` field range. GroupMax rows are 32-B-padded (with zeros) by the FIXP itself, so no user-side row alignment is required; slot sizing uses `MaxTrackGMaxStorageCols<T>(groups_per_row)`.
     - When `rowmax_en=1`, or when `groupmax_en=1` and `NZ2DN`: `srcTile` `validRow` must be `<= 128`.
     - When `groupmax_en=1` and `NZ2ND`: `N / group_num` must be `<= 16`.
     - `groupmax_en=true, rowmax_en=false` → outputs vec + gMax; `groupmax_en=true, rowmax_en=true` → vec + gMax + rMax.

@@ -305,6 +305,17 @@ __tf__ PTO_INTERNAL void TInsertImpl(
 template <typename T, typename DstTileData, typename SrcTileData>
 PTO_INTERNAL void TInsertVecToMatImpl(DstTileData& dst, SrcTileData& src, uint16_t indexRow, uint16_t indexCol)
 {
+    static_assert(
+        std::is_same<typename DstTileData::DType, typename SrcTileData::DType>::value,
+        "TINSERT : Source and destination data types must match");
+    static_assert(
+        (std::is_same<T, half>::value) || (std::is_same<T, bfloat16_t>::value) || (std::is_same<T, float>::value) ||
+            (std::is_same<T, int32_t>::value) || (std::is_same<T, float8_e4m3_t>::value) ||
+            (std::is_same<T, float8_e5m2_t>::value) || (std::is_same<T, hifloat8_t>::value) ||
+            (std::is_same<T, int8_t>::value) || (std::is_same<T, float8_e8m0_t>::value) ||
+            (std::is_same<T, float4_e2m1x2_t>::value) || (std::is_same<T, float4_e1m2x2_t>::value),
+        "TINSERT : Unsupported data type.");
+
     uint16_t validRow = static_cast<uint16_t>(src.GetValidRow());
     uint16_t validCol = static_cast<uint16_t>(src.GetValidCol());
     PTO_ASSERT(indexRow + validRow <= DstTileData::Rows, "TINSERT : indexRow + validRow exceeds destination rows!");
@@ -324,70 +335,69 @@ PTO_INTERNAL void TInsertVecToMatImpl(DstTileData& dst, SrcTileData& src, uint16
 }
 
 template <typename DstTileData, typename SrcTileData>
+PTO_INTERNAL void TInsertVecToVecImpl(DstTileData& dst, SrcTileData& src, uint16_t indexRow, uint16_t indexCol)
+{
+    CheckTInsertVecToVecCommon<DstTileData, SrcTileData>();
+    if constexpr (
+        DstTileData::isRowMajor && SrcTileData::isRowMajor && (DstTileData::SFractal == SLayout::NoneBox) &&
+        (SrcTileData::SFractal == SLayout::NoneBox)) {
+        TInsertVecToVecNDDispatch<DstTileData, SrcTileData>(dst, src, indexRow, indexCol);
+    } else if constexpr (
+        !DstTileData::isRowMajor && !SrcTileData::isRowMajor && DstTileData::SFractal == SLayout::RowMajor &&
+        SrcTileData::SFractal == SLayout::RowMajor) {
+        using T = typename DstTileData::DType;
+        constexpr uint32_t kC0Size = BLOCK_BYTE_SIZE / sizeof(T);
+        uint16_t validRow = static_cast<uint16_t>(src.GetValidRow());
+        uint16_t validCol = static_cast<uint16_t>(src.GetValidCol());
+        PTO_ASSERT(indexRow % FRACTAL_NZ_ROW == 0, "TINSERT NZ Vec->Vec : indexRow must be 16-aligned.");
+        PTO_ASSERT(indexCol % kC0Size == 0, "TINSERT NZ Vec->Vec : indexCol must be c0Size-aligned.");
+        PTO_ASSERT(
+            indexRow + validRow <= DstTileData::Rows, "TINSERT NZ Vec->Vec : indexRow + validRow exceeds dstRows.");
+        PTO_ASSERT(
+            indexCol + validCol <= DstTileData::Cols, "TINSERT NZ Vec->Vec : indexCol + validCol exceeds dstCols.");
+        uint16_t burstNum, burstLen, srcGap, dstGap;
+        uint32_t dstOffset;
+        ComputeNZBlockParams<T, DstTileData, SrcTileData>(
+            validRow, validCol, static_cast<uint32_t>(DstTileData::Rows), burstNum, burstLen, srcGap, dstGap, dstOffset,
+            indexRow, indexCol);
+        __ubuf__ T* dstAddr = (__ubuf__ T*)GetTilePtr(dst.data());
+        __ubuf__ T* srcAddr = (__ubuf__ T*)GetTilePtr(src.data());
+        pto_copy_ubuf_to_ubuf(
+            (__ubuf__ void*)(dstAddr + dstOffset), (__ubuf__ void*)srcAddr, burstNum, burstLen, srcGap, dstGap);
+    } else {
+        static_assert(
+            DstTileData::isRowMajor == SrcTileData::isRowMajor,
+            "TINSERT Vec->Vec : Source and destination layout must match (both ND or both NZ).");
+        static_assert(
+            DstTileData::SFractal == SrcTileData::SFractal,
+            "TINSERT Vec->Vec : Source and destination SFractal must match.");
+    }
+}
+
+template <typename DstTileData, typename SrcTileData, QuantMode_t QuantPre, ReluPreMode reluMode>
+PTO_INTERNAL void TInsertAccDispatch(DstTileData& dst, SrcTileData& src, uint16_t indexRow, uint16_t indexCol)
+{
+    if constexpr (DstTileData::Loc == TileType::Mat) {
+        TInsertAccToMat<DstTileData, SrcTileData, QuantPre, reluMode>(
+            dst.data(), src.data(), src.GetValidRow(), src.GetValidCol(), indexRow, indexCol);
+    } else {
+        TInsertAccToVec<DstTileData, SrcTileData, QuantPre, reluMode>(
+            dst.data(), src.data(), src.GetValidRow(), src.GetValidCol(), indexRow, indexCol);
+    }
+}
+
+template <typename DstTileData, typename SrcTileData>
 PTO_INTERNAL void TINSERT_IMPL(DstTileData& dst, SrcTileData& src, uint16_t indexRow = 0, uint16_t indexCol = 0)
 {
     if constexpr (DstTileData::Loc == TileType::Vec && SrcTileData::Loc == TileType::Vec) {
-        CheckTInsertVecToVecCommon<DstTileData, SrcTileData>();
-        if constexpr (
-            DstTileData::isRowMajor && SrcTileData::isRowMajor && (DstTileData::SFractal == SLayout::NoneBox) &&
-            (SrcTileData::SFractal == SLayout::NoneBox)) {
-            TInsertVecToVecNDDispatch<DstTileData, SrcTileData>(dst, src, indexRow, indexCol);
-        } else if constexpr (
-            !DstTileData::isRowMajor && !SrcTileData::isRowMajor && DstTileData::SFractal == SLayout::RowMajor &&
-            SrcTileData::SFractal == SLayout::RowMajor) {
-            using T = typename DstTileData::DType;
-            constexpr uint32_t kC0Size = BLOCK_BYTE_SIZE / sizeof(T);
-            uint16_t validRow = static_cast<uint16_t>(src.GetValidRow());
-            uint16_t validCol = static_cast<uint16_t>(src.GetValidCol());
-            PTO_ASSERT(indexRow % FRACTAL_NZ_ROW == 0, "TINSERT NZ Vec->Vec : indexRow must be 16-aligned.");
-            PTO_ASSERT(indexCol % kC0Size == 0, "TINSERT NZ Vec->Vec : indexCol must be c0Size-aligned.");
-            PTO_ASSERT(
-                indexRow + validRow <= DstTileData::Rows, "TINSERT NZ Vec->Vec : indexRow + validRow exceeds dstRows.");
-            PTO_ASSERT(
-                indexCol + validCol <= DstTileData::Cols, "TINSERT NZ Vec->Vec : indexCol + validCol exceeds dstCols.");
-            uint16_t burstNum, burstLen, srcGap, dstGap;
-            uint32_t dstOffset;
-            ComputeNZBlockParams<T, DstTileData, SrcTileData>(
-                validRow, validCol, static_cast<uint32_t>(DstTileData::Rows), burstNum, burstLen, srcGap, dstGap,
-                dstOffset, indexRow, indexCol);
-            __ubuf__ T* dstAddr = (__ubuf__ T*)GetTilePtr(dst.data());
-            __ubuf__ T* srcAddr = (__ubuf__ T*)GetTilePtr(src.data());
-            pto_copy_ubuf_to_ubuf(
-                (__ubuf__ void*)(dstAddr + dstOffset), (__ubuf__ void*)srcAddr, burstNum, burstLen, srcGap, dstGap);
-        } else {
-            static_assert(
-                DstTileData::isRowMajor == SrcTileData::isRowMajor,
-                "TINSERT Vec->Vec : Source and destination layout must match (both ND or both NZ).");
-            static_assert(
-                DstTileData::SFractal == SrcTileData::SFractal,
-                "TINSERT Vec->Vec : Source and destination SFractal must match.");
-        }
+        TInsertVecToVecImpl<DstTileData, SrcTileData>(dst, src, indexRow, indexCol);
     } else if constexpr (DstTileData::Loc == TileType::Mat && SrcTileData::Loc == TileType::Vec) {
-        using T = typename SrcTileData::DType;
-
-        static_assert(
-            std::is_same<typename DstTileData::DType, typename SrcTileData::DType>::value,
-            "TINSERT : Source and destination data types must match");
-        static_assert(
-            (std::is_same<T, half>::value) || (std::is_same<T, bfloat16_t>::value) || (std::is_same<T, float>::value) ||
-                (std::is_same<T, int32_t>::value) || (std::is_same<T, float8_e4m3_t>::value) ||
-                (std::is_same<T, float8_e5m2_t>::value) || (std::is_same<T, hifloat8_t>::value) ||
-                (std::is_same<T, int8_t>::value) || (std::is_same<T, float8_e8m0_t>::value) ||
-                (std::is_same<T, float4_e2m1x2_t>::value) || (std::is_same<T, float4_e1m2x2_t>::value),
-            "TINSERT : Unsupported data type.");
-        TInsertVecToMatImpl<T>(dst, src, indexRow, indexCol);
-
+        TInsertVecToMatImpl<typename SrcTileData::DType, DstTileData, SrcTileData>(dst, src, indexRow, indexCol);
     } else {
         CheckTMovAccValid<DstTileData, SrcTileData, typename DstTileData::DType, typename SrcTileData::DType, false>();
         constexpr QuantMode_t quantPre =
             GetCastPreQuantMode<typename SrcTileData::DType, typename DstTileData::DType>();
-        if constexpr (DstTileData::Loc == TileType::Mat) {
-            TInsertAccToMat<DstTileData, SrcTileData, quantPre, ReluPreMode::NoRelu>(
-                dst.data(), src.data(), src.GetValidRow(), src.GetValidCol(), indexRow, indexCol);
-        } else {
-            TInsertAccToVec<DstTileData, SrcTileData, quantPre, ReluPreMode::NoRelu>(
-                dst.data(), src.data(), src.GetValidRow(), src.GetValidCol(), indexRow, indexCol);
-        }
+        TInsertAccDispatch<DstTileData, SrcTileData, quantPre, ReluPreMode::NoRelu>(dst, src, indexRow, indexCol);
     }
 }
 
@@ -397,13 +407,7 @@ PTO_INTERNAL void TINSERT_IMPL(DstTileData& dst, SrcTileData& src, uint16_t inde
 {
     CheckTMovAccValid<DstTileData, SrcTileData, typename DstTileData::DType, typename SrcTileData::DType, false>();
     constexpr QuantMode_t quantPre = GetCastPreQuantMode<typename SrcTileData::DType, typename DstTileData::DType>();
-    if constexpr (DstTileData::Loc == TileType::Mat) {
-        TInsertAccToMat<DstTileData, SrcTileData, quantPre, reluMode>(
-            dst.data(), src.data(), src.GetValidRow(), src.GetValidCol(), indexRow, indexCol);
-    } else {
-        TInsertAccToVec<DstTileData, SrcTileData, quantPre, reluMode>(
-            dst.data(), src.data(), src.GetValidRow(), src.GetValidCol(), indexRow, indexCol);
-    }
+    TInsertAccDispatch<DstTileData, SrcTileData, quantPre, reluMode>(dst, src, indexRow, indexCol);
 }
 
 // scalar quant
@@ -414,13 +418,7 @@ PTO_INTERNAL void TINSERT_IMPL(
     CheckTMovAccValid<DstTileData, SrcTileData, typename DstTileData::DType, typename SrcTileData::DType, true>();
     constexpr QuantMode_t quantPre = GetScalarPreQuantMode<typename SrcTileData::DType, typename DstTileData::DType>();
     set_quant_pre(preQuantScalar);
-    if constexpr (DstTileData::Loc == TileType::Mat) {
-        TInsertAccToMat<DstTileData, SrcTileData, quantPre, reluMode>(
-            dst.data(), src.data(), src.GetValidRow(), src.GetValidCol(), indexRow, indexCol);
-    } else {
-        TInsertAccToVec<DstTileData, SrcTileData, quantPre, reluMode>(
-            dst.data(), src.data(), src.GetValidRow(), src.GetValidCol(), indexRow, indexCol);
-    }
+    TInsertAccDispatch<DstTileData, SrcTileData, quantPre, reluMode>(dst, src, indexRow, indexCol);
 }
 
 // vector quant
@@ -432,13 +430,7 @@ PTO_INTERNAL void TINSERT_IMPL(
     static_assert(FpTileData::Loc == TileType::Scaling, "Fp only support Scaling.");
     constexpr QuantMode_t quantPre = GetVectorPreQuantMode<typename SrcTileData::DType, typename DstTileData::DType>();
     SetFPCInsert<FpTileData>(fp.data());
-    if constexpr (DstTileData::Loc == TileType::Mat) {
-        TInsertAccToMat<DstTileData, SrcTileData, quantPre, reluMode>(
-            dst.data(), src.data(), src.GetValidRow(), src.GetValidCol(), indexRow, indexCol);
-    } else {
-        TInsertAccToVec<DstTileData, SrcTileData, quantPre, reluMode>(
-            dst.data(), src.data(), src.GetValidRow(), src.GetValidCol(), indexRow, indexCol);
-    }
+    TInsertAccDispatch<DstTileData, SrcTileData, quantPre, reluMode>(dst, src, indexRow, indexCol);
 }
 
 // relu with AccToVecMode

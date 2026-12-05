@@ -34,6 +34,8 @@ enum QuantMode_t {
     VREQ8 = 2, // int32_t量化成int8_t/uint8_t，tensor量化
     VSHIFTS322S16 = 12,
     SHIFTS322S16 = 13,
+    VQF322F32_PRE = 14,
+    QF322F32_PRE = 15,
 };
 
 template <QuantMode_t Mode>

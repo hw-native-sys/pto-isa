@@ -33,6 +33,8 @@ VERSION_PATHS = {
     "a3": "tests/npu/a2a3/src/st/testcase",
     "a5": "tests/npu/a5/src/st/testcase",
     "kirin9030": "tests/npu/kirin9030/src/st/testcase",
+    "kirinX90": "tests/npu/kirinX90/src/st/testcase",
+    "kirin9050": "tests/npu/kirin9050/src/st/testcase",
 }
 
 

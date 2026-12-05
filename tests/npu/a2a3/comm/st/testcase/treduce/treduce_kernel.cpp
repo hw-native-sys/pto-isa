@@ -118,11 +118,31 @@ bool RunReduceKernel(
     T* output_host = nullptr;
     T* output_device = nullptr;
     T* staging = nullptr;
+    auto releaseBuffers = [&]() {
+        if (staging != nullptr) {
+            aclrtFree(staging);
+            staging = nullptr;
+        }
+        if (output_device != nullptr) {
+            aclrtFree(output_device);
+            output_device = nullptr;
+        }
+        if (output_host != nullptr) {
+            aclrtFreeHost(output_host);
+            output_host = nullptr;
+        }
+        if (input_host != nullptr) {
+            aclrtFreeHost(input_host);
+            input_host = nullptr;
+        }
+    };
     if (aclrtMallocHost(reinterpret_cast<void**>(&input_host), count * sizeof(T)) != 0 ||
         aclrtMallocHost(reinterpret_cast<void**>(&output_host), count * sizeof(T)) != 0 ||
         aclrtMalloc(reinterpret_cast<void**>(&output_device), count * sizeof(T), ACL_MEM_MALLOC_HUGE_FIRST) != 0 ||
         aclrtMalloc(reinterpret_cast<void**>(&staging), count * sizeof(T), ACL_MEM_MALLOC_HUGE_FIRST) != 0) {
         std::cerr << "[ERROR] aclrtMallocHost/aclrtMalloc failed!" << std::endl;
+        releaseBuffers();
+        ctx.Finalize();
         return false;
     }
 
@@ -134,6 +154,7 @@ bool RunReduceKernel(
     WindowMemCopyIn<T><<<1, nullptr, ctx.stream>>>((T*)input_ptr, staging, static_cast<int>(count));
     aclrtSynchronizeStream(ctx.stream);
     aclrtFree(staging);
+    staging = nullptr;
 
     HcclHostBarrier(ctx.comm, ctx.stream);
 
@@ -179,9 +200,7 @@ bool RunReduceKernel(
 #endif
     }
 
-    aclrtFreeHost(input_host);
-    aclrtFreeHost(output_host);
-    aclrtFree(output_device);
+    releaseBuffers();
 
     return ctx.Finalize() && is_ok;
 }
@@ -279,11 +298,31 @@ bool RunReduceEmptyKernel(
     T* output_host = nullptr;
     T* output_device = nullptr;
     T* staging = nullptr;
+    auto releaseBuffers = [&]() {
+        if (staging != nullptr) {
+            aclrtFree(staging);
+            staging = nullptr;
+        }
+        if (output_device != nullptr) {
+            aclrtFree(output_device);
+            output_device = nullptr;
+        }
+        if (output_host != nullptr) {
+            aclrtFreeHost(output_host);
+            output_host = nullptr;
+        }
+        if (input_host != nullptr) {
+            aclrtFreeHost(input_host);
+            input_host = nullptr;
+        }
+    };
     if (aclrtMallocHost(reinterpret_cast<void**>(&input_host), count * sizeof(T)) != 0 ||
         aclrtMallocHost(reinterpret_cast<void**>(&output_host), count * sizeof(T)) != 0 ||
         aclrtMalloc(reinterpret_cast<void**>(&output_device), count * sizeof(T), ACL_MEM_MALLOC_HUGE_FIRST) != 0 ||
         aclrtMalloc(reinterpret_cast<void**>(&staging), count * sizeof(T), ACL_MEM_MALLOC_HUGE_FIRST) != 0) {
         std::cerr << "[ERROR] aclrtMallocHost/aclrtMalloc failed!" << std::endl;
+        releaseBuffers();
+        ctx.Finalize();
         return false;
     }
 
@@ -296,6 +335,7 @@ bool RunReduceEmptyKernel(
     WindowMemCopyIn<T><<<1, nullptr, ctx.stream>>>((T*)input_ptr, staging, static_cast<int>(count));
     aclrtSynchronizeStream(ctx.stream);
     aclrtFree(staging);
+    staging = nullptr;
 
     if (rank_id == root) {
         aclrtMemcpy(output_device, count * sizeof(T), output_host, count * sizeof(T), ACL_MEMCPY_HOST_TO_DEVICE);
@@ -320,9 +360,7 @@ bool RunReduceEmptyKernel(
         }
     }
 
-    aclrtFreeHost(input_host);
-    aclrtFreeHost(output_host);
-    aclrtFree(output_device);
+    releaseBuffers();
 
     return ctx.Finalize() && is_ok;
 }
@@ -451,12 +489,32 @@ bool RunReduceLargeShapeKernel(
     T* output_host = nullptr;
     T* output_device = nullptr;
     T* staging = nullptr;
+    auto releaseBuffers = [&]() {
+        if (staging != nullptr) {
+            aclrtFree(staging);
+            staging = nullptr;
+        }
+        if (output_device != nullptr) {
+            aclrtFree(output_device);
+            output_device = nullptr;
+        }
+        if (output_host != nullptr) {
+            aclrtFreeHost(output_host);
+            output_host = nullptr;
+        }
+        if (input_host != nullptr) {
+            aclrtFreeHost(input_host);
+            input_host = nullptr;
+        }
+    };
     if (aclrtMallocHost(reinterpret_cast<void**>(&input_host), total_count * sizeof(T)) != 0 ||
         aclrtMallocHost(reinterpret_cast<void**>(&output_host), total_count * sizeof(T)) != 0 ||
         aclrtMalloc(reinterpret_cast<void**>(&output_device), total_count * sizeof(T), ACL_MEM_MALLOC_HUGE_FIRST) !=
             0 ||
         aclrtMalloc(reinterpret_cast<void**>(&staging), total_count * sizeof(T), ACL_MEM_MALLOC_HUGE_FIRST) != 0) {
         std::cerr << "[ERROR] aclrtMallocHost/aclrtMalloc failed!" << std::endl;
+        releaseBuffers();
+        ctx.Finalize();
         return false;
     }
 
@@ -468,6 +526,7 @@ bool RunReduceLargeShapeKernel(
     WindowMemCopyIn<T><<<1, nullptr, ctx.stream>>>((T*)input_ptr, staging, static_cast<int>(total_count));
     aclrtSynchronizeStream(ctx.stream);
     aclrtFree(staging);
+    staging = nullptr;
 
     HcclHostBarrier(ctx.comm, ctx.stream);
 
@@ -513,9 +572,7 @@ bool RunReduceLargeShapeKernel(
 #endif
     }
 
-    aclrtFreeHost(input_host);
-    aclrtFreeHost(output_host);
-    aclrtFree(output_device);
+    releaseBuffers();
 
     return ctx.Finalize() && is_ok;
 }
@@ -637,12 +694,32 @@ bool RunReducePingPongKernel(int rank_id, int n_ranks, int n_devices, int first_
     T* output_host = nullptr;
     T* output_device = nullptr;
     T* staging = nullptr;
+    auto releaseBuffers = [&]() {
+        if (staging != nullptr) {
+            aclrtFree(staging);
+            staging = nullptr;
+        }
+        if (output_device != nullptr) {
+            aclrtFree(output_device);
+            output_device = nullptr;
+        }
+        if (output_host != nullptr) {
+            aclrtFreeHost(output_host);
+            output_host = nullptr;
+        }
+        if (input_host != nullptr) {
+            aclrtFreeHost(input_host);
+            input_host = nullptr;
+        }
+    };
     if (aclrtMallocHost(reinterpret_cast<void**>(&input_host), total_count * sizeof(T)) != 0 ||
         aclrtMallocHost(reinterpret_cast<void**>(&output_host), total_count * sizeof(T)) != 0 ||
         aclrtMalloc(reinterpret_cast<void**>(&output_device), total_count * sizeof(T), ACL_MEM_MALLOC_HUGE_FIRST) !=
             0 ||
         aclrtMalloc(reinterpret_cast<void**>(&staging), total_count * sizeof(T), ACL_MEM_MALLOC_HUGE_FIRST) != 0) {
         std::cerr << "[ERROR] aclrtMallocHost/aclrtMalloc failed!" << std::endl;
+        releaseBuffers();
+        ctx.Finalize();
         return false;
     }
 
@@ -654,6 +731,7 @@ bool RunReducePingPongKernel(int rank_id, int n_ranks, int n_devices, int first_
     WindowMemCopyIn<T><<<1, nullptr, ctx.stream>>>((T*)input_ptr, staging, static_cast<int>(total_count));
     aclrtSynchronizeStream(ctx.stream);
     aclrtFree(staging);
+    staging = nullptr;
 
     HcclHostBarrier(ctx.comm, ctx.stream);
 
@@ -698,9 +776,7 @@ bool RunReducePingPongKernel(int rank_id, int n_ranks, int n_devices, int first_
 #endif
     }
 
-    aclrtFreeHost(input_host);
-    aclrtFreeHost(output_host);
-    aclrtFree(output_device);
+    releaseBuffers();
 
     return ctx.Finalize() && is_ok;
 }

@@ -20,7 +20,9 @@ See LICENSE in the root of the software repository for the full text of the Lice
 #elif defined(__COSTMODEL)
 #include "pto/costmodel/runtime_stub.hpp"
 #endif
+#ifndef PTO_RDMA_NATIVE_HOST
 #include <pto/common/memory.hpp>
+#endif
 
 #if defined(__CPU_SIM) || defined(__CCE_AICORE__) || defined(__COSTMODEL)
 #include <pto/common/arch_macro.hpp>

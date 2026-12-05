@@ -216,10 +216,11 @@ union EngineSessionConfig {
 
 namespace detail {
 
-// RDMA keeps no cross-post runtime state, so it has no alternative here.
+// AIV RDMA keeps its state in GM. Native Host RDMA keeps it in the communication domain.
 union EngineRuntimeContext {
     sdma::detail::SdmaRuntimeContext sdma;
     urma::detail::UrmaRuntimeContext urma;
+    void* rdmaHost;
 };
 
 } // namespace detail
@@ -278,8 +279,7 @@ PTO_INTERNAL void ActivateEngineState(AsyncSession& session)
         session.cfg.urma = urma::UrmaSessionConfig{};
         session.rt.urma = urma::detail::UrmaRuntimeContext{};
     } else {
-        // RDMA keeps no cross-post runtime state, so session.rt has no alternative to activate and
-        // is simply never read for it.
+        // AIV reads its queue state from the device workspace.
         session.cfg.rdma = rdma::RdmaSessionConfig{};
     }
 }

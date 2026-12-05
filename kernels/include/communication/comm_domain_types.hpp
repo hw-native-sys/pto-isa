@@ -27,12 +27,15 @@ struct HostExchange {
     void* context{nullptr};
 };
 
+enum class RdmaSubmitter : uint8_t { Aiv, Host };
+
 struct RdmaConfig {
     // Empty selects the device's unique IPv4 RoCE address. An explicit IPv4/IPv6
     // address bypasses discovery; it must belong to the selected local device.
     std::string localIp;
     uint32_t qpNum{1};
     uint16_t basePort{60032};
+    RdmaSubmitter submitter{RdmaSubmitter::Aiv};
 };
 
 enum class RdmaInitStatus : uint32_t {

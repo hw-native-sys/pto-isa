@@ -221,12 +221,38 @@ private:
     RdmaBackend activeBackend_{RdmaBackend::NONE};
     uint32_t traceId_{0};
 #ifdef PTO_RDMA_BACKEND_IN_DIE_SUPPORTED
+    friend bool in_die::WorkspaceManager::InitHost(RdmaWorkspaceManager&, const WorkspaceConfig&, aclrtStream);
+    friend in_die::HostQueues* in_die::WorkspaceManager::GetHostQueues(const RdmaWorkspaceManager*);
     in_die::WorkspaceManager inDieBackend_;
 #endif
 #ifdef PTO_RDMA_BACKEND_HNS_1825_SUPPORTED
     hns_1825::WorkspaceManager hns1825Backend_;
 #endif
 };
+
+#ifdef PTO_RDMA_BACKEND_IN_DIE_SUPPORTED
+inline bool in_die::WorkspaceManager::InitHost(
+    RdmaWorkspaceManager& manager, const WorkspaceConfig& config, aclrtStream stream)
+{
+    if (!stream || manager.Preflight() != WorkspaceInitResult::READY) {
+        return false;
+    }
+    manager.activeBackend_ = RdmaBackend::NONE;
+    if (!manager.inDieBackend_.Init(config, nullptr, 0, stream)) {
+        return false;
+    }
+    manager.activeBackend_ = RdmaBackend::IN_DIE;
+    return true;
+}
+
+inline in_die::HostQueues* in_die::WorkspaceManager::GetHostQueues(const RdmaWorkspaceManager* manager)
+{
+    if (manager == nullptr || manager->activeBackend_ != RdmaBackend::IN_DIE) {
+        return nullptr;
+    }
+    return manager->inDieBackend_.hostQueues_.get();
+}
+#endif
 
 } // namespace rdma
 } // namespace comm

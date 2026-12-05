@@ -41,14 +41,6 @@ __tf__ PTO_INTERNAL void TMatmulCore(
     // The hardware clears the accumulator through the initCtrl bit (config & 0x1); the software
     // clear below raced with the M-pipe macro instruction (a delayed clear wiped the first K slice
     // of every C tile after the first one in multi-batch GEMV), so it stays disabled.
-    // if (config & 0x1) {
-    //     ZeroInitCTilePtr<TileRes>(c);
-    //     // The L1 clear above is issued outside the M (macro instruction) pipe. Without an
-    //     // explicit barrier the first matmul of a C tile can be queued before the clear
-    //     // retires and the clear then wipes that slice (observed as a missing K slice for
-    //     // every C tile after the first one in multi-batch GEMV).
-    //     pipe_barrier(PIPE_ALL);
-    // }
 
     matmul_to_cbuf(c, a, b, biasAddr, btAddr, config);
 }

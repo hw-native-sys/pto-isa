@@ -13,6 +13,7 @@ See LICENSE in the root of the software repository for the full text of the Lice
 #include <type_traits>
 
 #include <pto/common/arch_macro.hpp>
+#include <pto/common/constants.hpp>
 #include <pto/common/type.hpp>
 
 #ifdef __CPU_SIM
@@ -70,6 +71,18 @@ struct MaxTrack {
 template <typename T>
 inline constexpr bool IsMaxTrackDType =
     std::is_same_v<T, float> || std::is_same_v<T, half> || std::is_same_v<T, bfloat16_t>;
+
+// The FIXP unit writes each GroupMax row padded up to a full C0 (32 B) in UB.
+// A gMax tile's storage Cols must therefore be the 32-B-aligned element count
+// of one row of group maxes, even when the actual group count per row is
+// smaller (the pad lanes are zero). For aligned cases (groupsPerRow*sizeof(T)
+// is already a multiple of 32 B) this equals groupsPerRow.
+template <typename T>
+AICORE inline constexpr int MaxTrackGMaxStorageCols(int groupsPerRow)
+{
+    constexpr int elemsPerC0 = C0_SIZE_BYTE / static_cast<int>(sizeof(T));
+    return (groupsPerRow + elemsPerC0 - 1) / elemsPerC0 * elemsPerC0;
+}
 
 template <typename MaxTrackCfg>
 inline constexpr bool MaxTrackEmitsGMax()

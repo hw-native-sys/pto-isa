@@ -79,13 +79,18 @@ PTO_INTERNAL void PushAcc2VecFiFoMaxTrack(Pipe& pipe, TileProd& tileProd)
     // GroupMax (ValidRow/ValidCol DYNAMIC; set from src valid shape):
     //   NZ2ND: [srcValidRow, srcValidCol/group_num]
     //   NZ2DN: transposed [srcValidCol/group_num, srcValidRow]
+    // Storage Cols is the 32-B-padded row length: the FIXP pads every gMax row
+    // to a full C0 in UB (NZ2ND pads the group count, NZ2DN pads the M extent),
+    // so the tile storage must use the same stride (pad lanes are zero).
+    // Aligned cases keep the old packed shape.
+    constexpr int gMaxStorageColsNd = MaxTrackGMaxStorageCols<T>(TileProd::Cols / TConfig::group_num);
+    constexpr int gMaxStorageColsDn = MaxTrackGMaxStorageCols<T>(TileProd::Rows);
     using GroupMaxTile = std::conditional_t<
         TConfig::LayoutMode == LayoutMode_t::NZ2DN,
         Tile<
-            TileType::Vec, T, TileProd::Cols / TConfig::group_num, TileProd::Rows, BLayout::RowMajor, DYNAMIC, DYNAMIC>,
-        Tile<
-            TileType::Vec, T, TileProd::Rows, TileProd::Cols / TConfig::group_num, BLayout::RowMajor, DYNAMIC,
-            DYNAMIC> >;
+            TileType::Vec, T, TileProd::Cols / TConfig::group_num, gMaxStorageColsDn, BLayout::RowMajor, DYNAMIC,
+            DYNAMIC>,
+        Tile<TileType::Vec, T, TileProd::Rows, gMaxStorageColsNd, BLayout::RowMajor, DYNAMIC, DYNAMIC> >;
     // RowMax (1D): ValidRow=1, ValidCol=DYNAMIC; construct as RMaxTile(srcValidRow).
     // Storage Cols is 32B-ceil of TileProd::Rows.
     constexpr int rowMaxStorageCols = ((TileProd::Rows + static_cast<int>(C0_SIZE_BYTE / sizeof(T)) - 1) /
@@ -102,7 +107,10 @@ PTO_INTERNAL void PushAcc2VecFiFoMaxTrack(Pipe& pipe, TileProd& tileProd)
         TConfig::group_num > 0 && (TileProd::Cols % TConfig::group_num) == 0,
         "Fix: MaxTrack groupmax requires ProdN multiple of group_num.");
     static_assert(
-        (GroupMaxTile::Cols * sizeof(T)) % C0_SIZE_BYTE == 0, "Fix: MaxTrack gMaxTile row bytes must be 32B-aligned.");
+        IsFixpGroupNumSupported(TConfig::group_num),
+        "Fix: FIXP MaxTrack group_num must be a multiple of 8 (<= 64) or of 16 (<= 128).");
+    // gMaxTile rows are 32-B padded by construction (MaxTrackGMaxStorageCols),
+    // so the slot stays C0-aligned for every supported group count / dtype.
     // HW: N/group_num <= 16 when groupmax_en && NZ2ND.
     static_assert(
         !(TConfig::LayoutMode == LayoutMode_t::NZ2ND) || ((TileProd::Cols / TConfig::group_num) <= 16),

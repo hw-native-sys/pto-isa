@@ -59,29 +59,6 @@ static std::string RdmaHex(uint64_t value)
     return os.str();
 }
 
-static bool AllRanksReady(bool localReady, int nRanks, const char* stage, bool* anyRankNotReady = nullptr)
-{
-    if (anyRankNotReady != nullptr) {
-        *anyRankNotReady = false;
-    }
-    uint8_t local = localReady ? 1 : 0;
-    std::vector<uint8_t> all(static_cast<size_t>(nRanks), 0);
-    if (CommMpiAllgather(&local, 1, all.data(), 1) != 0) {
-        std::cerr << "[ERROR] MPI_Allgather failed while agreeing on " << stage << std::endl;
-        return false;
-    }
-    for (int rank = 0; rank < nRanks; ++rank) {
-        if (all[rank] == 0) {
-            if (anyRankNotReady != nullptr) {
-                *anyRankNotReady = true;
-            }
-            std::cerr << "[RDMA] rank " << rank << " is not ready at stage: " << stage << std::endl;
-        }
-    }
-    return anyRankNotReady == nullptr ? std::all_of(all.begin(), all.end(), [](uint8_t ready) { return ready != 0; }) :
-                                        !*anyRankNotReady;
-}
-
 static pto::comm::rdma::WorkspaceInitResult AgreeOnRdmaPreflight(int nRanks)
 {
     using pto::comm::rdma::WorkspaceInitResult;
@@ -114,18 +91,6 @@ static pto::comm::rdma::WorkspaceInitResult AgreeOnRdmaPreflight(int nRanks)
         return WorkspaceInitResult::ERROR;
     }
     return WorkspaceInitResult::READY;
-}
-
-static int RankDeviceId(int rank, int nDevices, int firstDeviceId)
-{
-    const char* local = std::getenv("PTO_RDMA_DEVICE_ID");
-    if (!local) {
-        return firstDeviceId + rank % nDevices;
-    }
-    int device = -1;
-    const char* end = local + std::strlen(local);
-    const auto parsed = std::from_chars(local, end, device);
-    return parsed.ec == std::errc{} && parsed.ptr == end ? device : -1;
 }
 
 // ============================================================================
