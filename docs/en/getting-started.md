@@ -239,6 +239,8 @@ sudo make install
 - Ascend NPU driver and firmware (for hardware execution)
 - CANN toolkit >= 8.5.0
 
+> **Chip model and SoC code:** Ascend 910B corresponds to A2, Ascend 910C to A3, and Ascend 950 to A5. If `npu-smi info` cannot clearly identify an Ascend 910C, confirm the model using the machine-model identification guidance on the [CANN download page](https://www.hiascend.com/cann/download), then select the matching Toolkit/Ops package.
+
 > **Important:** After installing the CANN toolkit, set up the environment variables by running:
 >
 > ```bash
@@ -274,7 +276,7 @@ Installation guide: [NPU Driver and Firmware Installation Guide](https://www.hia
 
 **Step 2: Install CANN Toolkit**
 
-Download the appropriate `Ascend-cann-toolkit_${cann_version}_linux-${arch}.run` installer from [CANN Downloads](https://www.hiascend.com/developer/download/community/result?module=cann).
+Download the appropriate `Ascend-cann-toolkit_${cann_version}_linux-${arch}.run` installer from the [CANN download page](https://www.hiascend.com/cann/download).
 
 Required version: CANN >= 8.5.0
 

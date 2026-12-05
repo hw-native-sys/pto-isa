@@ -21,7 +21,7 @@ FrontReorder -> Dispatch -> GMM1 -> SwiGLU -> GMM2 -> Combine -> Unpermute
 - Ascend950PR (A5, arch35 / DAV_3510 family)
 - Toolchain-compatible alias `Ascend910_9599`
 
-This project always builds the mixed-core kernel with `dav-c310` and `PTO_NPU_ARCH_A5`. `Ascend910B` is an A3 target and is not a valid `--soc` value for this directory.
+This project always builds the mixed-core kernel with `dav-c310` and `PTO_NPU_ARCH_A5`. `Ascend910B` is an A2 target and is not a valid `--soc` value for this directory.
 
 ## Multi-server URMA Transport
 
@@ -323,7 +323,7 @@ bash run.sh --soc Ascend910_9599 --world-size 2 --first-device 2 --m 2048 --k 71
 ```
 
 This maps ranks 0 and 1 to physical devices 2 and 3. `Ascend910_9599` is the A5 toolchain alias here; it must not be
-replaced with the A3 target `Ascend910B`.
+replaced with the A2 target `Ascend910B`.
 
 For another `M` value, keep the initial two-rank setup, for example:
 

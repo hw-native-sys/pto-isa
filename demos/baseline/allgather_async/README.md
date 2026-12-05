@@ -75,7 +75,7 @@ allgather_async/
 
 ### 1. CANN Toolkit
 
-CANN Toolkit 9.0.0 及以上版本，可从[昇腾社区](https://www.hiascend.com/software/cann)下载。
+CANN Toolkit 9.0.0 及以上版本，可从 [CANN 下载页面](https://www.hiascend.com/cann/download) 下载。
 
 安装方式参考[快速安装 CANN](https://www.hiascend.com/document/detail/zh/CANNCommunityEdition/850alpha002/softwareinst/instg/instg_quick.html?Mode=PmIns&OS=openEuler&Software=cannToolKit)。
 
@@ -93,12 +93,16 @@ source ${install_path}/ascend-toolkit/set_env.sh
 
 ### 2. CANN Ops
 
-CANN Ops 包（9.0.0 及以上版本），按硬件平台选择对应的 ops-legacy 包下载安装：
+CANN Ops 包（9.0.0 及以上版本）与 CANN Toolkit 使用同一安装入口，先从 [CANN 下载页面](https://www.hiascend.com/cann/download) 按机器型号确认安装方式；9.0.0 的 ops-legacy 包也可按下表直接下载：
 
-| 硬件平台 | x86_64 | aarch64 |
-| --- | --- | --- |
-| A2 | [下载](https://ascend-cann.obs.cn-north-4.myhuaweicloud.com/CANN/20260305_newest/cann-910b-ops-legacy_9.0.0_linux-x86_64.run) | [下载](https://ascend-cann.obs.cn-north-4.myhuaweicloud.com/CANN/20260305_newest/cann-910b-ops-legacy_9.0.0_linux-aarch64.run) |
-| A3 | [下载](https://ascend-cann.obs.cn-north-4.myhuaweicloud.com/CANN/20260305_newest/cann-A3-ops-legacy_9.0.0_linux-x86_64.run) | [下载](https://ascend-cann.obs.cn-north-4.myhuaweicloud.com/CANN/20260305_newest/cann-A3-ops-legacy_9.0.0_linux-aarch64.run) |
+机器型号与 SoC 代号的对应关系：
+
+| 机器型号 | SoC 代号 | x86_64 | aarch64 |
+| --- | --- | --- | --- |
+| Ascend 910B | A2 | [下载](https://ascend-cann.obs.cn-north-4.myhuaweicloud.com/CANN/20260305_newest/cann-910b-ops-legacy_9.0.0_linux-x86_64.run) | [下载](https://ascend-cann.obs.cn-north-4.myhuaweicloud.com/CANN/20260305_newest/cann-910b-ops-legacy_9.0.0_linux-aarch64.run) |
+| Ascend 910C | A3 | [下载](https://ascend-cann.obs.cn-north-4.myhuaweicloud.com/CANN/20260305_newest/cann-A3-ops-legacy_9.0.0_linux-x86_64.run) | [下载](https://ascend-cann.obs.cn-north-4.myhuaweicloud.com/CANN/20260305_newest/cann-A3-ops-legacy_9.0.0_linux-aarch64.run) |
+
+> **提示：** 若 `npu-smi info` 无法明确识别 910C，可使用下载页的「我不知道硬件信息」入口或其他机器型号确认方式确认型号，再按页面生成的命令安装；其他型号（如 A5 / Ascend 950）同样在该页面按机器型号选择。
 
 安装方式与 Toolkit 相同，参考[快速安装 CANN](https://www.hiascend.com/document/detail/zh/CANNCommunityEdition/850alpha002/softwareinst/instg/instg_quick.html?Mode=PmIns&OS=openEuler&Software=cannToolKit)。
 

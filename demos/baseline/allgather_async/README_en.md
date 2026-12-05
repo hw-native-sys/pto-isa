@@ -75,7 +75,7 @@ allgather_async/
 
 ### 1. CANN Toolkit
 
-CANN Toolkit version 9.0.0 or above. Download from the [Ascend Community](https://www.hiascend.com/software/cann).
+CANN Toolkit version 9.0.0 or above. Download from the [CANN download page](https://www.hiascend.com/cann/download).
 
 For installation instructions, refer to [Quick Install CANN](https://www.hiascend.com/document/detail/zh/CANNCommunityEdition/850alpha002/softwareinst/instg/instg_quick.html?Mode=PmIns&OS=openEuler&Software=cannToolKit).
 
@@ -93,12 +93,16 @@ source ${install_path}/ascend-toolkit/set_env.sh
 
 ### 2. CANN Ops
 
-CANN Ops package (version 9.0.0 or above). Download the ops-legacy package for your hardware platform:
+CANN Ops packages (version 9.0.0 or above) use the same installation entry as the CANN Toolkit. Start from the [CANN download page](https://www.hiascend.com/cann/download) to confirm the installation method for your machine model; the 9.0.0 ops-legacy packages can also be downloaded directly below:
 
-| Hardware | x86_64 | aarch64 |
-| --- | --- | --- |
-| A2 | [Download](https://ascend-cann.obs.cn-north-4.myhuaweicloud.com/CANN/20260305_newest/cann-910b-ops-legacy_9.0.0_linux-x86_64.run) | [Download](https://ascend-cann.obs.cn-north-4.myhuaweicloud.com/CANN/20260305_newest/cann-910b-ops-legacy_9.0.0_linux-aarch64.run) |
-| A3 | [Download](https://ascend-cann.obs.cn-north-4.myhuaweicloud.com/CANN/20260305_newest/cann-A3-ops-legacy_9.0.0_linux-x86_64.run) | [Download](https://ascend-cann.obs.cn-north-4.myhuaweicloud.com/CANN/20260305_newest/cann-A3-ops-legacy_9.0.0_linux-aarch64.run) |
+Mapping between machine model and SoC code:
+
+| Machine model | SoC code | x86_64 | aarch64 |
+| --- | --- | --- | --- |
+| Ascend 910B | A2 | [Download](https://ascend-cann.obs.cn-north-4.myhuaweicloud.com/CANN/20260305_newest/cann-910b-ops-legacy_9.0.0_linux-x86_64.run) | [Download](https://ascend-cann.obs.cn-north-4.myhuaweicloud.com/CANN/20260305_newest/cann-910b-ops-legacy_9.0.0_linux-aarch64.run) |
+| Ascend 910C | A3 | [Download](https://ascend-cann.obs.cn-north-4.myhuaweicloud.com/CANN/20260305_newest/cann-A3-ops-legacy_9.0.0_linux-x86_64.run) | [Download](https://ascend-cann.obs.cn-north-4.myhuaweicloud.com/CANN/20260305_newest/cann-A3-ops-legacy_9.0.0_linux-aarch64.run) |
+
+> **Note:** If `npu-smi info` cannot clearly identify an Ascend 910C, use the "Don't know your Product?" entry or other machine-model identification guidance on the download page to confirm the model, then install using the generated command. For other models (for example A5 / Ascend 950), select the corresponding product series on the same page.
 
 Installation follows the same procedure as the Toolkit. Refer to [Quick Install CANN](https://www.hiascend.com/document/detail/zh/CANNCommunityEdition/850alpha002/softwareinst/instg/instg_quick.html?Mode=PmIns&OS=openEuler&Software=cannToolKit).
 
