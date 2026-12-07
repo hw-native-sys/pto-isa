@@ -24,6 +24,8 @@ See LICENSE in the root of the software repository for the full text of the Lice
 #include "acl/acl.h"
 #include "hccl/hccl_comm.h"
 #include "hccl/hccl_types.h"
+#include "pto/comm/logger/host_log.hpp"
+
 #include "securec.h"
 
 #include "common.h"
@@ -256,11 +258,12 @@ inline bool InitHcclRootInfoWithRetry(HcclRootInfo* rootInfo)
         if (ret == HCCL_SUCCESS) {
             return true;
         }
-        std::cerr << "[WARN] HcclGetRootInfo failed: " << ret << " (attempt " << (attempt + 1) << "/" << kMaxRetries
-                  << "), retrying in 5s...\n";
+        PTO_HOST_LOG_WARN(
+            "MOE_COMBINE", "HcclGetRootInfo failed: " << ret << " (attempt " << (attempt + 1) << "/" << kMaxRetries
+                                                      << "), retrying in 5s...");
         std::this_thread::sleep_for(std::chrono::seconds(5));
     }
-    std::cerr << "[ERROR] HcclGetRootInfo failed after " << kMaxRetries << " attempts: " << ret << "\n";
+    PTO_HOST_LOG_ERROR("MOE_COMBINE", "HcclGetRootInfo failed after " << kMaxRetries << " attempts: " << ret);
     return false;
 }
 
@@ -274,8 +277,9 @@ inline HcclComm InitHcclCommWithRetry(uint32_t rank, uint32_t rankCount, const H
         if (ret == HCCL_SUCCESS) {
             return comm;
         }
-        std::cerr << "[WARN] Rank " << rank << ": HcclCommInitRootInfo failed: " << ret << " (attempt " << (attempt + 1)
-                  << "/" << kMaxRetries << "), retrying in 5s...\n";
+        PTO_HOST_LOG_WARN(
+            "MOE_COMBINE", "Rank " << rank << ": HcclCommInitRootInfo failed: " << ret << " (attempt " << (attempt + 1)
+                                   << "/" << kMaxRetries << "), retrying in 5s...");
         std::this_thread::sleep_for(std::chrono::seconds(5));
     }
     throw std::runtime_error(
@@ -406,7 +410,7 @@ inline bool InitAclAndBindDevice(uint32_t rank, uint32_t device)
     constexpr int kAclRepeatInit = 100002;
     aclError ret = aclInit(nullptr);
     if (ret != ACL_SUCCESS && static_cast<int>(ret) != kAclRepeatInit) {
-        std::cerr << "[ERROR] Rank " << rank << ": aclInit failed: " << static_cast<int>(ret) << "\n";
+        PTO_HOST_LOG_ERROR("MOE_COMBINE", "Rank " << rank << ": aclInit failed: " << static_cast<int>(ret));
         return false;
     }
     if (rank == 0) {
@@ -414,8 +418,8 @@ inline bool InitAclAndBindDevice(uint32_t rank, uint32_t device)
     }
     ret = aclrtSetDevice(static_cast<int32_t>(device));
     if (ret != ACL_SUCCESS) {
-        std::cerr << "[ERROR] Rank " << rank << ": aclrtSetDevice(" << device << ") failed: " << static_cast<int>(ret)
-                  << "\n";
+        PTO_HOST_LOG_ERROR(
+            "MOE_COMBINE", "Rank " << rank << ": aclrtSetDevice(" << device << ") failed: " << static_cast<int>(ret));
         return false;
     }
     return true;
