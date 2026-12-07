@@ -8,10 +8,11 @@
 
 """Assess the actual compiler used by GNU-style standalone CPU suites.
 
-Only positive identification of an unsupported driver permits an aggregate
-skip. A failed query or GNU capability probe is an error. The sole usage-query
-exception is MSVC's rejection of --version: its banner must be confirmed by
-a successful native /? query with CL options before classifying its driver.
+Only positive identification of an unsupported driver or missing language/type
+capability permits an aggregate skip. A failed launch, timeout, or ambiguous
+identity query is an error. The sole usage-query exception is MSVC's rejection
+of --version: its banner must be confirmed by a successful native /? query with
+CL options before classifying its driver.
 """
 
 import json
@@ -24,7 +25,7 @@ def _as_text(chunk):
     return chunk if isinstance(chunk, str) else (chunk or b"").decode(errors="replace")
 
 
-def assess_compiler(compiler, output_dir, cwd, timeout=10, compiler_args=()):
+def assess_compiler(compiler, output_dir, cwd, timeout=10, compiler_args=(), require_fp16_bf16=False):
     """Assess the CPU CMake standard policy, retaining every query and its output."""
     output_dir = Path(output_dir)
     output_dir.mkdir(parents=True, exist_ok=True)
@@ -159,5 +160,29 @@ def assess_compiler(compiler, output_dir, cwd, timeout=10, compiler_args=()):
     )
     ok, _ = probe(f"compiler-cpp{standard}", [standard_flag, "-fsyntax-only", str(source)])
     if not ok:
-        return failed(f"GNU C++{standard} syntax")
+        last = assessment["probes"][-1]
+        if last["timed_out"] or last["launch_error"] is not None:
+            return failed(f"GNU C++{standard} syntax")
+        return finish(
+            "unsupported",
+            f"compiler does not satisfy C++{standard} (__cplusplus >= {minimum}L); see {last['log_path']}",
+        )
+    if require_fp16_bf16:
+        fp_source = output_dir / "compiler-fp16-bf16-probe.cpp"
+        fp_source.write_text(
+            "int main() {\n"
+            "    _Float16 h = static_cast<_Float16>(1.0f);\n"
+            "    __bf16 b = static_cast<__bf16>(1.0f);\n"
+            "    return (static_cast<float>(h) + static_cast<float>(b)) == 2.0f ? 0 : 1;\n"
+            "}\n",
+            encoding="utf-8",
+        )
+        ok, _ = probe("compiler-fp16-bf16", [standard_flag, "-fsyntax-only", str(fp_source)])
+        if not ok:
+            last = assessment["probes"][-1]
+            if last["timed_out"] or last["launch_error"] is not None:
+                return failed("builtin _Float16/__bf16")
+            return finish(
+                "unsupported", f"compiler does not support builtin _Float16 and __bf16; see {last['log_path']}"
+            )
     return finish("supported", f"GNU-style compiler identity and independent C++{standard} syntax probe succeeded")

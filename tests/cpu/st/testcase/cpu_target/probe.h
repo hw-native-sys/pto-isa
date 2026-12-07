@@ -35,5 +35,6 @@ using ProbeFunction = void (*)(TargetProbe*, int);
 extern "C" void probe_a2a3(TargetProbe*, int);
 extern "C" void probe_a5(TargetProbe*, int);
 extern "C" void probe_legacy(TargetProbe*, int);
+extern "C" void probe_linx(TargetProbe*, int);
 
 #endif

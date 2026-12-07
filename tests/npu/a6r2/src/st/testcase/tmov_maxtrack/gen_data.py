@@ -88,6 +88,15 @@ def qf2bf16_pre(data, quant_gm):
     return saturation(data.astype(np.float32) * m1, 0x0080, 0x7F80, bfloat16)
 
 
+def qf2f32_pre(data, quant_gm):
+    """
+    float32 -> float32, tensor quant: multiply by the fp32 scale stored in the low 32 bits.
+    """
+    scale_bits = np.uint32(int(quant_gm) & 0xFFFFFFFF)
+    scale = np.frombuffer(scale_bits.tobytes(), dtype=np.float32)[0]
+    return data.astype(np.float32) * scale
+
+
 def get_vector_quant(golden, m, n, dst_type, quant_type):
     temp_quant_tensor = np.random.randint(1, 5, n).astype(np.float32)
     temp_quant_tensor_api = copy.deepcopy(temp_quant_tensor).astype(np.uint64)
@@ -107,6 +116,8 @@ def get_vector_quant(golden, m, n, dst_type, quant_type):
                 quant_golden[i, j] = qf2f16_pre(golden[i, j], quant_tensor[j])
             elif dst_type == bfloat16:
                 quant_golden[i, j] = qf2bf16_pre(golden[i, j], quant_tensor[j])
+            elif dst_type == np.float32:
+                quant_golden[i, j] = qf2f32_pre(golden[i, j], quant_tensor[j])
             else:
                 quant_golden[i, j] = golden[i, j] * quant_tensor[j]
     return quant_golden

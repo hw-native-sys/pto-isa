@@ -245,11 +245,12 @@ public:
         pto::comm::ccu::Publish(rankId_, dieId, ckeId, gateMask_);
 
         PTO_HOST_LOG_INFO(
-            Derived::kTraceName,
-            "[gene] rank=" << rankId_ << " published (die=" << dieId << ", cke=" << ckeId << ", mask=0x" << std::hex
-                           << gateMask_ << ") input=0x" << tArg->inputAddr << " output=0x" << tArg->outputAddr
-                           << std::dec << " len=" << tArg->length << " token=0x" << std::hex << tArg->token << std::dec
-                           << " peerCount=" << tArg->peerCount << " gateOnly=" << static_cast<uint32_t>(gateOnly_));
+            Derived::kTraceName, "[gene] rank=" << rankId_ << " published (die=" << dieId << ", cke=" << ckeId
+                                                << ", mask=0x" << std::hex << gateMask_ << ") input=0x"
+                                                << tArg->inputAddr << " output=0x" << tArg->outputAddr << std::dec
+                                                << " lenBytes=" << tArg->length << " token=0x" << std::hex
+                                                << tArg->token << std::dec << " peerCount=" << tArg->peerCount
+                                                << " gateOnly=" << static_cast<uint32_t>(gateOnly_));
 
         if (gateOnly_) {
             return {};

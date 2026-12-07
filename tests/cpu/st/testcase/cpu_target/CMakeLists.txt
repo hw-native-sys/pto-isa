@@ -9,7 +9,24 @@
 # --------------------------------------------------------------------------------
 pto_cpu_sim_st(cpu_target)
 
-foreach(family IN ITEMS a2a3 a5 legacy)
+include(CheckCXXSourceCompiles)
+set(CMAKE_REQUIRED_INCLUDES ${PROJECT_SOURCE_DIR}/../../../include)
+set(CMAKE_REQUIRED_DEFINITIONS -D__CPU_SIM -DPTO_CPU_SIM_TARGET_LINX)
+check_cxx_source_compiles("#include <pto/pto-inst.hpp>
+int main() {
+    _Float16 h = static_cast<_Float16>(1.0f);
+    __bf16 b = static_cast<__bf16>(1.0f);
+    return (static_cast<float>(h) + static_cast<float>(b)) == 2.0f ? 0 : 1;
+}" PTO_CPU_TARGET_HAS_LINX)
+unset(CMAKE_REQUIRED_DEFINITIONS)
+
+set(PTO_CPU_TARGET_FAMILIES a2a3 a5 legacy)
+if(PTO_CPU_TARGET_HAS_LINX)
+    list(APPEND PTO_CPU_TARGET_FAMILIES linx)
+    target_compile_definitions(cpu_target PRIVATE PTO_CPU_TARGET_HAS_LINX=1)
+endif()
+
+foreach(family IN LISTS PTO_CPU_TARGET_FAMILIES)
     add_library(cpu_target_${family}_object OBJECT probe.cpp)
     target_include_directories(cpu_target_${family}_object PRIVATE ${PROJECT_SOURCE_DIR}/../../../include)
     target_compile_definitions(cpu_target_${family}_object PRIVATE PTO_TARGET_TEST_SYMBOL=probe_${family} NDEBUG)
@@ -30,21 +47,25 @@ foreach(family IN ITEMS a2a3 a5 legacy)
     target_sources(cpu_target PRIVATE $<TARGET_OBJECTS:cpu_target_${family}_object>)
 endforeach()
 
-include(CheckCXXSourceCompiles)
-set(CMAKE_REQUIRED_INCLUDES ${PROJECT_SOURCE_DIR}/../../../include)
 set(CMAKE_REQUIRED_DEFINITIONS -D__CPU_SIM -DPTO_CPU_SIM_TARGET_A5)
 check_cxx_source_compiles("#include <pto/cpu/target_config.hpp>
 int main() {}" PTO_CPU_TARGET_VALID)
 if(NOT PTO_CPU_TARGET_VALID)
     message(FATAL_ERROR "Valid CPU target configuration did not compile")
 endif()
-foreach(invalid IN ITEMS BOTH NON_CPU NPU_ARCH NPU_FAMILY)
+foreach(invalid IN ITEMS BOTH BOTH_LINX NON_CPU NON_CPU_LINX NPU_ARCH NPU_FAMILY LINX_MACRO)
     if(invalid STREQUAL "BOTH")
         set(CMAKE_REQUIRED_DEFINITIONS -D__CPU_SIM -DPTO_CPU_SIM_TARGET_A5 -DPTO_CPU_SIM_TARGET_A2A3)
+    elseif(invalid STREQUAL "BOTH_LINX")
+        set(CMAKE_REQUIRED_DEFINITIONS -D__CPU_SIM -DPTO_CPU_SIM_TARGET_A5 -DPTO_CPU_SIM_TARGET_LINX)
     elseif(invalid STREQUAL "NON_CPU")
         set(CMAKE_REQUIRED_DEFINITIONS -DPTO_CPU_SIM_TARGET_A5)
+    elseif(invalid STREQUAL "NON_CPU_LINX")
+        set(CMAKE_REQUIRED_DEFINITIONS -DPTO_CPU_SIM_TARGET_LINX)
     elseif(invalid STREQUAL "NPU_ARCH")
         set(CMAKE_REQUIRED_DEFINITIONS -D__CPU_SIM -DPTO_CPU_SIM_TARGET_A5 -D__NPU_ARCH__=3101)
+    elseif(invalid STREQUAL "LINX_MACRO")
+        set(CMAKE_REQUIRED_DEFINITIONS -D__CPU_SIM -DPTO_CPU_SIM_TARGET_LINX -D__linx=1)
     else()
         set(CMAKE_REQUIRED_DEFINITIONS -D__CPU_SIM -DPTO_CPU_SIM_TARGET_A5 -DPTO_NPU_ARCH_A5)
     endif()

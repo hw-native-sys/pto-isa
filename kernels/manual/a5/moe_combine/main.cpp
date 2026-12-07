@@ -97,8 +97,7 @@ std::vector<double> ExtractTimingSamples(const std::vector<IterationTiming>& tim
 void PrintOneTimingStats(const char* label, const std::vector<IterationTiming>& timings, double IterationTiming::*field)
 {
     PerfStats stats = CalcStats(ExtractTimingSamples(timings, field));
-    std::cout << "  " << label << ": avg=" << stats.avg << " us"
-              << " max=" << stats.max << " us" << std::endl;
+    std::cout << "  " << label << ": avg=" << stats.avg << " us" << " max=" << stats.max << " us" << std::endl;
 }
 
 bool VerboseRuntimeLogs(const MoeCombineArgs& args)
@@ -930,7 +929,7 @@ int RunIterations(
     measureTimings.reserve(args.runtime.iters);
     for (uint32_t iter = 0; iter < totalIterations; ++iter) {
         bool isWarmup = iter < args.runtime.warmup;
-        if (verbose && !isWarmup) {
+        if (verbose && !isWarmup && iter == args.runtime.warmup) {
             std::cout << "rank=" << state->rank << " iteration=" << (iter - args.runtime.warmup)
                       << " phase=measure begin" << std::endl;
         }

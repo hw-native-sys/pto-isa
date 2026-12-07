@@ -23,6 +23,8 @@ See LICENSE in the root of the software repository for the full text of the Lice
 #include <cstdlib>
 #include <cstring>
 #include <cstdint>
+#include "pto/comm/logger/host_log.hpp"
+
 #include "securec.h"
 #include <cmath>
 #include <vector>
@@ -443,7 +445,7 @@ private:
         }
         if (rankId == 0) {
             std::cout << "[INFO] HCCL MESH init OK" << " rankId=" << hostCtx.rankId << " rankNum=" << hostCtx.rankNum
-                      << " winSize=" << hostCtx.winSize << std::endl;
+                      << " winSize=" << hostCtx.winSize << " bytes" << std::endl;
         }
         return true;
     }
@@ -461,7 +463,8 @@ private:
         }
 
         if (head.rankSize == 0 || head.rankSize > HCCL_MAX_RANK_NUM) {
-            std::cerr << "[ERROR] Rank " << rankId << ": invalid rankSize=" << head.rankSize << std::endl;
+            std::cerr << "[ERROR] Rank " << rankId << ": invalid rankSize=" << head.rankSize << ", expected [1, "
+                      << HCCL_MAX_RANK_NUM << "]" << std::endl;
             return false;
         }
 
@@ -559,7 +562,7 @@ private:
 
         if (rankId == 0) {
             std::cout << "[INFO] HCCL RING init OK" << " rankId=" << hostCtx.rankId << " rankNum=" << hostCtx.rankNum
-                      << " winSize=" << hostCtx.winSize << std::endl;
+                      << " winSize=" << hostCtx.winSize << " bytes" << std::endl;
         }
         return true;
     }
@@ -820,9 +823,10 @@ static bool AllocDeviceBuffers(
     buf.signalMatrixSize = ((static_cast<size_t>(G_SIGNAL_TOTAL_SLOTS) * sizeof(int32_t) + 63) / 64) * 64;
 
     buf.gemm_output = nullptr;
-    aclrtMalloc(&buf.gemm_output, buf.outputSize, ACL_MEM_MALLOC_HUGE_FIRST);
+    const aclError allocRet = aclrtMalloc(&buf.gemm_output, buf.outputSize, ACL_MEM_MALLOC_HUGE_FIRST);
     if (!buf.gemm_output) {
-        std::cerr << "[ERROR] Rank " << rank_id << ": alloc failed\n";
+        std::cerr << "[ERROR] Rank " << rank_id << ": allocate gemm_output failed: size=" << buf.outputSize
+                  << " bytes, ret=" << allocRet << "\n";
         return false;
     }
 
@@ -831,7 +835,8 @@ static bool AllocDeviceBuffers(
     buf.reduced_output = WindowAlloc(windowBase, winOffset, buf.outputSize);
     buf.signal_matrix = WindowAlloc(windowBase, winOffset, buf.signalMatrixSize);
     if (winOffset > hctx.hostCtx.winSize) {
-        std::cerr << "[ERROR] Rank " << rank_id << ": HCCL window too small\n";
+        std::cerr << "[ERROR] Rank " << rank_id << ": HCCL window too small: required=" << winOffset
+                  << " bytes, capacity=" << hctx.hostCtx.winSize << " bytes\n";
         aclrtFree(buf.gemm_output);
         return false;
     }
@@ -970,20 +975,43 @@ static bool RunGemmAllReducePerRank(
 {
     int status = 0;
     aclrtStream computeStream = nullptr, commStream = nullptr;
-    status |= aclrtCreateStream(&computeStream);
-    status |= aclrtCreateStream(&commStream);
-
     rtStream_t hcclStream = nullptr;
-    rtStreamCreate(&hcclStream, RT_STREAM_PRIORITY_DEFAULT);
+
+    // Destroy in reverse order of creation; safe on any partially created set.
+    auto destroyStreams = [&]() {
+        if (hcclStream != nullptr) {
+            rtStreamDestroy(hcclStream);
+            hcclStream = nullptr;
+        }
+        if (commStream != nullptr) {
+            status |= aclrtDestroyStream(commStream);
+            commStream = nullptr;
+        }
+        if (computeStream != nullptr) {
+            status |= aclrtDestroyStream(computeStream);
+            computeStream = nullptr;
+        }
+    };
+
+    if (aclrtCreateStream(&computeStream) != ACL_SUCCESS || aclrtCreateStream(&commStream) != ACL_SUCCESS ||
+        rtStreamCreate(&hcclStream, RT_STREAM_PRIORITY_DEFAULT) != 0) {
+        std::cerr << "[ERROR] Rank " << rank_id << ": stream creation failed!\n";
+        destroyStreams();
+        return false;
+    }
 
     GemmHcclContext hctx;
     if (!hctx.Init(rank_id, n_ranks, device_id, rootInfo, hcclStream)) {
         std::cerr << "[ERROR] Rank " << rank_id << ": HCCL init failed!\n";
+        hctx.Finalize();
+        destroyStreams();
         return false;
     }
 
     DeviceBuffers buf{};
     if (!AllocDeviceBuffers(buf, hctx, rank_id, a_data, a_bytes, b_data, b_bytes, commStream)) {
+        hctx.Finalize();
+        destroyStreams();
         return false;
     }
 
@@ -1005,10 +1033,7 @@ static bool RunGemmAllReducePerRank(
 
     FreeDeviceBuffers(buf);
     hctx.Finalize();
-    if (hcclStream)
-        rtStreamDestroy(hcclStream);
-    status |= aclrtDestroyStream(computeStream);
-    status |= aclrtDestroyStream(commStream);
+    destroyStreams();
     return (status == 0) && is_ok;
 }
 
@@ -1266,11 +1291,13 @@ static bool loadInputFiles(
         return false;
     }
     if (!loadBinary(gFile, golden.data(), g_total)) {
-        fprintf(stderr, "[ERROR] Failed to load %s\n", gFile.c_str());
+        PTO_HOST_LOG_ERROR("GEMM_AR", "Failed to load " << gFile.c_str());
         return false;
     }
 
-    printf("  Loaded A[%d ranks × %d × %d], B[%d × %d], golden[%d × %d]\n", nranks, G_M, G_K, G_N, G_K, G_M, G_N);
+    PTO_HOST_LOG_INFO(
+        "GEMM_AR", "  Loaded A[" << nranks << " ranks × " << G_M << " × " << G_K << "], B[" << G_N << " × " << G_K
+                                 << "], golden[" << G_M << " × " << G_N << "]");
     return true;
 }
 
@@ -1288,25 +1315,27 @@ static bool saveInputFiles(
     size_t b_total = (size_t)G_N * G_K;
     size_t g_total = (size_t)G_M * G_N;
 
-    printf("Saving input data to: %s_*.bin\n", prefix.c_str());
+    PTO_HOST_LOG_INFO("GEMM_AR", "Saving input data to: " << prefix.c_str() << "_*.bin");
 
     if (!saveBinary(aFile, a_parts.data(), a_total)) {
-        fprintf(stderr, "[WARN] Failed to save %s\n", aFile.c_str());
+        PTO_HOST_LOG_WARN("GEMM_AR", "Failed to save " << aFile.c_str());
         return false;
     }
     if (!saveBinary(bFile, b_data.data(), b_total)) {
-        fprintf(stderr, "[WARN] Failed to save %s\n", bFile.c_str());
+        PTO_HOST_LOG_WARN("GEMM_AR", "Failed to save " << bFile.c_str());
         return false;
     }
     if (!saveBinary(gFile, golden.data(), g_total)) {
-        fprintf(stderr, "[WARN] Failed to save %s\n", gFile.c_str());
+        PTO_HOST_LOG_WARN("GEMM_AR", "Failed to save " << gFile.c_str());
         return false;
     }
 
     double a_mb = a_total * sizeof(uint16_t) / (1024.0 * 1024.0);
     double b_mb = b_total * sizeof(uint16_t) / (1024.0 * 1024.0);
     double g_mb = g_total * sizeof(float) / (1024.0 * 1024.0);
-    printf("  Saved: A=%.1f MB, B=%.1f MB, golden=%.1f MB\n", a_mb, b_mb, g_mb);
+    PTO_HOST_LOG_INFO(
+        "GEMM_AR", "  Saved: A=" << std::fixed << std::setprecision(1) << a_mb << " MB, B=" << b_mb
+                                 << " MB, golden=" << g_mb << " MB");
     return true;
 }
 
@@ -1344,9 +1373,9 @@ static void padGoldenToAligned(const std::vector<float>& golden_orig, std::vecto
 static bool generateData(
     int nranks, std::vector<uint16_t>& a_parts, std::vector<uint16_t>& b_data, std::vector<float>& golden)
 {
-    printf(
-        "Data Parallel: each rank has independent A[%d,%d], shared B[%d,%d], %d ranks\n", G_ORIG_M, G_K, G_K, G_ORIG_N,
-        nranks);
+    PTO_HOST_LOG_INFO(
+        "GEMM_AR", "Data Parallel: each rank has independent A[" << G_ORIG_M << "," << G_K << "], shared B[" << G_K
+                                                                 << "," << G_ORIG_N << "], " << nranks << " ranks");
 
     std::mt19937 gen(42);
     float scale = std::sqrt(65000.0f / ((float)G_K * nranks * 4.0f));
@@ -1362,7 +1391,9 @@ static bool generateData(
     for (auto& v : B_fp32)
         v = dist(gen);
 
-    printf("  Computing golden reference (sum of %d CPU GEMMs %d×%d×%d)...\n", nranks, G_ORIG_M, G_K, G_ORIG_N);
+    PTO_HOST_LOG_INFO(
+        "GEMM_AR", "  Computing golden reference (sum of " << nranks << " CPU GEMMs " << G_ORIG_M << "×" << G_K << "×"
+                                                           << G_ORIG_N << ")...");
     auto t0 = std::chrono::high_resolution_clock::now();
 
     std::vector<float> golden_orig((size_t)G_ORIG_M * G_ORIG_N, 0.0f);
@@ -1375,7 +1406,7 @@ static bool generateData(
     }
 
     double secs = std::chrono::duration<double>(std::chrono::high_resolution_clock::now() - t0).count();
-    printf("  Golden computed in %.1f s\n", secs);
+    PTO_HOST_LOG_INFO("GEMM_AR", "  Golden computed in " << std::fixed << std::setprecision(1) << secs << " s");
 
     padGoldenToAligned(golden_orig, golden);
     convertFp32ToFp16Padded(A_fp32_all, B_fp32, nranks, a_parts, b_data);
@@ -1383,7 +1414,9 @@ static bool generateData(
     double gsum = 0.0;
     for (auto v : golden_orig)
         gsum += v;
-    printf("  Golden = sum(A_i × B): shape=(%d, %d), sum=%.2f\n", G_ORIG_M, G_ORIG_N, gsum);
+    PTO_HOST_LOG_INFO(
+        "GEMM_AR", "  Golden = sum(A_i × B): shape=(" << G_ORIG_M << ", " << G_ORIG_N << "), sum=" << std::fixed
+                                                      << std::setprecision(2) << gsum);
     return true;
 }
 
@@ -1419,11 +1452,11 @@ static bool PrepareInputData(
     int data_ok = 0;
     if (CommMpiRank() == 0) {
         if (inputFilesExist(n_ranks)) {
-            printf("[INFO] Found cached input files, loading...\n");
+            PTO_HOST_LOG_INFO("GEMM_AR", "Found cached input files, loading...");
             if (!loadInputFiles(n_ranks, a_parts, b_data, golden))
                 data_ok = 1;
         } else {
-            printf("[INFO] No cached input files, generating...\n");
+            PTO_HOST_LOG_INFO("GEMM_AR", "No cached input files, generating...");
             if (!generateData(n_ranks, a_parts, b_data, golden)) {
                 data_ok = 1;
             } else {
@@ -1451,7 +1484,7 @@ int main(int argc, char* argv[])
     InitCachedEnv();
 
     if (!CommMpiInit(&argc, &argv)) {
-        fprintf(stderr, "[ERROR] MPI_Init failed. Launch with: mpirun -n <NRANKS> ./gemm_allreduce\n");
+        PTO_HOST_LOG_ERROR("GEMM_AR", "MPI_Init failed. Launch with: mpirun -n <NRANKS> ./gemm_allreduce");
         return 1;
     }
 
@@ -1467,9 +1500,9 @@ int main(int argc, char* argv[])
     int first_device_id = parseFirstDevice(argc, argv);
 
     if (CommMpiRank() == 0) {
-        printf(
-            "GEMM AllReduce (HCCL): ranks=%d, devices=[%d, %d)\n\n", n_ranks, first_device_id,
-            first_device_id + n_ranks);
+        PTO_HOST_LOG_INFO(
+            "GEMM_AR", "GEMM AllReduce (HCCL): ranks=" << n_ranks << ", devices=[" << first_device_id << ", "
+                                                       << (first_device_id + n_ranks) << ")");
     }
 
     std::vector<uint16_t> a_parts, b_data;
@@ -1483,7 +1516,11 @@ int main(int argc, char* argv[])
     bool ok = RunGemmAllReduce(n_ranks, first_device_id, a_parts.data(), b_data.data(), golden.data());
 
     if (CommMpiRank() == 0) {
-        printf(ok ? "\nGEMM AllReduce demo completed successfully.\n" : "\nGEMM AllReduce demo FAILED.\n");
+        if (ok) {
+            PTO_HOST_LOG_INFO("GEMM_AR", "GEMM AllReduce demo completed successfully.");
+        } else {
+            PTO_HOST_LOG_ERROR("GEMM_AR", "GEMM AllReduce demo FAILED.");
+        }
     }
 
     CommMpiFinalize();

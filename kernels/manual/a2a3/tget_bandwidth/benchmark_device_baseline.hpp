@@ -213,7 +213,21 @@ bool RunDeviceBaselineKernel(
     DeviceBaselineConfig config{};
     if (!LoadDeviceBaselineConfig<T>(envNames, config)) {
         if (rankId == rootRank) {
-            std::cerr << "[ERROR] invalid " << envLabel << " device baseline environment" << std::endl;
+            std::cerr << "[ERROR] invalid " << envLabel
+                      << " device baseline environment; effective configuration values: " << envNames.transferBytes
+                      << "=" << config.transferBytesValue << " bytes (expected [1, " << UINT32_MAX
+                      << "], divisible by element size=" << sizeof(T) << " bytes), " << envNames.blockDivisor << "="
+                      << config.blockDivisorValue << " (expected > 0, must divide transfer bytes, resulting block >= "
+                      << pto::comm::sdma::kSdmaMinTransferBytes << " bytes), " << envNames.queueNum << "="
+                      << config.queueNumValue << " (expected [1, " << pto::comm::sdma::kSdmaMaxChannel << "]), "
+                      << envNames.postCount << "=" << config.postCountValue << " (expected [1, "
+                      << kMaxDeviceBaselinePosts << "]), " << envNames.outerWarmup << "=" << config.outerWarmupValue
+                      << " (expected >= 0 and warmup + outer iters <= " << INT32_MAX << "), " << envNames.outerIters
+                      << "=" << config.outerItersValue << " (expected [1, " << INT32_MAX << "]), "
+                      << envNames.innerWarmup << "=" << config.innerWarmupValue << " (expected [0, " << INT32_MAX
+                      << "]), " << envNames.innerIters << "=" << config.innerItersValue << " (expected [1, "
+                      << INT32_MAX << "]); require transfer bytes * post count <= " << SIZE_MAX << " bytes"
+                      << std::endl;
         }
         return ctx.Finalize() && false;
     }

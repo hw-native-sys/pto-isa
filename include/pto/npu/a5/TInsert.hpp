@@ -48,6 +48,13 @@ __tf__ PTO_INTERNAL void TInsertAccToVec(
     uint16_t validCol, uint16_t indexRow, uint16_t indexCol)
 {
     using dstType = typename DstTileData::DType;
+    if constexpr (mode == AccToVecMode::DualModeSplitM || mode == AccToVecMode::DualModeSplitN) {
+        static_assert(QuantPre == QuantMode_t::NoQuant, "TInsert L0C->UB: Quant is not support in dual Dst Mode.");
+        static_assert(reluMode == ReluPreMode::NoRelu, "TInsert L0C->UB: ReluPre is not support in dual Dst Mode.");
+        static_assert(
+            !(!DstTileData::isRowMajor && DstTileData::SFractal == SLayout::NoneBox),
+            "TInsert L0C->UB: NZ2DN is not support in dual Dst Mode.");
+    }
     constexpr bool subBlockId = (mode == AccToVecMode::SingleModeVec1);
     constexpr uint8_t dualDstCtl = GetDualDstCtl<DstTileData, SrcTileData, mode, QuantPre>();
     constexpr bool enableNz2Nd = (DstTileData::isRowMajor && DstTileData::SFractal == SLayout::NoneBox);

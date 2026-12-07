@@ -56,11 +56,13 @@ inline bool WorkspaceManager::Init(
     uint64_t workspaceSize, uint32_t qpNum)
 {
     if (HasOwnedResources() && !Finalize()) {
-        PTO_HOST_LOG_ERROR(
+        PTO_HOST_LOG_WARN(
             "RDMA", "[RoCE] previous session cleanup reported errors; continuing with a fresh HCOMM session");
     }
     if (qpNum == 0 || static_cast<uint64_t>(rankCount) * qpNum > UINT32_MAX) {
-        PTO_HOST_LOG_ERROR("RDMA", "[RoCE] invalid QP count or queue index overflow");
+        PTO_HOST_LOG_ERROR(
+            "RDMA", "[RoCE] invalid QPs: per rank=" << qpNum << ", ranks=" << rankCount
+                                                    << "; need positive count; total at most " << UINT32_MAX);
         return false;
     }
     std::string canonicalLocal;
@@ -77,7 +79,9 @@ inline bool WorkspaceManager::Init(
     }
     const RdmaInfoLayout layout = ComputeLayout(rankCount, qpNum);
     if (workspaceAddr == nullptr || workspaceSize < layout.totalBytes) {
-        PTO_HOST_LOG_ERROR("RDMA", "[RoCE] invalid external workspace address or capacity");
+        PTO_HOST_LOG_ERROR(
+            "RDMA", "[RoCE] bad workspace: address=" << workspaceAddr << ", bytes=" << workspaceSize
+                                                     << "; need non-null address; minimum bytes=" << layout.totalBytes);
         return false;
     }
     AssignInitArguments(
@@ -87,6 +91,11 @@ inline bool WorkspaceManager::Init(
     rdmaInfoDevice_ = workspaceAddr;
     workspaceBytes_ = layout.totalBytes;
     notifyOperands_ = static_cast<uint8_t*>(workspaceAddr) + layout.notifyOffset;
+    return InitializeResources();
+}
+
+inline bool WorkspaceManager::InitializeResources()
+{
     const auto initStart = std::chrono::steady_clock::now();
     Trace(
         "INIT begin manager=", static_cast<const void*>(this), " endpoint=", endpoint_, " memHandle=", memHandle_,
@@ -287,8 +296,16 @@ inline bool WorkspaceManager::UnregisterMemory()
         if (memory == nullptr) {
             continue;
         }
-        if (endpoint_ == nullptr || HcommMemUnreg(endpoint_, memory) != 0) {
-            PTO_HOST_LOG_ERROR("RDMA", "[RoCE] HcommMemUnreg failed");
+        if (endpoint_ == nullptr) {
+            PTO_HOST_LOG_ERROR("RDMA", "[RoCE] HcommMemUnreg skipped: endpoint=null, memory=" << memory);
+            ok = false;
+            continue;
+        }
+        const HcommResult result = HcommMemUnreg(endpoint_, memory);
+        if (result != 0) {
+            PTO_HOST_LOG_ERROR(
+                "RDMA",
+                "[RoCE] HcommMemUnreg failed: ret=" << result << ", endpoint=" << endpoint_ << ", memory=" << memory);
             ok = false;
         } else {
             Trace("DESTROY mem-unreg API returned success handle=", memory);
@@ -326,16 +343,31 @@ inline bool WorkspaceManager::ValidateBasicInitArguments(
 {
     if (rankCount == 0 || rankId >= rankCount || peerIps.size() != rankCount || peerPhyIds.size() != rankCount ||
         peerSymAddrs.size() != rankCount || localIp.empty() || symmetricAddr == nullptr || symmetricSize == 0) {
-        PTO_HOST_LOG_ERROR("RDMA", "[RoCE] invalid rank, peer, IP, or symmetric-memory arguments");
+        PTO_HOST_LOG_ERROR(
+            "RDMA", "[RoCE] invalid init arguments: rankId="
+                        << rankId << ", rankCount=" << rankCount << ", peerIps.size=" << peerIps.size()
+                        << ", peerPhyIds.size=" << peerPhyIds.size() << ", peerSymAddrs.size=" << peerSymAddrs.size()
+                        << ", localIp='" << localIp << "', symmetricAddr=" << symmetricAddr
+                        << ", symmetricSize=" << symmetricSize
+                        << " bytes; require rankCount > 0, rankId < rankCount, "
+                           "all peer sizes == rankCount, non-empty localIp, "
+                           "non-null symmetricAddr and symmetricSize > 0 bytes");
         return false;
     }
     if (peerIps[rankId] != localIp || peerPhyIds[rankId] != phyId ||
         peerSymAddrs[rankId] != reinterpret_cast<uint64_t>(symmetricAddr)) {
-        PTO_HOST_LOG_ERROR("RDMA", "[RoCE] local IP/phyId/address does not match this rank's gathered peer entry");
+        PTO_HOST_LOG_ERROR(
+            "RDMA", "[RoCE] rank " << rankId << " local/gathered mismatch: localIp='" << localIp << "', peerIp='"
+                                   << peerIps[rankId] << "', localPhyId=" << phyId
+                                   << ", peerPhyId=" << peerPhyIds[rankId] << ", localAddr=" << symmetricAddr
+                                   << ", peerAddr=0x" << std::hex << peerSymAddrs[rankId] << std::dec);
         return false;
     }
     if (basePort > UINT16_MAX - (kMaxRanksPerNic * kMaxRanksPerNic - 1)) {
-        PTO_HOST_LOG_ERROR("RDMA", "[RoCE] basePort leaves no room for the per-rank channel port range");
+        PTO_HOST_LOG_ERROR(
+            "RDMA", "[RoCE] basePort=" << basePort
+                                       << " leaves no room for the per-rank channel port range, expected <= "
+                                       << (UINT16_MAX - (kMaxRanksPerNic * kMaxRanksPerNic - 1)));
         return false;
     }
     return true;
@@ -348,7 +380,10 @@ inline bool WorkspaceManager::ValidatePeerPortMapping(
     for (uint32_t rank = 0; rank < rankCount; ++rank) {
         if (peerIps[rank].empty() || peerPhyIds[rank] == UINT32_MAX || peerSymAddrs[rank] == 0) {
             PTO_HOST_LOG_ERROR(
-                "RDMA", "[RoCE] peer " << rank << " has an empty IP, invalid phyId, or null symmetric address");
+                "RDMA", "[RoCE] peer " << rank << " invalid: ip='" << peerIps[rank] << "', phyId=" << peerPhyIds[rank]
+                                       << ", symmetricAddr=" << peerSymAddrs[rank]
+                                       << "; require non-empty IP, phyId != " << UINT32_MAX
+                                       << " and symmetricAddr != 0");
             return false;
         }
         uint32_t ranksOnNic = 0;
@@ -369,8 +404,8 @@ inline bool WorkspaceManager::ValidatePeerPortMapping(
         }
         if (ranksOnNic > kMaxRanksPerNic) {
             PTO_HOST_LOG_ERROR(
-                "RDMA", "[RoCE] more than " << kMaxRanksPerNic << " ranks share NIC IP " << peerIps[rank]
-                                            << "; the channel port mapping would collide");
+                "RDMA", "[RoCE] ranks on NIC IP " << peerIps[rank] << "=" << ranksOnNic << ", expected <= "
+                                                  << kMaxRanksPerNic << "; the channel port mapping would collide");
             return false;
         }
     }

@@ -22,6 +22,8 @@ See LICENSE in the root of the software repository for the full text of the Lice
 
 #include "securec.h"
 
+#include "pto/comm/logger/host_log.hpp"
+
 namespace moe_combine {
 
 struct MpiContext {
@@ -69,9 +71,9 @@ inline void* LoadMpiLibrary()
     const char* envPath = std::getenv("MPI_LIB_PATH");
     if (envPath != nullptr && envPath[0] != '\0') {
         if (envPath[0] != '/') {
-            std::cerr << "[MPI] Ignoring MPI_LIB_PATH because it is not absolute: " << envPath << "\n";
+            PTO_HOST_LOG_WARN("MPI", "Ignoring MPI_LIB_PATH because it is not absolute: " << envPath);
         } else if (!LooksLikeMpiLibrary(envPath)) {
-            std::cerr << "[MPI] Ignoring MPI_LIB_PATH because it does not look like libmpi*.so*: " << envPath << "\n";
+            PTO_HOST_LOG_WARN("MPI", "Ignoring MPI_LIB_PATH because it does not look like libmpi*.so*: " << envPath);
         } else {
             handle = dlopen(envPath, RTLD_NOW);
             if (handle != nullptr) {

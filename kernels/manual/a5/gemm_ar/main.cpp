@@ -503,12 +503,14 @@ private:
         const size_t headOff = offsetof(CommOpResParam, localUsrRankId);
         aclError aRet = aclrtMemcpy(&head, sizeof(head), rawCtx + headOff, sizeof(head), ACL_MEMCPY_DEVICE_TO_HOST);
         if (aRet != ACL_SUCCESS) {
-            std::cerr << "[ERROR] Rank " << rankId << ": read CommOpResParam head failed\n";
+            std::cerr << "[ERROR] Rank " << rankId << ": read CommOpResParam head failed: ret=" << aRet
+                      << ", offset=" << headOff << " bytes, size=" << sizeof(head) << " bytes\n";
             return false;
         }
 
         if (head.rankSize == 0 || head.rankSize > HCCL_MAX_RANK_NUM) {
-            std::cerr << "[ERROR] Rank " << rankId << ": invalid rankSize=" << head.rankSize << std::endl;
+            std::cerr << "[ERROR] Rank " << rankId << ": invalid rankSize=" << head.rankSize << ", expected [1, "
+                      << HCCL_MAX_RANK_NUM << "]" << std::endl;
             return false;
         }
 
@@ -519,7 +521,8 @@ private:
         aRet = aclrtMemcpy(
             remoteResArr.data(), remoteResBytes, rawCtx + remoteResOff, remoteResBytes, ACL_MEMCPY_DEVICE_TO_HOST);
         if (aRet != ACL_SUCCESS) {
-            std::cerr << "[ERROR] Rank " << rankId << ": read remoteRes failed\n";
+            std::cerr << "[ERROR] Rank " << rankId << ": read remoteRes failed: ret=" << aRet
+                      << ", offset=" << remoteResOff << " bytes, size=" << remoteResBytes << " bytes\n";
             return false;
         }
         return true;
@@ -561,7 +564,8 @@ private:
                 &remoteInfo, sizeof(remoteInfo), reinterpret_cast<void*>(devPtr), sizeof(remoteInfo),
                 ACL_MEMCPY_DEVICE_TO_HOST);
             if (aRet != ACL_SUCCESS) {
-                std::cerr << "[ERROR] Rank " << rankId << ": read remote rank " << i << " info failed\n";
+                std::cerr << "[ERROR] Rank " << rankId << ": read remote rank " << i << " info failed: ret=" << aRet
+                          << ", deviceAddress=" << devPtr << ", size=" << sizeof(remoteInfo) << " bytes\n";
                 return false;
             }
 
@@ -576,7 +580,9 @@ private:
         void* newDevMem = nullptr;
         aclError aRet = aclrtMalloc(&newDevMem, sizeof(CommDeviceContext), ACL_MEM_MALLOC_HUGE_FIRST);
         if (aRet != ACL_SUCCESS || newDevMem == nullptr) {
-            std::cerr << "[ERROR] Rank " << rankId << ": aclrtMalloc for RING deviceCtx failed\n";
+            std::cerr << "[ERROR] Rank " << rankId << ": aclrtMalloc for RING deviceCtx failed: ret=" << aRet
+                      << ", size=" << sizeof(CommDeviceContext)
+                      << " bytes, returned address=" << (newDevMem == nullptr ? "null" : "non-null") << "\n";
             return false;
         }
 
@@ -584,7 +590,8 @@ private:
             newDevMem, sizeof(CommDeviceContext), &hostCtx, sizeof(CommDeviceContext), ACL_MEMCPY_HOST_TO_DEVICE);
         if (aRet != ACL_SUCCESS) {
             aclrtFree(newDevMem);
-            std::cerr << "[ERROR] Rank " << rankId << ": copy RING deviceCtx to device failed\n";
+            std::cerr << "[ERROR] Rank " << rankId << ": copy RING deviceCtx to device failed: ret=" << aRet
+                      << ", size=" << sizeof(CommDeviceContext) << " bytes\n";
             return false;
         }
 
@@ -1186,9 +1193,10 @@ static bool AllocDeviceBuffers(
     buf.signalMatrixSize = ((static_cast<size_t>(G_SIGNAL_TOTAL_SLOTS) * sizeof(int32_t) + 63) / 64) * 64;
 
     buf.gemm_output = nullptr;
-    aclrtMalloc(&buf.gemm_output, buf.outputSize, ACL_MEM_MALLOC_HUGE_FIRST);
+    const aclError allocRet = aclrtMalloc(&buf.gemm_output, buf.outputSize, ACL_MEM_MALLOC_HUGE_FIRST);
     if (!buf.gemm_output) {
-        std::cerr << "[ERROR] Rank " << rank_id << ": alloc failed\n";
+        std::cerr << "[ERROR] Rank " << rank_id << ": allocate gemm_output failed: size=" << buf.outputSize
+                  << " bytes, ret=" << allocRet << "\n";
         return false;
     }
 
@@ -1200,7 +1208,8 @@ static bool AllocDeviceBuffers(
     buf.reduced_output = WindowAlloc(windowBase, winOffset, buf.outputSize);
     buf.signal_matrix = WindowAlloc(windowBase, winOffset, buf.signalMatrixSize);
     if (winOffset > hctx.hostCtx.winSize) {
-        std::cerr << "[ERROR] Rank " << rank_id << ": HCCL window too small\n";
+        std::cerr << "[ERROR] Rank " << rank_id << ": HCCL window too small: required=" << winOffset
+                  << " bytes, capacity=" << hctx.hostCtx.winSize << " bytes\n";
         aclrtFree(buf.gemm_output);
         return false;
     }
@@ -1490,7 +1499,7 @@ static bool RunGemmAllReduce(
 
     aRet = aclrtSetDevice(device_id);
     if (aRet != ACL_SUCCESS) {
-        std::cerr << "[ERROR] Rank " << mpiRank << ": aclrtSetDevice(" << device_id << ") failed\n";
+        std::cerr << "[ERROR] Rank " << mpiRank << ": aclrtSetDevice(" << device_id << ") failed: ret=" << aRet << "\n";
         return false;
     }
 

@@ -86,7 +86,13 @@ set(CMAKE_CCE_COMPILE_OPTIONS
     "SHELL:-mllvm -cce-aicore-addr-transform"
     "SHELL:-mllvm -cce-aicore-dcci-insert-for-scalar=false"
 )
-set(CMAKE_CCE_COMPILE_OPTIONS "${CMAKE_CCE_COMPILE_OPTIONS} --cce-pto-enable")
+# Only enable the manual-mode PTO flag when the bisheng in use supports it.
+# Older CANN (e.g. 8.5.x) bisheng rejects --cce-pto-enable; manual kernels
+# compile fine without it there.
+execute_process(COMMAND ${CMAKE_CXX_COMPILER} --help OUTPUT_VARIABLE PTO_COMPILER_HELP)
+if(PTO_COMPILER_HELP MATCHES "--cce-pto-enable")
+    set(CMAKE_CCE_COMPILE_OPTIONS "${CMAKE_CCE_COMPILE_OPTIONS} --cce-pto-enable")
+endif()
 
 if(DEBUG_MODE)
     message(STATUS "Debug Mode Enabled, Add Debug Options")

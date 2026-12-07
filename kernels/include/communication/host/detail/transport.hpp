@@ -59,13 +59,16 @@ inline bool BackfillUrmaWindows(const CommConfig& cfg, CommContext& ctx, void* d
         ctx.urmaHostCtx.windowsIn[peer] = ctx.urmaMgr->PeerBaseAddr(peer);
     }
     if (devCtx == nullptr || deviceContextSize < sizeof(CommDeviceContext)) {
-        PTO_HOST_LOG_ERROR("DOMAIN", "[PTO-DOMAIN] URMA external deviceCtx address or capacity is invalid");
+        PTO_HOST_LOG_ERROR(
+            "DOMAIN", "[PTO-DOMAIN] URMA invalid external deviceCtx: address="
+                          << devCtx << ", capacity=" << deviceContextSize << " bytes, require non-null address and "
+                          << sizeof(CommDeviceContext) << " bytes");
         return false;
     }
     aclError aRet = aclrtMemcpy(
         devCtx, sizeof(CommDeviceContext), &ctx.urmaHostCtx, sizeof(CommDeviceContext), ACL_MEMCPY_HOST_TO_DEVICE);
     if (aRet != ACL_SUCCESS) {
-        PTO_HOST_LOG_ERROR("DOMAIN", "[PTO-DOMAIN] URMA H2D CommDeviceContext failed");
+        PTO_HOST_LOG_ERROR("DOMAIN", "[PTO-DOMAIN] URMA H2D CommDeviceContext failed: ret=" << aRet);
         return false;
     }
     ctx.urmaDevCtx = reinterpret_cast<CommDeviceContext*>(devCtx);

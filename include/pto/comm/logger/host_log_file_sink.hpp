@@ -74,8 +74,8 @@ public:
         if (written < 0 || static_cast<size_t>(written) != record->size()) {
             const int savedErrno = written < 0 ? errno : 0;
             std::fprintf(
-                stdout, "[PTO_HOST LOGGER] write failed: expected=%zu actual=%zd errno=%d\n", record->size(), written,
-                savedErrno);
+                stdout, "[PTO_HOST LOGGER] write failed: path=%s expected=%zu actual=%zd errno=%d\n", filePath_.c_str(),
+                record->size(), written, savedErrno);
             CloseFile();
             return;
         }
@@ -338,6 +338,7 @@ private:
             const int newFd = open(path.c_str(), O_WRONLY | O_CREAT | O_EXCL, 0640);
             if (newFd >= 0) {
                 fd_ = newFd;
+                filePath_ = path;
                 fileSize_ = 0;
                 return true;
             }
@@ -367,6 +368,7 @@ private:
     }
 
     std::string directory_;
+    std::string filePath_;
     bool enabled_{false};
     int fd_{-1};
     size_t fileSize_{0};

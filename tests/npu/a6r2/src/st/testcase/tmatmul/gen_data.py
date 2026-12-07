@@ -323,6 +323,8 @@ if __name__ == "__main__":
         "TMATMULTest.case12",
         "TMATMULTest.case13",
         "TMATMULTest.case14",
+        "TMATMULTest.case15",
+        "TMATMULTest.case16",
 
         "TMATMULTest.case_bias_1",
         "TMATMULTest.case_bias_2",
@@ -359,6 +361,8 @@ if __name__ == "__main__":
         tmatmulParams(np.float32, np.float32, np.float32, 16, 32, 64, False, np.float32, True, "CAST_RINT"),
         tmatmulParams(np.float32, np.float32, np.float32, 128, 96, 64, False, np.float32, True, "CAST_ROUND"),
         tmatmulParams(np.float16, np.float16, np.float32, 50, 2048, 64, False),
+        tmatmulParams(np.float16, fp8_e5m2, np.float32, 128, 96, 64, False),
+        tmatmulParams(bfloat16, fp8_e5m2, np.float32, 128, 96, 64, False),
 
         tmatmulParams(np.int8, np.int8, np.int32, 8, 7, 6, True),
         tmatmulParams(np.float16, np.float16, np.float32, 16, 15, 16, True, np.float16),

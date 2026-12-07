@@ -464,8 +464,9 @@ AICORE inline bool RunSdmaCapacityModel(__gm__ uint8_t* workspace, ScratchTile& 
     __gm__ pto::comm::sdma::BatchWriteChannelInfo* channels =
         reinterpret_cast<__gm__ pto::comm::sdma::BatchWriteChannelInfo*>(
             session.contextGm + sizeof(pto::comm::sdma::BatchWriteFlagInfo));
-    return channels[0].sq_depth == 2048U && pto::comm::sdma::detail::ValidateBatchSqCapacity(channels, 1U, 2047U, 0U) &&
-           !pto::comm::sdma::detail::ValidateBatchSqCapacity(channels, 1U, 2048U, 0U);
+    return channels[0].sq_depth == 2048U &&
+           pto::comm::sdma::detail::ValidateBatchSqCapacity(channels, 1U, 2047U, 0U, session) &&
+           !pto::comm::sdma::detail::ValidateBatchSqCapacity(channels, 1U, 2048U, 0U, session);
 }
 
 AICORE inline bool RunSdmaPriorFourQueuePost(

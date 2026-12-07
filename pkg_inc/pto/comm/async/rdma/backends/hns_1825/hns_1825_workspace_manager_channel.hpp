@@ -84,7 +84,8 @@ inline bool WorkspaceManager::RegisterMemory()
     }
     Trace("CREATE mem-reg handle=", memHandle_, " addr=", symmetricAddr_, " size=", symmetricSize_);
     if (Verbose()) {
-        PTO_HOST_LOG_INFO("RDMA", "[RoCE][rank " << rankId_ << "] (2/4) MR registered: size=" << symmetricSize_);
+        PTO_HOST_LOG_INFO(
+            "RDMA", "[RoCE][rank " << rankId_ << "] (2/4) MR registered: size=" << symmetricSize_ << " bytes");
     }
     const uint64_t notifyBytes = static_cast<uint64_t>(rankCount_) * qpNum_ * kNotifyOperandSlots * sizeof(int32_t);
     memory.addr = notifyOperands_;

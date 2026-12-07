@@ -195,7 +195,9 @@ private:
     {
         const std::string tag = sharedTagPrefix_ + "_j" + std::to_string(jetty);
         if (tag.size() >= HCCL_CHANNEL_CONFIG_SHARED_QUEUE_TAG_MAX_LEN) {
-            PTO_HOST_LOG_ERROR("URMA", "shared queue tag too long: " << tag);
+            PTO_HOST_LOG_ERROR(
+                "URMA", "shared queue tag too long: " << tag << ", length=" << tag.size() << " bytes, require length < "
+                                                      << HCCL_CHANNEL_CONFIG_SHARED_QUEUE_TAG_MAX_LEN << " bytes");
             return false;
         }
 

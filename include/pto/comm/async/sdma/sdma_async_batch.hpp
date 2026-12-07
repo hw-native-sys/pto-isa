@@ -25,17 +25,28 @@ PTO_INTERNAL uint32_t BatchDataSqeCountOnQueue(uint32_t stagedDataSqeCount, uint
 }
 
 PTO_INTERNAL bool ValidateBatchSqCapacity(
-    __gm__ BatchWriteChannelInfo* channels, uint32_t queueNum, uint32_t stagedDataSqeCount, uint32_t usedQueueCount)
+    __gm__ BatchWriteChannelInfo* channels, uint32_t queueNum, uint32_t stagedDataSqeCount, uint32_t usedQueueCount,
+    const AsyncSession& asyncSession)
 {
     const uint32_t dataQueueCount = stagedDataSqeCount < queueNum ? stagedDataSqeCount : queueNum;
     const uint32_t postQueueCount = usedQueueCount > dataQueueCount ? usedQueueCount : dataQueueCount;
     if (postQueueCount == 0U || postQueueCount > queueNum) {
+        ::pto::comm::detail::DiscardPendingAsyncPutBatch(asyncSession);
+        PTO_ASSERT(
+            false, "SDMA batch: invalid queue count: active=%u, allowed=[1, %u], used=%u, data SQEs=%u.",
+            postQueueCount, queueNum, usedQueueCount, stagedDataSqeCount);
         return false;
     }
     for (uint32_t queue = 0U; queue < postQueueCount; ++queue) {
         const uint32_t sqDepth = channels[queue].sq_depth;
         const uint32_t dataSqeCount = BatchDataSqeCountOnQueue(stagedDataSqeCount, queueNum, queue);
         if (sqDepth == 0U || dataSqeCount >= sqDepth) {
+            ::pto::comm::detail::DiscardPendingAsyncPutBatch(asyncSession);
+            PTO_ASSERT(
+                false,
+                "SDMA batch: insufficient SQ capacity: data SQEs=%u, SQ depth=%u; "
+                "reserve one SQE slot for completion.",
+                dataSqeCount, sqDepth);
             return false;
         }
     }
@@ -103,19 +114,27 @@ PTO_INTERNAL AsyncEvent SdmaDeferAsyncPut(
 
     const uint32_t stagedDataSqeCount = session.runtimeCtx.batchStagedDataSqeCount;
     const uint64_t totalDataSqeCount = static_cast<uint64_t>(stagedDataSqeCount) + config.iter_num;
-    if (totalDataSqeCount > UINT32_MAX ||
-        !ValidateBatchSqCapacity(
-            state.channels, config.queue_num, static_cast<uint32_t>(totalDataSqeCount),
-            session.runtimeCtx.usedQueueCount)) {
+    if (totalDataSqeCount > UINT32_MAX) {
         ::pto::comm::detail::DiscardPendingAsyncPutBatch(asyncSession);
-        PTO_ASSERT(false, "TPUT_ASYNC(DEFER) SDMA: this batch exceeds an SQ depth; submit fewer data SQEs per queue.");
+        PTO_ASSERT(
+            false, "TPUT_ASYNC(DEFER) SDMA: data SQE count=%llu exceeds maximum=%u.",
+            static_cast<unsigned long long>(totalDataSqeCount), UINT32_MAX);
+        return {};
+    }
+
+    if (!ValidateBatchSqCapacity(
+            state.channels, config.queue_num, static_cast<uint32_t>(totalDataSqeCount),
+            session.runtimeCtx.usedQueueCount, asyncSession)) {
         return {};
     }
 
     if (stagedDataSqeCount == 0U) {
         if (session.runtimeCtx.nextPostId >= kSdmaHandlePostIdMask) {
             ::pto::comm::detail::DiscardPendingAsyncPutBatch(asyncSession);
-            PTO_ASSERT(false, "TPUT_ASYNC(DEFER) SDMA: post ID space is exhausted.");
+            PTO_ASSERT(
+                false, "TPUT_ASYNC(DEFER) SDMA: post ID space exhausted: nextPostId=%llu, require nextPostId < %llu.",
+                static_cast<unsigned long long>(session.runtimeCtx.nextPostId),
+                static_cast<unsigned long long>(kSdmaHandlePostIdMask));
             return {};
         }
         const uint64_t postId = session.runtimeCtx.nextPostId + 1U;
@@ -168,9 +187,7 @@ PTO_INTERNAL bool PrepareSdmaBatchSubmit(
                                session.runtimeCtx.usedQueueCount :
                                state.dataQueueCount;
     if (!ValidateBatchSqCapacity(
-            state.channels, state.queueNum, stagedDataSqeCount, session.runtimeCtx.usedQueueCount)) {
-        ::pto::comm::detail::DiscardPendingAsyncPutBatch(asyncSession);
-        PTO_ASSERT(false, "TPUT_ASYNC batch flush SDMA: staged batch capacity is invalid.");
+            state.channels, state.queueNum, stagedDataSqeCount, session.runtimeCtx.usedQueueCount, asyncSession)) {
         return false;
     }
     state.postId = session.runtimeCtx.nextPostId + 1U;
