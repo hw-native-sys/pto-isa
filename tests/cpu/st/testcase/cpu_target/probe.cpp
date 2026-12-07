@@ -20,6 +20,58 @@ See LICENSE in the root of the software repository for the full text of the Lice
 
 using namespace pto;
 
+#if defined(PTO_CPU_SIM_TARGET_LINX)
+static_assert(CPU_SIM_TARGET == CpuSimTarget::Linx);
+
+extern "C" void PTO_TARGET_TEST_SYMBOL(TargetProbe* result, int)
+{
+    result->architecture = 9;
+    result->ubBytes = 64 * 1024u;
+    result->accBytes = 256 * 1024u;
+    result->capabilityArch = static_cast<int>(CPU_SIM_TARGET);
+    result->supportsFp8 = true;
+
+    using VecTile = Tile<Location::Vec, float, 8, 32>;
+    using RowTile = Tile<Location::Vec, float, 8, 32, BLayout::RowMajor, 8, 1>;
+    static thread_local VecTile tlStorage;
+    VecTile a(1.5f), b(2.5f), c;
+    RowTile sums;
+    result->memoryModel = reinterpret_cast<std::uintptr_t>(&linx_cpu::peIndex);
+    result->ubStorage = reinterpret_cast<std::uintptr_t>(tlStorage.data().data());
+    TADD(c, a, b);
+    TROWSUM(sums, c);
+    std::array<float, 8> outSums{};
+    global_tensor<float, RowMajor<8, 1>> gmSums(outSums.data());
+    TSTORE(gmSums, sums);
+    for (int row = 0; row < 8; ++row) {
+        result->rowSums[row] = outSums[row];
+    }
+
+    using F32Tile = Tile<Location::Vec, float, 1, 64>;
+    using Bf16Tile = Tile<Location::Vec, __bf16, 1, 64>;
+    F32Tile cvtIn, cvtOut;
+    Bf16Tile cvtBf16;
+    std::array<float, 64> src{}, dst{};
+    for (int i = 0; i < 64; ++i) {
+        src[i] = static_cast<float>(i - 16) / 2.0f;
+    }
+    global_tensor<const float, RowMajor<1, 64>> gmSrc(src.data());
+    global_tensor<float, RowMajor<1, 64>> gmDst(dst.data());
+    TLOAD(cvtIn, gmSrc);
+    TCVT(cvtBf16, cvtIn);
+    TCVT(cvtOut, cvtBf16);
+    TSTORE(gmDst, cvtOut);
+    result->convertsBfloat16 = true;
+    for (int i = 0; i < 64; ++i) {
+        result->convertsBfloat16 &= dst[i] == src[i];
+    }
+    result->loadPadding = 0.0f;
+    result->rejectsInitialize = true;
+    result->rejectsDefault = true;
+    result->rejectsMemoryInit = true;
+    result->a5HighAddress = false;
+}
+#else
 #if defined(PTO_CPU_SIM_TARGET_A5)
 static_assert(GetCpuSimArch() == NPUArch::A5);
 static_assert(GetCurrentArch() == ChipArch::A5);
@@ -131,3 +183,4 @@ extern "C" void PTO_TARGET_TEST_SYMBOL(TargetProbe* result, int requestedArch)
         }
     }
 }
+#endif

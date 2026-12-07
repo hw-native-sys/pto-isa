@@ -10,6 +10,11 @@ See LICENSE in the root of the software repository for the full text of the Lice
 
 #ifndef _PTO_INCLUDE_NPU_TYPE_H_
 #define _PTO_INCLUDE_NPU_TYPE_H_
+
+#include <pto/cpu/target_config.hpp>
+#if defined(PTO_CPU_SIM_TARGET_LINX)
+#include <pto/cpu/linx/type.hpp>
+#else
 #include <cstdint>
 // A native Host RDMA translation unit uses real CANN and only tensor metadata.
 #if defined(PTO_RDMA_BACKEND_IN_DIE_SUPPORTED) && !defined(__CCE__) && !defined(__DAV__) && \
@@ -536,5 +541,7 @@ typedef _Float16 bfloat16_t;
 typedef _Float16 bfloat16_t;
 #endif
 #endif
+
+#endif // defined(PTO_CPU_SIM_TARGET_LINX)
 
 #endif
