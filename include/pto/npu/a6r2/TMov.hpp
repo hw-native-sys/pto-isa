@@ -13,8 +13,54 @@ See LICENSE in the root of the software repository for the full text of the Lice
 
 #include <pto/common/constants.hpp>
 #include <pto/common/fixpipe.hpp>
+#include <pto/npu/a6/common.hpp>
 
 namespace pto {
+
+template <int SideOutputs>
+struct MaxTrackSideTag {
+    static_assert(SideOutputs == 2 || SideOutputs == 3, "MaxTrack TMOV supports two or three outputs.");
+};
+
+AICORE constexpr bool IsValidMaxTrackGroupNum(uint8_t groupNum)
+{
+    // 8, or a non-zero multiple of 16 up to 128 (16/32/48/64/80/96/112/128).
+    return groupNum == NUM_8 || (groupNum != 0 && groupNum % NUM_16 == 0 && groupNum <= NUM_128);
+}
+
+AICORE constexpr bool IsValidMaxTrackQuantMode(QuantMode_t quantMode)
+{
+    return quantMode == QuantMode_t::NoQuant || quantMode == QuantMode_t::F322F16 ||
+           quantMode == QuantMode_t::F322BF16 || quantMode == QuantMode_t::QF322F32_PRE ||
+           quantMode == QuantMode_t::VQF322F32_PRE || quantMode == QuantMode_t::QF322F16_PRE ||
+           quantMode == QuantMode_t::VQF322F16_PRE || quantMode == QuantMode_t::QF322BF16_PRE ||
+           quantMode == QuantMode_t::VQF322BF16_PRE;
+}
+
+// Common compile-time checks for A6R2 MaxTrack TMOV. Overload-specific checks
+// (two/three outputs, rowmax-only, FpTile location) stay in the TMOV_IMPL.
+template <typename TConfig, typename DstTileData, typename SrcTileData>
+PTO_INTERNAL constexpr void CheckMaxTrackTMOV()
+{
+    static_assert(DstTileData::Loc == TileType::Vec, "Fix: MaxTrack TMOV destination must be Vec.");
+    static_assert(SrcTileData::Loc == TileType::Acc, "Fix: MaxTrack TMOV source must be Acc.");
+    static_assert(
+        TConfig::LayoutMode == LayoutMode_t::NZ2ND || TConfig::LayoutMode == LayoutMode_t::NZ2DN,
+        "Fix: MaxTrack TMOV only supports NZ2ND / NZ2DN.");
+    static_assert(TConfig::SubBlockId == 0, "Fix: MaxTrack TMOV only supports SubBlockId 0.");
+    static_assert(
+        IsValidMaxTrackGroupNum(TConfig::group_num),
+        "Fix: MaxTrack TMOV group_num must be 8 or a multiple of 16, and at most 128.");
+    static_assert(
+        IsValidMaxTrackQuantMode(TConfig::QuantPre),
+        "Fix: MaxTrack TMOV QuantMode only supports NoQuant/F322F16/F322BF16/QF322F32_PRE/VQF322F32_PRE/"
+        "QF322F16_PRE/VQF322F16_PRE/QF322BF16_PRE/VQF322BF16_PRE.");
+    static_assert(
+        std::is_same_v<typename SrcTileData::DType, float>, "Fix: MaxTrack TMOV source dtype only supports fp32.");
+    static_assert(
+        IsMaxTrackDType<typename DstTileData::DType>,
+        "Fix: MaxTrack TMOV destination dtype only supports fp32 / fp16 / bf16.");
+}
 
 // Pack A6R2 FIXP MaxTrack sideband for set_fixp_max_cfg:
 //   rowmax_compare_en [0]
@@ -67,12 +113,12 @@ PTO_INTERNAL uint64_t MakeFixpMaxConfig(
     const uint32_t groupmaxC0 = groupmaxAddr / static_cast<uint32_t>(C0_SIZE_BYTE);
     const uint32_t rowmaxC0 = rowmaxAddr / static_cast<uint32_t>(C0_SIZE_BYTE);
     uint64_t cfg = 0;
-    cfg |= (rowmaxCompareEn ? 1ULL : 0ULL) << 0;
-    cfg |= (rowmaxOutput ? 1ULL : 0ULL) << 1;
-    cfg |= static_cast<uint64_t>(FixpGroupNumField(groupNum)) << 2;
-    cfg |= (absEn ? 1ULL : 0ULL) << 8;
-    cfg |= (static_cast<uint64_t>(groupmaxC0) & 0xFFFFULL) << 16;
-    cfg |= (static_cast<uint64_t>(rowmaxC0) & 0xFFFFULL) << 32;
+    cfg |= (rowmaxCompareEn ? 1ULL : 0ULL) << 0;                    // rowmax_compare_en [0]
+    cfg |= (rowmaxOutput ? 1ULL : 0ULL) << 1;                       // rowmax_output     [1]
+    cfg |= static_cast<uint64_t>(FixpGroupNumField(groupNum)) << 2; // groupmax8_en [5] and GROUP_N [4:2]
+    cfg |= (absEn ? 1ULL : 0ULL) << 8;                              // abs_en            [8]
+    cfg |= (static_cast<uint64_t>(groupmaxC0) & 0xFFFFULL) << 16;   // groupmax_addr [31:16], UB offset in C0 units
+    cfg |= (static_cast<uint64_t>(rowmaxC0) & 0xFFFFULL) << 32;     // rowmax_addr [47:32], UB offset in C0 units
     return cfg;
 }
 
@@ -179,6 +225,113 @@ PTO_INTERNAL void TMovCcToUb(
         DstTileData, SrcTileData, GMaxTileData, RMaxTileData, mode, quantPre, reluMode, Phase, absEn, rowMaxEn,
         groupMaxEn, rowmaxCompareEn, rowmaxOutput, groupNum>(
         dst.data(), gMax.data(), rMax.data(), src.data(), validRow, validCol);
+}
+
+template <typename TConfig, typename DstTileData, typename SideTile, typename SrcTileData>
+PTO_INTERNAL void TMOV_IMPL(DstTileData& dst, SideTile& sideTile, SrcTileData& src, MaxTrackSideTag<2>)
+{
+    CheckMaxTrackTMOV<TConfig, DstTileData, SrcTileData>();
+    constexpr QuantMode_t quantPre = GetCastPreQuantMode<typename SrcTileData::DType, typename DstTileData::DType>();
+    static_assert(TConfig::QuantPre == quantPre, "Fix: MaxTrack non-quant TMOV QuantPre must match src/dst dtype.");
+    static_assert(TConfig::groupmax_en != TConfig::rowmax_en, "Fix: two-output TMOV needs exactly one sideband.");
+    static_assert(
+        !TConfig::rowmax_en || TConfig::rowmax_output, "Fix: rowmax-only two-output TMOV requires rowmax_output.");
+    TMovCcToUb<
+        DstTileData, SrcTileData, SideTile, SideTile, (AccToVecMode) static_cast<uint8_t>(TConfig::SubBlockId),
+        quantPre, TConfig::ReluMode, TConfig::Phase, TConfig::abs_en, TConfig::rowmax_en, TConfig::groupmax_en,
+        TConfig::rowmax_compare_en, TConfig::rowmax_output, TConfig::group_num>(
+        dst, sideTile, sideTile, src, src.GetValidRow(), src.GetValidCol());
+}
+
+template <typename TConfig, typename DstTileData, typename SideTile, typename SrcTileData>
+PTO_INTERNAL void TMOV_IMPL(
+    DstTileData& dst, SideTile& sideTile, SrcTileData& src, uint64_t preQuantScalar, MaxTrackSideTag<2>)
+{
+    CheckMaxTrackTMOV<TConfig, DstTileData, SrcTileData>();
+    constexpr QuantMode_t quantPre = GetScalarPreQuantMode<typename SrcTileData::DType, typename DstTileData::DType>();
+    static_assert(TConfig::QuantPre == quantPre, "Fix: MaxTrack scalar-quant TMOV QuantPre must match src/dst dtype.");
+    static_assert(TConfig::groupmax_en != TConfig::rowmax_en, "Fix: two-output TMOV needs exactly one sideband.");
+    static_assert(
+        !TConfig::rowmax_en || TConfig::rowmax_output, "Fix: rowmax-only two-output TMOV requires rowmax_output.");
+    set_quant_pre(preQuantScalar);
+    TMovCcToUb<
+        DstTileData, SrcTileData, SideTile, SideTile, (AccToVecMode) static_cast<uint8_t>(TConfig::SubBlockId),
+        quantPre, TConfig::ReluMode, TConfig::Phase, TConfig::abs_en, TConfig::rowmax_en, TConfig::groupmax_en,
+        TConfig::rowmax_compare_en, TConfig::rowmax_output, TConfig::group_num>(
+        dst, sideTile, sideTile, src, src.GetValidRow(), src.GetValidCol());
+}
+
+template <typename TConfig, typename DstTileData, typename SideTile, typename SrcTileData, typename FpTileData>
+PTO_INTERNAL void TMOV_IMPL(DstTileData& dst, SideTile& sideTile, SrcTileData& src, FpTileData& fp, MaxTrackSideTag<2>)
+{
+    CheckMaxTrackTMOV<TConfig, DstTileData, SrcTileData>();
+    constexpr QuantMode_t quantPre = GetVectorPreQuantMode<typename SrcTileData::DType, typename DstTileData::DType>();
+    static_assert(TConfig::QuantPre == quantPre, "Fix: MaxTrack tensor-quant TMOV QuantPre must match src/dst dtype.");
+    static_assert(TConfig::groupmax_en != TConfig::rowmax_en, "Fix: two-output TMOV needs exactly one sideband.");
+    static_assert(
+        !TConfig::rowmax_en || TConfig::rowmax_output, "Fix: rowmax-only two-output TMOV requires rowmax_output.");
+    static_assert(FpTileData::Loc == TileType::Scaling, "Fix: MaxTrack tensor-quant fp must be Scaling.");
+    SetFPC<FpTileData>(fp.data());
+    TMovCcToUb<
+        DstTileData, SrcTileData, SideTile, SideTile, (AccToVecMode) static_cast<uint8_t>(TConfig::SubBlockId),
+        quantPre, TConfig::ReluMode, TConfig::Phase, TConfig::abs_en, TConfig::rowmax_en, TConfig::groupmax_en,
+        TConfig::rowmax_compare_en, TConfig::rowmax_output, TConfig::group_num>(
+        dst, sideTile, sideTile, src, src.GetValidRow(), src.GetValidCol());
+}
+
+// Three-output form: dst + gMax + rMax. TConfig decides which sidebands are
+// actually enabled. In the two-output form above, SideTile is passed as the
+// disabled-side placeholder required by TMovCcToUb; its address is ignored by
+// hardware because the corresponding enable bit is false.
+template <typename TConfig, typename DstTileData, typename GMaxTile, typename RMaxTile, typename SrcTileData>
+PTO_INTERNAL void TMOV_IMPL(
+    DstTileData& dst, GMaxTile& gMaxTile, RMaxTile& rMaxTile, SrcTileData& src, MaxTrackSideTag<3>)
+{
+    CheckMaxTrackTMOV<TConfig, DstTileData, SrcTileData>();
+    constexpr QuantMode_t quantPre = GetCastPreQuantMode<typename SrcTileData::DType, typename DstTileData::DType>();
+    static_assert(TConfig::QuantPre == quantPre, "Fix: MaxTrack non-quant TMOV QuantPre must match src/dst dtype.");
+    static_assert(TConfig::groupmax_en && TConfig::rowmax_en, "Fix: three-output TMOV needs gMax and rMax.");
+    TMovCcToUb<
+        DstTileData, SrcTileData, GMaxTile, RMaxTile, (AccToVecMode) static_cast<uint8_t>(TConfig::SubBlockId),
+        quantPre, TConfig::ReluMode, TConfig::Phase, TConfig::abs_en, TConfig::rowmax_en, TConfig::groupmax_en,
+        TConfig::rowmax_compare_en, TConfig::rowmax_output, TConfig::group_num>(
+        dst, gMaxTile, rMaxTile, src, src.GetValidRow(), src.GetValidCol());
+}
+
+template <typename TConfig, typename DstTileData, typename GMaxTile, typename RMaxTile, typename SrcTileData>
+PTO_INTERNAL void TMOV_IMPL(
+    DstTileData& dst, GMaxTile& gMaxTile, RMaxTile& rMaxTile, SrcTileData& src, uint64_t preQuantScalar,
+    MaxTrackSideTag<3>)
+{
+    CheckMaxTrackTMOV<TConfig, DstTileData, SrcTileData>();
+    constexpr QuantMode_t quantPre = GetScalarPreQuantMode<typename SrcTileData::DType, typename DstTileData::DType>();
+    static_assert(TConfig::QuantPre == quantPre, "Fix: MaxTrack scalar-quant TMOV QuantPre must match src/dst dtype.");
+    static_assert(TConfig::groupmax_en && TConfig::rowmax_en, "Fix: three-output TMOV needs gMax and rMax.");
+    set_quant_pre(preQuantScalar);
+    TMovCcToUb<
+        DstTileData, SrcTileData, GMaxTile, RMaxTile, (AccToVecMode) static_cast<uint8_t>(TConfig::SubBlockId),
+        quantPre, TConfig::ReluMode, TConfig::Phase, TConfig::abs_en, TConfig::rowmax_en, TConfig::groupmax_en,
+        TConfig::rowmax_compare_en, TConfig::rowmax_output, TConfig::group_num>(
+        dst, gMaxTile, rMaxTile, src, src.GetValidRow(), src.GetValidCol());
+}
+
+template <
+    typename TConfig, typename DstTileData, typename GMaxTile, typename RMaxTile, typename SrcTileData,
+    typename FpTileData>
+PTO_INTERNAL void TMOV_IMPL(
+    DstTileData& dst, GMaxTile& gMaxTile, RMaxTile& rMaxTile, SrcTileData& src, FpTileData& fp, MaxTrackSideTag<3>)
+{
+    CheckMaxTrackTMOV<TConfig, DstTileData, SrcTileData>();
+    constexpr QuantMode_t quantPre = GetVectorPreQuantMode<typename SrcTileData::DType, typename DstTileData::DType>();
+    static_assert(TConfig::QuantPre == quantPre, "Fix: MaxTrack tensor-quant TMOV QuantPre must match src/dst dtype.");
+    static_assert(TConfig::groupmax_en && TConfig::rowmax_en, "Fix: three-output TMOV needs gMax and rMax.");
+    static_assert(FpTileData::Loc == TileType::Scaling, "Fix: MaxTrack tensor-quant fp must be Scaling.");
+    SetFPC<FpTileData>(fp.data());
+    TMovCcToUb<
+        DstTileData, SrcTileData, GMaxTile, RMaxTile, (AccToVecMode) static_cast<uint8_t>(TConfig::SubBlockId),
+        quantPre, TConfig::ReluMode, TConfig::Phase, TConfig::abs_en, TConfig::rowmax_en, TConfig::groupmax_en,
+        TConfig::rowmax_compare_en, TConfig::rowmax_output, TConfig::group_num>(
+        dst, gMaxTile, rMaxTile, src, src.GetValidRow(), src.GetValidCol());
 }
 
 } // namespace pto

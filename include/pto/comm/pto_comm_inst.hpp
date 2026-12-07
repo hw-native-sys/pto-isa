@@ -497,13 +497,12 @@ PTO_INST AsyncEvent TPUT_ASYNC(
     __gm__ uint8_t* dst, __gm__ const GatherSegment* segs, uint32_t segCount, const AsyncSession& session,
     uint32_t peer, WaitEvents&... events)
 {
-    static_assert(engine == DmaEngine::URMA, "Gather TPUT_ASYNC is supported only by URMA.");
     WaitAllEvents(events...);
     if (segCount != 0U && (dst == nullptr || segs == nullptr)) {
         PTO_ASSERT(false, "Gather TPUT_ASYNC descriptor pointer is null for a non-zero count.");
         return AsyncEvent::Failed(DmaEngine::URMA);
     }
-    return urma::detail::SubmitUrmaGatherPut(dst, segs, segCount, peer, session);
+    return urma::detail::SubmitUrmaGatherPut<engine>(dst, segs, segCount, peer, session);
 }
 
 #endif

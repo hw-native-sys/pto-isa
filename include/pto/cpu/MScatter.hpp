@@ -107,9 +107,9 @@ PTO_INTERNAL void MSCATTER_IMPL(GlobalData& dst, TileSrc& src, TileInd& indexes)
                     if constexpr (Atomic == ScatterAtomicOp::Add) {
                         base[dstElemIdx] += src.data()[srcOff];
                     } else if constexpr (Atomic == ScatterAtomicOp::Max) {
-                        base[dstElemIdx] = std::max(base[idx], src.data()[srcOff]);
+                        base[dstElemIdx] = std::max(base[dstElemIdx], src.data()[srcOff]);
                     } else if constexpr (Atomic == ScatterAtomicOp::Min) {
-                        base[dstElemIdx] = std::min(base[idx], src.data()[srcOff]);
+                        base[dstElemIdx] = std::min(base[dstElemIdx], src.data()[srcOff]);
                     } else {
                         base[dstElemIdx] = src.data()[srcOff];
                     }

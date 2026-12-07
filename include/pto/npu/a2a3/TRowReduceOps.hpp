@@ -311,10 +311,12 @@ PTO_INTERNAL void TRowReduceWithinRowFold(__ubuf__ T* dst, __ubuf__ T* src, __ub
     __ubuf__ T* tmpBase = tmp; // row loop advances tmp; the final reduce needs the tile base
 
     // init: segment 0 of every row -> per-row accumulator (single pitched copy)
-    pto_copy_ubuf_to_ubuf(
-        tmp, src, validRow, BLOCK_MAX_PER_REPEAT, srcRptStride - BLOCK_MAX_PER_REPEAT,
-        tmpRptStride - BLOCK_MAX_PER_REPEAT);
-    pipe_barrier(PIPE_V);
+    if constexpr (srcRptStride >= BLOCK_MAX_PER_REPEAT && tmpRptStride >= BLOCK_MAX_PER_REPEAT) {
+        pto_copy_ubuf_to_ubuf(
+            tmp, src, validRow, BLOCK_MAX_PER_REPEAT, srcRptStride - BLOCK_MAX_PER_REPEAT,
+            tmpRptStride - BLOCK_MAX_PER_REPEAT);
+        pipe_barrier(PIPE_V);
+    }
 
     // fold segments 1..q-1 per row into the running accumulator. The
     // accumulator must be passed as dst AND src1 with rptStride 0, the

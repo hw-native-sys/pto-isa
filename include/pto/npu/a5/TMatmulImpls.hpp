@@ -185,9 +185,13 @@ PTO_INTERNAL void TGEMV_MX_IMPL(
     PTO_ASSERT(
         n >= 1 && n <= MMAD_MAX_SUPPORT_LENGTH,
         "ERROR: The range of valid bMatrixCol is [1, 4095]. bMatrixCol=%u, limit=%u.", n, MMAD_MAX_SUPPORT_LENGTH);
-
+#if defined(PTO_NPU_ARCH_A6) || defined(PTO_NPU_ARCH_A6R2)
+    TMatmulMx<Phase, TileRes, TileLeft, TileLeftScale, TileRight, TileRightScale, false, true, false>(
+        cMatrix.data(), aMatrix.data(), aScaleMatrix.data(), bMatrix.data(), bScaleMatrix.data(), 1, k, n);
+#else
     TMatmulMx<Phase, TileRes, TileLeft, TileRight, false, true, false>(
         cMatrix.data(), aMatrix.data(), bMatrix.data(), 1, k, n);
+#endif
 }
 
 template <
@@ -206,9 +210,13 @@ PTO_INTERNAL void TGEMV_MX_IMPL(
     PTO_ASSERT(
         n >= 1 && n <= MMAD_MAX_SUPPORT_LENGTH,
         "ERROR: The range of valid bMatrixCol is [1, 4095]. bMatrixCol=%u, limit=%u.", n, MMAD_MAX_SUPPORT_LENGTH);
-
+#if defined(PTO_NPU_ARCH_A6) || defined(PTO_NPU_ARCH_A6R2)
+    TMatmulMx<Phase, TileRes, TileLeft, TileLeftScale, TileRight, TileRightScale, false, false, false>(
+        cOutMatrix.data(), aMatrix.data(), aScaleMatrix.data(), bMatrix.data(), bScaleMatrix.data(), 1, k, n);
+#else
     TMatmulMx<Phase, TileRes, TileLeft, TileRight, false, false, false>(
         cOutMatrix.data(), aMatrix.data(), bMatrix.data(), 1, k, n);
+#endif
 }
 
 template <
@@ -230,9 +238,14 @@ PTO_INTERNAL void TGEMV_MX_IMPL(
     PTO_ASSERT(
         n >= 1 && n <= MMAD_MAX_SUPPORT_LENGTH,
         "ERROR: The range of valid bMatrixCol is [1, 4095]. bMatrixCol=%u, limit=%u.", n, MMAD_MAX_SUPPORT_LENGTH);
-
+#if defined(PTO_NPU_ARCH_A6) || defined(PTO_NPU_ARCH_A6R2)
+    TMatmulMxBias<Phase, TileRes, TileLeft, TileLeftScale, TileRight, TileRightScale, true, false, false>(
+        cMatrix.data(), aMatrix.data(), aScaleMatrix.data(), bMatrix.data(), bScaleMatrix.data(), biasData.data(), 1, k,
+        n);
+#else
     TMatmulMxBias<Phase, TileRes, TileLeft, TileRight, true, false, false>(
         cMatrix.data(), aMatrix.data(), bMatrix.data(), biasData.data(), 1, k, n);
+#endif
 }
 
 } // namespace pto

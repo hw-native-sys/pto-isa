@@ -122,7 +122,7 @@ The HP scratch is a capacity-sized window over the `tmp` tile, $C = \max(\lfloor
 | `cmpMask` | `[128C, +maskF)` | packed compare bitmask, from `vcmp` until the `vsel` that consumes it |
 | `addrBuf` | `+8` | the full 64-bit `cmpMask` address, around each `set_cmpmask` |
 | `state` | `+64`, only when $C = 1$ | per-vector fallback state across the 11 iterations |
-| `comp` | `+640\,\min(C,8)$ | final-iteration compensated subtract (`HpFusedSub`), batched over $\min(C,8)$ vectors per call: 8-bit Veltkamp split of $b$, three 8-bit quotient digits, six exact partial products and the TwoSum reassembly of $k \cdot b$ |
+| `comp` | `+640\,\min(C,8)` | final-iteration compensated subtract (`HpFusedSub`), batched over $\min(C,8)$ vectors per call: 8-bit Veltkamp split of $b$, three 8-bit quotient digits, six exact partial products and the TwoSum reassembly of $k \cdot b$ |
 
 The quotient/temp sharing is safe because `k` dies at the `vmul` that reads it, and the post-pass probe is consumed by `vcmp` before the candidate write — every handoff is separated by a `pipe_barrier` (in-place `dst == src0` ops are the established A2/A3 idiom). The staged path keeps state in `dst`, so `state` never scales with $C$.
 

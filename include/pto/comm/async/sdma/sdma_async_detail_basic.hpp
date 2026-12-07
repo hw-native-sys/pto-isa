@@ -18,11 +18,8 @@ See LICENSE in the root of the software repository for the full text of the Lice
 #include <cstddef>
 #include <cstdint>
 
-// src/st compiles this header without the SIMT include path. Missing headers
-// keep the scalar SQE path; they are not a build error.
-#if defined(PTO_NPU_ARCH_A5) && defined(__CCE_AICORE_SUPPORT_SIMT__) && __has_include(<simt_api/device_functions.h>)
-#include <simt_api/device_functions.h>
-#include <simt_api/vector_functions.h>
+// Use CCE intrinsics to keep SDK SIMT atomic declarations out of the public headers.
+#if defined(PTO_NPU_ARCH_A5) && !defined(__DAV_CUBE__) && defined(__CCE_AICORE_SUPPORT_SIMT__)
 #define PTO_SDMA_SIMT_SQE 1
 #else
 #define PTO_SDMA_SIMT_SQE 0
@@ -198,18 +195,11 @@ __simt_callee__ AICORE PTO_INLINE void SdmaSimtStoreOneSqe(
     __gm__ uint64_t* sqeWords, uint32_t streamId, uint32_t taskId, uint32_t opcode, uint32_t length, uint64_t srcAddr,
     uint64_t dstAddr)
 {
-    const ulonglong4 header = make_ulonglong4(
-        SdmaSimtSqeWord(0U, streamId, taskId, opcode, length, srcAddr, dstAddr),
-        SdmaSimtSqeWord(1U, streamId, taskId, opcode, length, srcAddr, dstAddr),
-        SdmaSimtSqeWord(2U, streamId, taskId, opcode, length, srcAddr, dstAddr),
-        SdmaSimtSqeWord(3U, streamId, taskId, opcode, length, srcAddr, dstAddr));
-    const ulonglong4 payload = make_ulonglong4(
-        SdmaSimtSqeWord(4U, streamId, taskId, opcode, length, srcAddr, dstAddr),
-        SdmaSimtSqeWord(5U, streamId, taskId, opcode, length, srcAddr, dstAddr),
-        SdmaSimtSqeWord(6U, streamId, taskId, opcode, length, srcAddr, dstAddr),
-        SdmaSimtSqeWord(7U, streamId, taskId, opcode, length, srcAddr, dstAddr));
-    asc_stcg(reinterpret_cast<__gm__ ulonglong4*>(sqeWords), header);
-    asc_stcg(reinterpret_cast<__gm__ ulonglong4*>(sqeWords) + 1, payload);
+#pragma unroll
+    for (uint32_t word = 0U; word < kSdmaSimtSqeWordCount; ++word) {
+        const uint64_t value = SdmaSimtSqeWord(word, streamId, taskId, opcode, length, srcAddr, dstAddr);
+        __stg<ST_L2CacheType::L2_CACHE_HINT_NORMAL_FV, L1CacheType::NON_CACHEABLE>(sqeWords + word, value);
+    }
 }
 
 // One launch writes every data SQE. Lanes stride when iterNum exceeds the grid.

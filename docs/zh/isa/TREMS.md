@@ -117,7 +117,7 @@ post:      对每一行: HpPostS
 | `cmpMask` | `[128C, +maskF)` | 打包比较位掩码，从 `vcmp` 直到消费它的 `vsel` |
 | `addrBuf` | `+8` | `cmpMask` 的完整 64 位地址，伴随每次 `set_cmpmask` |
 | `state` | `+64`，仅 $C = 1$ | 逐向量回退跨 11 次迭代的状态 |
-| `comp` | `+640\,\min(C,8)$ | 末次迭代的补偿减法（`HpFusedSub`），按 $\min(C,8)$ 个向量分批：8 位 Veltkamp 拆分、三个 8 位商数字、六个精确部分积与 $k \cdot b$ 的 TwoSum 重组 |
+| `comp` | `+640\,\min(C,8)` | 末次迭代的补偿减法（`HpFusedSub`），按 $\min(C,8)$ 个向量分批：8 位 Veltkamp 拆分、三个 8 位商数字、六个精确部分积与 $k \cdot b$ 的 TwoSum 重组 |
 
 商/临时量共用是安全的：`k` 在读取它的 `vmul` 处即死亡，后处理的探测值在被 `vcmp` 消费后才被候选覆盖 —— 每次交接都以 `pipe_barrier` 分隔（原地 `dst == src0` 操作是 A2/A3 的既有习惯）。staged 路径的状态在 `dst` 中，`state` 绝不随 $C$ 增长。
 

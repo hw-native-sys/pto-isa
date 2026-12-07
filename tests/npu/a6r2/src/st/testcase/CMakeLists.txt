@@ -162,6 +162,7 @@ set(ALL_TESTCASES
     tadd
     tpushpop_c2v_maxtrack
     tquant_gmax
+    tmov_maxtrack
     tmatmul
     tmatmul_mx
     tmatmul_acc

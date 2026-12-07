@@ -14,7 +14,7 @@ grouped FFN、Combine 和 Unpermute 合并到一个 mixed-core kernel。当前�
 - Ascend950PR（A5，arch35 / DAV_3510 系列）
 - 工具链兼容别名 `Ascend910_9599`
 
-本项目固定使用 `dav-c310` 和 `PTO_NPU_ARCH_A5` 构建 mixed-core kernel。`Ascend910B` 属于 A3，不能作为本目录的 `--soc` 参数。
+本项目固定使用 `dav-c310` 和 `PTO_NPU_ARCH_A5` 构建 mixed-core kernel。`Ascend910B` 属于 A2，不能作为本目录的 `--soc` 参数。
 
 ## 多 server URMA 通信
 
@@ -305,7 +305,7 @@ bash run.sh --soc Ascend910_9599 --world-size 2 --first-device 2 --m 2048 --k 71
   --topk 8 --experts 16 --max-output-size 81940 --reuse-data
 ```
 
-该命令将 rank 0、1 映射到物理卡 2、3。上面的 `Ascend910_9599` 是 A5 工具链兼容别名，不是 A3 的
+该命令将 rank 0、1 映射到物理卡 2、3。上面的 `Ascend910_9599` 是 A5 工具链兼容别名，不是 A2 的
 `Ascend910B`。
 
 切换其它 `M` 档位时可保持两卡首验配置，例如：
