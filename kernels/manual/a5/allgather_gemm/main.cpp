@@ -177,7 +177,7 @@ static bool AllocateWindowResources(RankResources& r, int rank_id, int n_ranks)
         return false;
     }
     if (rank_id == 0) {
-        std::cout << "[INFO] HCCL window usage: guard=" << WINDOW_GUARD_BYTES << " input=" << r.inputShmemBytes
+        std::cout << "[INFO] HCCL window usage (bytes): guard=" << WINDOW_GUARD_BYTES << " input=" << r.inputShmemBytes
                   << " flags=" << r.chunkFlagWithSummarySize << " total=" << winOffset << " / "
                   << r.hcclTestCtx.hostCtx.winSize << std::endl;
     }
@@ -713,7 +713,7 @@ int main(int argc, char** argv)
     int n_ranks = args.n_ranks;
 
     if (n_ranks > MAX_RING_RANKS) {
-        std::cerr << "[ERROR] n_ranks exceeds MAX_RING_RANKS=" << MAX_RING_RANKS << std::endl;
+        std::cerr << "[ERROR] n_ranks=" << n_ranks << " exceeds MAX_RING_RANKS=" << MAX_RING_RANKS << std::endl;
         CommMpiFinalize();
         return 1;
     }

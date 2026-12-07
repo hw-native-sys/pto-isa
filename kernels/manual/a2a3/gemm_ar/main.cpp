@@ -443,7 +443,7 @@ private:
         }
         if (rankId == 0) {
             std::cout << "[INFO] HCCL MESH init OK" << " rankId=" << hostCtx.rankId << " rankNum=" << hostCtx.rankNum
-                      << " winSize=" << hostCtx.winSize << std::endl;
+                      << " winSize=" << hostCtx.winSize << " bytes" << std::endl;
         }
         return true;
     }
@@ -461,7 +461,8 @@ private:
         }
 
         if (head.rankSize == 0 || head.rankSize > HCCL_MAX_RANK_NUM) {
-            std::cerr << "[ERROR] Rank " << rankId << ": invalid rankSize=" << head.rankSize << std::endl;
+            std::cerr << "[ERROR] Rank " << rankId << ": invalid rankSize=" << head.rankSize << ", expected [1, "
+                      << HCCL_MAX_RANK_NUM << "]" << std::endl;
             return false;
         }
 
@@ -559,7 +560,7 @@ private:
 
         if (rankId == 0) {
             std::cout << "[INFO] HCCL RING init OK" << " rankId=" << hostCtx.rankId << " rankNum=" << hostCtx.rankNum
-                      << " winSize=" << hostCtx.winSize << std::endl;
+                      << " winSize=" << hostCtx.winSize << " bytes" << std::endl;
         }
         return true;
     }
@@ -820,9 +821,10 @@ static bool AllocDeviceBuffers(
     buf.signalMatrixSize = ((static_cast<size_t>(G_SIGNAL_TOTAL_SLOTS) * sizeof(int32_t) + 63) / 64) * 64;
 
     buf.gemm_output = nullptr;
-    aclrtMalloc(&buf.gemm_output, buf.outputSize, ACL_MEM_MALLOC_HUGE_FIRST);
+    const aclError allocRet = aclrtMalloc(&buf.gemm_output, buf.outputSize, ACL_MEM_MALLOC_HUGE_FIRST);
     if (!buf.gemm_output) {
-        std::cerr << "[ERROR] Rank " << rank_id << ": alloc failed\n";
+        std::cerr << "[ERROR] Rank " << rank_id << ": allocate gemm_output failed: size=" << buf.outputSize
+                  << " bytes, ret=" << allocRet << "\n";
         return false;
     }
 
@@ -831,7 +833,8 @@ static bool AllocDeviceBuffers(
     buf.reduced_output = WindowAlloc(windowBase, winOffset, buf.outputSize);
     buf.signal_matrix = WindowAlloc(windowBase, winOffset, buf.signalMatrixSize);
     if (winOffset > hctx.hostCtx.winSize) {
-        std::cerr << "[ERROR] Rank " << rank_id << ": HCCL window too small\n";
+        std::cerr << "[ERROR] Rank " << rank_id << ": HCCL window too small: required=" << winOffset
+                  << " bytes, capacity=" << hctx.hostCtx.winSize << " bytes\n";
         aclrtFree(buf.gemm_output);
         return false;
     }

@@ -173,11 +173,11 @@ static bool AllocateWindowResources(RankResources& r, int rank_id, int n_ranks)
     r.chunk_flag_shmem = WindowAlloc(localWinBase, winOffset, r.chunkFlagWithSummarySize);
     if (winOffset > r.hcclTestCtx.hostCtx.winSize) {
         std::cerr << "[ERROR] Rank " << rank_id << ": HCCL window too small! need=" << winOffset
-                  << " have=" << r.hcclTestCtx.hostCtx.winSize << std::endl;
+                  << " bytes have=" << r.hcclTestCtx.hostCtx.winSize << " bytes" << std::endl;
         return false;
     }
     if (rank_id == 0) {
-        std::cout << "[INFO] HCCL window usage: guard=" << WINDOW_GUARD_BYTES << " input=" << r.inputShmemBytes
+        std::cout << "[INFO] HCCL window usage (bytes): guard=" << WINDOW_GUARD_BYTES << " input=" << r.inputShmemBytes
                   << " flags=" << r.chunkFlagWithSummarySize << " total=" << winOffset << " / "
                   << r.hcclTestCtx.hostCtx.winSize << std::endl;
     }
@@ -561,8 +561,8 @@ static bool VerifyOutput(RankResources& r, const std::string& dataDir)
             is_ok = PtoTestCommon::ResultCmp(golden, valid_output.data(), 0.001f);
         }
     } else {
-        std::cerr << "[ERROR] Rank " << r.rank_id << ": golden.bin missing or size mismatch (expected " << goldenSize
-                  << " bytes); numerical verification not performed, treated as FAILED" << std::endl;
+        std::cerr << "[ERROR] Rank " << r.rank_id << ": " << golden_file << " missing or size mismatch (expected "
+                  << goldenSize << " bytes); numerical verification not performed, treated as FAILED" << std::endl;
     }
     aclrtFreeHost(output_host);
     return is_ok;
@@ -713,7 +713,7 @@ int main(int argc, char** argv)
     int n_ranks = args.n_ranks;
 
     if (n_ranks > MAX_RING_RANKS) {
-        std::cerr << "[ERROR] n_ranks exceeds MAX_RING_RANKS=" << MAX_RING_RANKS << std::endl;
+        std::cerr << "[ERROR] n_ranks=" << n_ranks << " exceeds MAX_RING_RANKS=" << MAX_RING_RANKS << std::endl;
         CommMpiFinalize();
         return 1;
     }

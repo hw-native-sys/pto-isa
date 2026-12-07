@@ -41,7 +41,7 @@ int main(int argc, char** argv)
 
     if (size < 2) {
         if (rank == 0) {
-            std::cerr << "[ERROR] Allgather requires at least 2 MPI ranks." << std::endl;
+            std::cerr << "[ERROR] Allgather requires at least 2 MPI ranks, got " << size << std::endl;
             std::cerr << "        Launch with: mpirun -n <N> ./allgather_demo" << std::endl;
         }
         CommMpiFinalize();

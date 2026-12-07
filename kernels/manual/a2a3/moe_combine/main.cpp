@@ -850,7 +850,7 @@ void PrintLayoutSummary(
     std::cout << "workspace_bytes=" << workspaceLayout.totalBytes << "\n";
     std::cout << "route_meta_bytes=" << routeMetaLayout.totalBytes << "\n";
     std::cout << "peer_window_bytes=" << peerWindowLayout.totalBytes << "\n";
-    std::cout << "HCCL_BUFFSIZE=" << hcclBuffSizeMb << std::endl;
+    std::cout << "HCCL_BUFFSIZE=" << hcclBuffSizeMb << " MiB" << std::endl;
 }
 
 void InitDeviceRuntime(
@@ -928,7 +928,7 @@ int RunIterations(
     measureTimings.reserve(args.runtime.iters);
     for (uint32_t iter = 0; iter < totalIterations; ++iter) {
         bool isWarmup = iter < args.runtime.warmup;
-        if (verbose && !isWarmup) {
+        if (verbose && !isWarmup && iter == args.runtime.warmup) {
             std::cout << "rank=" << state->rank << " iteration=" << (iter - args.runtime.warmup)
                       << " phase=measure begin" << std::endl;
         }
@@ -936,7 +936,7 @@ int RunIterations(
                 args, workspaceLayout, routeMetaLayout, peerWindowLayout, isWarmup, state, &measureTimings)) {
             return 0;
         }
-        if (verbose && !isWarmup) {
+        if (verbose && !isWarmup && iter + 1 == totalIterations) {
             std::cout << "rank=" << state->rank << " iteration=" << (iter - args.runtime.warmup)
                       << " phase=measure done" << std::endl;
         }

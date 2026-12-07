@@ -93,7 +93,10 @@ inline bool FillRingWindowsFromRemote(
 inline bool UploadRingDeviceCtx(CommContext& ctx, void* newDevMem, uint64_t deviceContextSize)
 {
     if (newDevMem == nullptr || deviceContextSize < sizeof(CommDeviceContext)) {
-        PTO_HOST_LOG_ERROR("DOMAIN", "[PTO-DOMAIN] RING external deviceCtx address or capacity is invalid");
+        PTO_HOST_LOG_ERROR(
+            "DOMAIN", "[PTO-DOMAIN] RING invalid external deviceCtx: address="
+                          << newDevMem << ", capacity=" << deviceContextSize << " bytes, require non-null address and "
+                          << sizeof(CommDeviceContext) << " bytes");
         return false;
     }
     aclError aRet = aclrtMemcpy(
@@ -113,8 +116,14 @@ inline bool InitRingWindow(CommContext& ctx, void* ctxPtr, void* deviceContextAd
     CommOpResParamHead head{};
     const size_t headOff = offsetof(CommOpResParam, localUsrRankId);
     aclError aRet = aclrtMemcpy(&head, sizeof(head), rawCtx + headOff, sizeof(head), ACL_MEMCPY_DEVICE_TO_HOST);
-    if (aRet != ACL_SUCCESS || head.rankSize == 0 || head.rankSize > kMaxRankNum) {
-        PTO_HOST_LOG_ERROR("DOMAIN", "[PTO-DOMAIN] RING read head failed or bad rankSize");
+    if (aRet != ACL_SUCCESS) {
+        PTO_HOST_LOG_ERROR("DOMAIN", "[PTO-DOMAIN] RING read head failed: ret=" << aRet);
+        return false;
+    }
+    if (head.rankSize == 0 || head.rankSize > kMaxRankNum) {
+        PTO_HOST_LOG_ERROR(
+            "DOMAIN",
+            "[PTO-DOMAIN] RING invalid rankSize=" << head.rankSize << ", expected [1, " << kMaxRankNum << "]");
         return false;
     }
     std::vector<RemoteResPtr> remoteResArr(head.rankSize);
@@ -147,13 +156,18 @@ inline bool AllocWindowByTiling(CommContext& ctx, void* deviceContextAddr, uint6
     CommTopo topoRet = static_cast<CommTopo>(0);
     hret = HcomGetL0TopoTypeEx(group, &topoRet, kCommIsNotSetDevice);
     if (hret != HCCL_SUCCESS) {
-        PTO_HOST_LOG_ERROR("DOMAIN", "[PTO-DOMAIN] HcomGetL0TopoTypeEx failed");
+        PTO_HOST_LOG_ERROR("DOMAIN", "[PTO-DOMAIN] HcomGetL0TopoTypeEx failed: ret=" << hret << ", group=" << group);
         return false;
     }
     HcclComm commHandle = nullptr;
     hret = HcomGetCommHandleByGroup(group, &commHandle);
-    if (hret != HCCL_SUCCESS || commHandle == nullptr) {
-        PTO_HOST_LOG_ERROR("DOMAIN", "[PTO-DOMAIN] HcomGetCommHandleByGroup failed");
+    if (hret != HCCL_SUCCESS) {
+        PTO_HOST_LOG_ERROR(
+            "DOMAIN", "[PTO-DOMAIN] HcomGetCommHandleByGroup failed: ret=" << hret << ", group=" << group);
+        return false;
+    }
+    if (commHandle == nullptr) {
+        PTO_HOST_LOG_ERROR("DOMAIN", "[PTO-DOMAIN] HcomGetCommHandleByGroup returned null handle: group=" << group);
         return false;
     }
     if (ctx.bootstrap == Bootstrap::Mpi) {
@@ -177,11 +191,14 @@ inline bool AllocWindowByTiling(CommContext& ctx, void* deviceContextAddr, uint6
 inline bool SetupUrmaDevBuf(const CommConfig& cfg, CommContext& ctx, void* symmetricAddr, uint64_t symmetricSize)
 {
     if (cfg.symBytes == 0) {
-        PTO_HOST_LOG_ERROR("DOMAIN", "[PTO-DOMAIN] URMA requires symBytes > 0");
+        PTO_HOST_LOG_ERROR("DOMAIN", "[PTO-DOMAIN] URMA symBytes=" << cfg.symBytes << " bytes, expected > 0 bytes");
         return false;
     }
     if (symmetricAddr == nullptr || symmetricSize < cfg.symBytes) {
-        PTO_HOST_LOG_ERROR("DOMAIN", "[PTO-DOMAIN] URMA external symmetric address or capacity is invalid");
+        PTO_HOST_LOG_ERROR(
+            "DOMAIN", "[PTO-DOMAIN] URMA invalid external symmetric memory: address="
+                          << (symmetricAddr == nullptr ? "null" : "non-null") << " (expected non-null), capacity="
+                          << symmetricSize << " bytes, required at least " << cfg.symBytes << " bytes");
         return false;
     }
     ctx.urmaDevBuf = symmetricAddr;

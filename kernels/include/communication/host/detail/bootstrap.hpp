@@ -37,13 +37,20 @@ inline bool ResolveDeviceId(const CommConfig& cfg, int& deviceId)
         return true;
     }
     if (cfg.rankId < 0 || cfg.rankNum <= 0) {
-        PTO_HOST_LOG_ERROR("DOMAIN", "[PTO-DOMAIN] bootstrap: invalid rankId/rankNum");
+        PTO_HOST_LOG_ERROR(
+            "DOMAIN", "[PTO-DOMAIN] bootstrap: rankId=" << cfg.rankId << ", rankNum=" << cfg.rankNum
+                                                        << ", expected rankId >= 0 and rankNum > 0");
         return false;
     }
     uint32_t devCount = 0;
     aclError aRet = aclrtGetDeviceCount(&devCount);
-    if (aRet != ACL_SUCCESS || devCount == 0) {
-        PTO_HOST_LOG_ERROR("DOMAIN", "[PTO-DOMAIN] aclrtGetDeviceCount failed or 0 devices");
+    if (aRet != ACL_SUCCESS) {
+        PTO_HOST_LOG_ERROR("DOMAIN", "[PTO-DOMAIN] aclrtGetDeviceCount failed: ret=" << aRet);
+        return false;
+    }
+    if (devCount == 0) {
+        PTO_HOST_LOG_ERROR(
+            "DOMAIN", "[PTO-DOMAIN] aclrtGetDeviceCount returned devCount=" << devCount << ", expected > 0");
         return false;
     }
     deviceId = cfg.rankId % static_cast<int>(devCount);
@@ -112,7 +119,9 @@ inline bool BootstrapMpi(const CommConfig& cfg, CommContext& ctx)
 inline bool BootstrapComm(const CommConfig& cfg, CommContext& ctx)
 {
     if (cfg.rankId < 0 || cfg.rankNum <= 0) {
-        PTO_HOST_LOG_ERROR("DOMAIN", "[PTO-DOMAIN] bootstrap: rankId/rankNum required");
+        PTO_HOST_LOG_ERROR(
+            "DOMAIN", "[PTO-DOMAIN] bootstrap: rankId=" << cfg.rankId << ", rankNum=" << cfg.rankNum
+                                                        << ", expected rankId >= 0 and rankNum > 0");
         return false;
     }
     if (!ResolveDeviceId(cfg, ctx.deviceId)) {

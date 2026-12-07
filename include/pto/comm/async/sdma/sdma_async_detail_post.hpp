@@ -586,7 +586,8 @@ PTO_INTERNAL AsyncEvent SdmaPostAsyncNotify(
         "SdmaPostAsyncNotify: source, destination and remote signal must not be null.");
     PTO_ASSERT(
         notifyOp == NotifyOp::Set || notifyOp == NotifyOp::AtomicAdd,
-        "SdmaPostAsyncNotify: notifyOp must be Set or AtomicAdd.");
+        "SdmaPostAsyncNotify: notifyOp=%u, expected Set=%u or AtomicAdd=%u.", static_cast<uint32_t>(notifyOp),
+        static_cast<uint32_t>(NotifyOp::Set), static_cast<uint32_t>(NotifyOp::AtomicAdd));
     if (recvBuffer == nullptr || sendBuffer == nullptr || remoteSignal == nullptr ||
         (notifyOp != NotifyOp::Set && notifyOp != NotifyOp::AtomicAdd)) {
         return {};

@@ -56,7 +56,7 @@ inline bool WorkspaceManager::Init(
     uint64_t workspaceSize, uint32_t qpNum)
 {
     if (HasOwnedResources() && !Finalize()) {
-        PTO_HOST_LOG_ERROR(
+        PTO_HOST_LOG_WARN(
             "RDMA", "[RoCE] previous session cleanup reported errors; continuing with a fresh HCOMM session");
     }
     if (qpNum == 0 || static_cast<uint64_t>(rankCount) * qpNum > UINT32_MAX) {
