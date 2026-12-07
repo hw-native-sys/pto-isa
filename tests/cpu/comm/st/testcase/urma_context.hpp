@@ -526,7 +526,7 @@ public:
     UrmaWorkspaceManager() = default;
     ~UrmaWorkspaceManager() { Finalize(); }
 
-    void Finalize() {}
+    void Finalize() { urmaInfoDevice_ = nullptr; }
 
     void* GetWorkspaceAddr() const { return urmaInfoDevice_; }
 
@@ -543,25 +543,27 @@ struct UrmaTestContext {
 
     bool Setup(int rank_id, int n_ranks, int n_devices, int first_device_id, int root_rank, size_t commBytesNeeded)
     {
-        if (n_devices <= 0 || n_ranks <= 0) {
+        if (n_devices <= 0 || n_ranks <= 0 || commBytesNeeded == 0U) {
             return false;
         }
-        deviceId = rank_id % n_devices + first_device_id;
-        if (commBytesNeeded > 0) {
-            devBuf = malloc(commBytesNeeded);
-            urmaMgr.urmaInfoDevice_ = devBuf;
-            return true;
+
+        void* newBuf = std::malloc(commBytesNeeded);
+        if (newBuf == nullptr) {
+            return false;
         }
-        return false;
+
+        Cleanup();
+        deviceId = rank_id % n_devices + first_device_id;
+        devBuf = newBuf;
+        urmaMgr.urmaInfoDevice_ = devBuf;
+        return true;
     }
 
     void Cleanup()
     {
         urmaMgr.Finalize();
-        if (devBuf) {
-            aclrtFree(devBuf);
-            devBuf = nullptr;
-        }
+        std::free(devBuf);
+        devBuf = nullptr;
     }
 };
 
