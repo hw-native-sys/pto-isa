@@ -22,6 +22,8 @@ See LICENSE in the root of the software repository for the full text of the Lice
 #include <unistd.h>
 #include <vector>
 
+#include "pto/comm/logger/host_log.hpp"
+
 #include "securec.h"
 #include "ready_queue.hpp"
 
@@ -327,14 +329,14 @@ static void PrintPerfReport(
 static bool AllocateResources(RankResources& r, int rank_id, int n_ranks, const HcclRootInfo* rootInfo)
 {
     if (n_ranks <= 0) {
-        std::cerr << "[ERROR] n_ranks must be positive, got " << n_ranks << std::endl;
+        PTO_HOST_LOG_ERROR("ALLGATHER_GEMM", "n_ranks must be positive, got " << n_ranks);
         return false;
     }
     r.rank_id = rank_id;
     r.n_ranks = n_ranks;
 
     if (!r.hcclTestCtx.Init(rank_id, n_ranks, n_ranks, 0, rootInfo)) {
-        std::cerr << "[ERROR] Rank " << rank_id << ": HCCL TestContext Init failed\n";
+        PTO_HOST_LOG_ERROR("ALLGATHER_GEMM", "Rank " << rank_id << ": HCCL TestContext Init failed");
         return false;
     }
 
@@ -354,7 +356,7 @@ static bool LoadInputData(RankResources& r, const std::string& dataDir)
     size_t b_file_size = 0;
 
     if (!PtoTestCommon::ReadFile(b_file, b_file_size, b_host.data(), r.bSize) || b_file_size != r.bSize) {
-        std::cerr << "[ERROR] Rank " << r.rank_id << ": B file mismatch: " << b_file << std::endl;
+        PTO_HOST_LOG_ERROR("ALLGATHER_GEMM", "Rank " << r.rank_id << ": B file mismatch: " << b_file);
         return false;
     }
 
@@ -366,7 +368,7 @@ static bool LoadInputData(RankResources& r, const std::string& dataDir)
                 a_file, a_file_size, r.fullInputHost.data() + static_cast<size_t>(src_rank) * local_elems,
                 r.aLocalSize) ||
             a_file_size != r.aLocalSize) {
-            std::cerr << "[ERROR] Rank " << r.rank_id << ": A file mismatch: " << a_file << std::endl;
+            PTO_HOST_LOG_ERROR("ALLGATHER_GEMM", "Rank " << r.rank_id << ": A file mismatch: " << a_file);
             return false;
         }
     }
@@ -553,7 +555,7 @@ static bool VerifyOutput(RankResources& r, const std::string& dataDir)
                     valid_output.data() + row * ORIG_N, ORIG_N * sizeof(float), output_host + row * G_N,
                     ORIG_N * sizeof(float));
                 if (ret != EOK) {
-                    std::cerr << "[ERROR] memcpy_s failed at row " << row << " with errno " << ret << std::endl;
+                    PTO_HOST_LOG_ERROR("ALLGATHER_GEMM", "memcpy_s failed at row " << row << " with errno " << ret);
                     aclrtFreeHost(output_host);
                     return false;
                 }
@@ -671,7 +673,7 @@ static bool InitAcl(int rank_id, int device_id)
     constexpr int kAclRepeatInit = 100002;
     aclError aRet = aclInit(nullptr);
     if (aRet != ACL_SUCCESS && static_cast<int>(aRet) != kAclRepeatInit) {
-        std::cerr << "[ERROR] Rank " << rank_id << ": aclInit failed: " << static_cast<int>(aRet) << std::endl;
+        PTO_HOST_LOG_ERROR("ALLGATHER_GEMM", "Rank " << rank_id << ": aclInit failed: " << static_cast<int>(aRet));
         return false;
     }
 
@@ -680,8 +682,9 @@ static bool InitAcl(int rank_id, int device_id)
 
     aRet = aclrtSetDevice(device_id);
     if (aRet != ACL_SUCCESS) {
-        std::cerr << "[ERROR] Rank " << rank_id << ": aclrtSetDevice(" << device_id
-                  << ") failed: " << static_cast<int>(aRet) << std::endl;
+        PTO_HOST_LOG_ERROR(
+            "ALLGATHER_GEMM",
+            "Rank " << rank_id << ": aclrtSetDevice(" << device_id << ") failed: " << static_cast<int>(aRet));
         return false;
     }
     return true;
@@ -705,7 +708,7 @@ static void PrintBanner(int n_ranks)
 int main(int argc, char** argv)
 {
     if (!CommMpiInit(&argc, &argv)) {
-        fprintf(stderr, "[FATAL] CommMpiInit failed. Launch with: mpirun -n <N> ./allgather_gemm\n");
+        PTO_HOST_LOG_ERROR("ALLGATHER_GEMM", "CommMpiInit failed. Launch with: mpirun -n <N> ./allgather_gemm");
         return 1;
     }
 
@@ -722,8 +725,9 @@ int main(int argc, char** argv)
     int mpiSize = CommMpiSize();
     if (mpiSize != n_ranks) {
         if (mpiRank == 0) {
-            std::cerr << "[ERROR] MPI world size (" << mpiSize << ") != expected N_RANKS (" << n_ranks
-                      << "). Launch with: mpirun -n " << n_ranks << " ./allgather_gemm" << std::endl;
+            PTO_HOST_LOG_ERROR(
+                "ALLGATHER_GEMM", "MPI world size (" << mpiSize << ") != expected N_RANKS (" << n_ranks
+                                                     << "). Launch with: mpirun -n " << n_ranks << " ./allgather_gemm");
         }
         CommMpiFinalize();
         return 1;
@@ -741,7 +745,7 @@ int main(int argc, char** argv)
     if (rank_id == 0) {
         HcclResult hret = HcclGetRootInfo(&rootInfo);
         if (hret != HCCL_SUCCESS) {
-            std::cerr << "[ERROR] HcclGetRootInfo failed: " << hret << std::endl;
+            PTO_HOST_LOG_ERROR("ALLGATHER_GEMM", "HcclGetRootInfo failed: " << hret);
             CommMpiFinalize();
             return 1;
         }
@@ -756,7 +760,7 @@ int main(int argc, char** argv)
     bool ok = RunAllGatherGemmPerRank(rank_id, n_ranks, &rootInfo, args.dataDir);
 
     if (rank_id == 0) {
-        std::cerr << "[FAILED] AllGather GEMM early init failure." << std::endl;
+        PTO_HOST_LOG_ERROR("ALLGATHER_GEMM", "AllGather GEMM early init failure.");
     }
 
     CommMpiFinalize();

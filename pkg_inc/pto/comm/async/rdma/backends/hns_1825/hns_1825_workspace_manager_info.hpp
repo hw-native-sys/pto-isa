@@ -340,7 +340,9 @@ inline bool WorkspaceManager::ValidateChannelEntity(const host::ChannelEntity& e
     if (entity.engine != COMM_ENGINE_AIV || entity.protocol != COMM_PROTOCOL_ROCE) {
         PTO_HOST_LOG_ERROR(
             "RDMA", "[RoCE] peer " << peer << " ChannelEntity has unexpected engine/protocol: "
-                                   << static_cast<int>(entity.engine) << "/" << static_cast<int>(entity.protocol));
+                                   << static_cast<int>(entity.engine) << "/" << static_cast<int>(entity.protocol)
+                                   << ", expected COMM_ENGINE_AIV=" << static_cast<int>(COMM_ENGINE_AIV)
+                                   << "/COMM_PROTOCOL_ROCE=" << static_cast<int>(COMM_PROTOCOL_ROCE));
         return false;
     }
     return true;

@@ -209,6 +209,7 @@ private:
         const std::vector<std::string>& peerIps, const std::vector<uint32_t>& peerPhyIds,
         const std::vector<uint64_t>& peerSymAddrs, void* symmetricAddr, uint64_t symmetricSize);
     void LogInitConfiguration() const;
+    bool InitializeResources();
     bool RunInitStage(bool (WorkspaceManager::*stage)(), const char* stageName);
 
     bool DestroyChannels();

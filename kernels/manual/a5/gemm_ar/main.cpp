@@ -1208,7 +1208,8 @@ static bool AllocDeviceBuffers(
     buf.reduced_output = WindowAlloc(windowBase, winOffset, buf.outputSize);
     buf.signal_matrix = WindowAlloc(windowBase, winOffset, buf.signalMatrixSize);
     if (winOffset > hctx.hostCtx.winSize) {
-        std::cerr << "[ERROR] Rank " << rank_id << ": HCCL window too small\n";
+        std::cerr << "[ERROR] Rank " << rank_id << ": HCCL window too small: required=" << winOffset
+                  << " bytes, capacity=" << hctx.hostCtx.winSize << " bytes\n";
         aclrtFree(buf.gemm_output);
         return false;
     }
@@ -1498,7 +1499,7 @@ static bool RunGemmAllReduce(
 
     aRet = aclrtSetDevice(device_id);
     if (aRet != ACL_SUCCESS) {
-        std::cerr << "[ERROR] Rank " << mpiRank << ": aclrtSetDevice(" << device_id << ") failed\n";
+        std::cerr << "[ERROR] Rank " << mpiRank << ": aclrtSetDevice(" << device_id << ") failed: ret=" << aRet << "\n";
         return false;
     }
 

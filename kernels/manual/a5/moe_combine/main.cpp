@@ -929,7 +929,7 @@ int RunIterations(
     measureTimings.reserve(args.runtime.iters);
     for (uint32_t iter = 0; iter < totalIterations; ++iter) {
         bool isWarmup = iter < args.runtime.warmup;
-        if (verbose && !isWarmup) {
+        if (verbose && !isWarmup && iter == args.runtime.warmup) {
             std::cout << "rank=" << state->rank << " iteration=" << (iter - args.runtime.warmup)
                       << " phase=measure begin" << std::endl;
         }

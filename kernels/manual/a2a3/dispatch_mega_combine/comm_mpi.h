@@ -16,6 +16,8 @@ See LICENSE in the root of the software repository for the full text of the Lice
 #include <dlfcn.h>
 #include <iostream>
 
+#include "pto/comm/logger/host_log.hpp"
+
 using MPI_Comm = int;
 #define COMM_MPI_COMM_WORLD ((MPI_Comm)0x44000000)
 using MPI_Datatype = int;
@@ -69,7 +71,7 @@ inline void* LoadMpiLibrary()
         }
     }
 
-    std::cerr << "[ERROR] Cannot find MPI library. Set MPI_LIB_PATH to libmpi.so path." << std::endl;
+    PTO_HOST_LOG_ERROR("MPI", "Cannot find MPI library. Set MPI_LIB_PATH to libmpi.so path.");
     return nullptr;
 }
 
