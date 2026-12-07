@@ -320,6 +320,13 @@ template <
     STPhase Phase = STPhase::Unspecified>
 PTO_INTERNAL void TMovCcToUb(DstTileData& dst, SrcTileData& src, uint16_t validRow, uint16_t validCol)
 {
+    if constexpr (mode == AccToVecMode::DualModeSplitM || mode == AccToVecMode::DualModeSplitN) {
+        static_assert(quantPre == QuantMode_t::NoQuant, "TMov L0C->UB: Quant is not support in dual Dst Mode.");
+        static_assert(reluMode == ReluPreMode::NoRelu, "TMov L0C->UB: ReluPre is not support in dual Dst Mode.");
+        static_assert(
+            !(!DstTileData::isRowMajor && DstTileData::SFractal == SLayout::NoneBox),
+            "TMov L0C->UB: NZ2DN is not support in dual Dst Mode.");
+    }
     if constexpr (is_conv_tile_v<DstTileData>) {
         static_assert(
             (mode == AccToVecMode::SingleModeVec0) || (mode == AccToVecMode::SingleModeVec1),

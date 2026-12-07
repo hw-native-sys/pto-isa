@@ -560,6 +560,13 @@ __tf__ PTO_INTERNAL void TExtractAccToVec(
     static_assert(
         mode == AccToVecMode::SingleModeVec0, "A6 L0C2UB TEXTRACT only supports AccToVecMode::SingleModeVec0.");
 #endif
+    if constexpr (mode == AccToVecMode::DualModeSplitM || mode == AccToVecMode::DualModeSplitN) {
+        static_assert(quantPre == QuantMode_t::NoQuant, "TExtract L0C->UB: Quant is not support in dual Dst Mode.");
+        static_assert(reluMode == ReluPreMode::NoRelu, "TExtract L0C->UB: ReluPre is not support in dual Dst Mode.");
+        static_assert(
+            !(!DstTileData::isRowMajor && DstTileData::SFractal == SLayout::NoneBox),
+            "TExtract L0C->UB: NZ2DN is not support in dual Dst Mode.");
+    }
     constexpr int32_t c0Size = BLOCK_BYTE_SIZE / sizeof(dstType);
     constexpr bool subBlockId = (mode == AccToVecMode::SingleModeVec1);
     constexpr uint8_t dualDstCtl = GetDualDstCtl<DstTileData, SrcTileData, mode, quantPre>();

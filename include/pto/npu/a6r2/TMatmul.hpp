@@ -287,8 +287,10 @@ PTO_INTERNAL void CheckA6R2MadDType()
         static_assert(
             (std::is_same_v<AType, half> && std::is_same_v<BType, half>) ||
                 (std::is_same_v<AType, half> && std::is_same_v<BType, float8_e4m3_t>) ||
+                (std::is_same_v<AType, half> && std::is_same_v<BType, float8_e5m2_t>) ||
                 (std::is_same_v<AType, half> && std::is_same_v<BType, int4b_t>) ||
                 (std::is_same_v<AType, bfloat16_t> && std::is_same_v<BType, float8_e4m3_t>) ||
+                (std::is_same_v<AType, bfloat16_t> && std::is_same_v<BType, float8_e5m2_t>) ||
                 (std::is_same_v<AType, bfloat16_t> && std::is_same_v<BType, int4b_t>) ||
                 (std::is_same_v<AType, bfloat16_t> && std::is_same_v<BType, int8_t>) ||
                 (std::is_same_v<AType, half> && std::is_same_v<BType, int8_t>) ||
@@ -299,9 +301,10 @@ PTO_INTERNAL void CheckA6R2MadDType()
                 (std::is_same_v<AType, float8_e5m2_t> && std::is_same_v<BType, float8_e4m3_t>) ||
                 (std::is_same_v<AType, float8_e5m2_t> && std::is_same_v<BType, float8_e5m2_t>) ||
                 (std::is_same_v<AType, hifloat8_t> && std::is_same_v<BType, hifloat8_t>),
-            "For A6 float accumulation, supported input pairs include halfxhalf (MMAD.f16f32), "
-            "halfxfloat8_e4m3_t (MMAD.f16e4m3), bfloat16xfloat8_e4m3_t (MMAD.bf16e4m3), "
-            "halfxint4b_t (MMAD.f16s4), bfloat16xint4b_t (MMAD.bf16s4), "
+            "For A6R2 float accumulation, supported input pairs include halfxhalf (MMAD.f16f32), "
+            "halfxfloat8_e4m3_t (MMAD.f16e4m3), halfxfloat8_e5m2_t (MMAD.f16e5m2), bfloat16xfloat8_e4m3_t "
+            "(MMAD.bf16e4m3), "
+            "bfloat16xfloat8_e5m2_t (MMAD.bf16e5m2), halfxint4b_t (MMAD.f16s4), bfloat16xint4b_t (MMAD.bf16s4), "
             "halfxint8 (MMAD.f16s8), bfloat16xint8 (MMAD.bf16s8), bfloat16xbfloat16, floatxfloat, "
             "selected fp8 pairs, and hifloat8xhifloat8.");
     }
