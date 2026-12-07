@@ -970,20 +970,43 @@ static bool RunGemmAllReducePerRank(
 {
     int status = 0;
     aclrtStream computeStream = nullptr, commStream = nullptr;
-    status |= aclrtCreateStream(&computeStream);
-    status |= aclrtCreateStream(&commStream);
-
     rtStream_t hcclStream = nullptr;
-    rtStreamCreate(&hcclStream, RT_STREAM_PRIORITY_DEFAULT);
+
+    // Destroy in reverse order of creation; safe on any partially created set.
+    auto destroyStreams = [&]() {
+        if (hcclStream != nullptr) {
+            rtStreamDestroy(hcclStream);
+            hcclStream = nullptr;
+        }
+        if (commStream != nullptr) {
+            status |= aclrtDestroyStream(commStream);
+            commStream = nullptr;
+        }
+        if (computeStream != nullptr) {
+            status |= aclrtDestroyStream(computeStream);
+            computeStream = nullptr;
+        }
+    };
+
+    if (aclrtCreateStream(&computeStream) != ACL_SUCCESS || aclrtCreateStream(&commStream) != ACL_SUCCESS ||
+        rtStreamCreate(&hcclStream, RT_STREAM_PRIORITY_DEFAULT) != 0) {
+        std::cerr << "[ERROR] Rank " << rank_id << ": stream creation failed!\n";
+        destroyStreams();
+        return false;
+    }
 
     GemmHcclContext hctx;
     if (!hctx.Init(rank_id, n_ranks, device_id, rootInfo, hcclStream)) {
         std::cerr << "[ERROR] Rank " << rank_id << ": HCCL init failed!\n";
+        hctx.Finalize();
+        destroyStreams();
         return false;
     }
 
     DeviceBuffers buf{};
     if (!AllocDeviceBuffers(buf, hctx, rank_id, a_data, a_bytes, b_data, b_bytes, commStream)) {
+        hctx.Finalize();
+        destroyStreams();
         return false;
     }
 
@@ -1005,10 +1028,7 @@ static bool RunGemmAllReducePerRank(
 
     FreeDeviceBuffers(buf);
     hctx.Finalize();
-    if (hcclStream)
-        rtStreamDestroy(hcclStream);
-    status |= aclrtDestroyStream(computeStream);
-    status |= aclrtDestroyStream(commStream);
+    destroyStreams();
     return (status == 0) && is_ok;
 }
 
