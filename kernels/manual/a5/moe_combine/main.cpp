@@ -26,6 +26,8 @@ See LICENSE in the root of the software repository for the full text of the Lice
 #include <string>
 #include <vector>
 
+#include "pto/comm/logger/host_log.hpp"
+
 #include "acl/acl.h"
 
 namespace moe_combine {
@@ -695,15 +697,14 @@ void DumpAndCheckCombineReturn(
 
 void PrintCombineCompletionLogs(const MoeCombineArgs& args, RuntimeState* state)
 {
-    bool verbose = VerboseRuntimeLogs(args);
-    if (verbose && args.runtime.combineReturnOnly != 0) {
-        std::cout << "rank=" << state->rank << " combine_return_done" << std::endl;
-        std::cout << "rank=" << state->rank << " combine_wait_done peers=" << args.shape.ep << std::endl;
-    } else if (verbose) {
-        std::cout << "rank=" << state->rank << " combine_return_done" << std::endl;
-        std::cout << "rank=" << state->rank << " combine_wait_done peers=" << args.shape.ep << std::endl;
-        std::cout << "rank=" << state->rank << " restore_done" << std::endl;
+    if (!VerboseRuntimeLogs(args)) {
+        return;
     }
+    const bool combineReturnOnly = args.runtime.combineReturnOnly != 0;
+    PTO_HOST_LOG_INFO(
+        "MOE_COMBINE", "rank=" << state->rank << " mode=" << (combineReturnOnly ? "combine_return_only" : "restore")
+                               << " combine_return_done combine_wait_done peers=" << args.shape.ep
+                               << (combineReturnOnly ? "" : " restore_done"));
 }
 
 void RunCombine(const MoeCombineArgs& args, const PeerWindowLayout& peerWindowLayout, RuntimeState* state)

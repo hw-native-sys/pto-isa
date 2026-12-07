@@ -170,7 +170,8 @@ inline bool CollectPeerLinks(HcclComm comm, uint32_t layer, uint32_t src, uint32
     CommLink* linkList = nullptr;
     if (HcclRankGraphGetLinks(comm, layer, src, dst, &linkList, &linkNum) != HCCL_SUCCESS) {
         PTO_HOST_LOG_ERROR(
-            "URMA", "HcclRankGraphGetLinks layer=" << layer << " src=" << src << " dst=" << dst << " failed");
+            "URMA",
+            "CollectPeerLinks: HcclRankGraphGetLinks layer=" << layer << " src=" << src << " dst=" << dst << " failed");
         return false;
     }
     for (uint32_t i = 0; i < linkNum; ++i) {
@@ -194,7 +195,8 @@ inline bool CollectUbLinks(HcclComm comm, uint32_t layer, uint32_t src, uint32_t
     CommLink* linkList = nullptr;
     if (HcclRankGraphGetLinks(comm, layer, src, dst, &linkList, &linkNum) != HCCL_SUCCESS) {
         PTO_HOST_LOG_ERROR(
-            "URMA", "HcclRankGraphGetLinks layer=" << layer << " src=" << src << " dst=" << dst << " failed");
+            "URMA",
+            "CollectUbLinks: HcclRankGraphGetLinks layer=" << layer << " src=" << src << " dst=" << dst << " failed");
         return false;
     }
     for (uint32_t i = 0; i < linkNum; ++i) {
