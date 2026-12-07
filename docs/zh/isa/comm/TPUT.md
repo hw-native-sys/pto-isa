@@ -59,6 +59,15 @@ PTO_INST RecordEvent TPUT(GlobalDstData &dstGlobalData, GlobalSrcData &srcGlobal
                           TileData &stagingTileData, AtomicType atomicType, WaitEvents&... events);
 ```
 
+### CCU
+
+```cpp
+template <CollEngine Engine, typename Dst, typename Src, typename... Events>
+PTO_INST RecordEvent TPUT(Dst& dst, Src& src, CcuExecContext& ctx, uint32_t peer, Events&... events);
+```
+
+A5 上用 `TPUT<CollEngine::CCU>` 将本卡 `src` 写到 `peer` 的 `dst`，完成后返回，失败时触发设备错误。见 [CCU 传输要求](TPUT_ASYNC.md#ccu)。
+
 ## 约束
 
 - **类型约束**：

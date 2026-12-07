@@ -62,6 +62,17 @@ PTO_INST AsyncEvent TPUT_ASYNC_NOTIFY(GlobalDstData &dstGlobalData,
 `AsyncEvent` 的等待接口为 `Wait(session)`，因此不能作为 `events` 参数传入，应在调用前使用对应Session
 显式等待。
 
+### CCU
+
+```cpp
+template <CollEngine Engine, typename Dst, typename Src, typename... Events>
+PTO_INST CcuEvent TPUT_ASYNC_NOTIFY(
+    Dst& dst, Src& src, Signal& signal, int32_t value, NotifyOp op, CcuExecContext& ctx,
+    uint32_t peer, Events&... events);
+```
+
+A5 上用 `TPUT_ASYNC_NOTIFY<CollEngine::CCU>`，满足 [Put 的传输要求](TPUT_ASYNC.md#ccu)。传 `NotifyOp::Set`，使用同一对端的独立 [信号槽](TNOTIFY.md#ccu)。接收端看到信号后可读 `dst`，读完后发送端才可复用它。
+
 ## 参数说明
 
 | 参数 | 说明 |

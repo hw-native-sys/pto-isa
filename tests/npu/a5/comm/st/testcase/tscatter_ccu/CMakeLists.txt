@@ -3,4 +3,4 @@
 # Licensed under CANN Open Software License Agreement Version 2.0.
 # --------------------------------------------------------------------------------
 
-pto_comm_ccu_st(tscatter_ccu)
+pto_comm_ccu_collective_st(tscatter_ccu)

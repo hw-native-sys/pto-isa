@@ -14,6 +14,7 @@ See LICENSE in the root of the software repository for the full text of the Lice
 // CCU backend types — POD structs shared between host and AIV code.
 // Safe to include from both g++ and bisheng compilation units.
 
+#include <cstddef>
 #include <cstdint>
 
 namespace pto {
@@ -36,11 +37,33 @@ static_assert(sizeof(CcuGateDescriptor) == 24, "CcuGateDescriptor ABI size chang
 static_assert(alignof(CcuGateDescriptor) == 8, "CcuGateDescriptor must be 8-byte aligned");
 
 constexpr uint32_t CCU_GATE_MASK = 1u << 0;
-constexpr uint32_t CCU_DONE_MASK = 1u << 0;
 
-constexpr const char* CCU_GATE_ENV = "HCCL_PTO_GATE_REDUCE";
+// State addresses are aligned and collective sequence values fit in 32 bits.
+inline constexpr uint64_t kCcuP2pContextTag = 1;
+inline constexpr uint64_t kCcuP2pSequenceTag = uint64_t{1} << 63;
 
 } // namespace ccu
+
+struct CcuExecContext {
+    uint64_t stateVA{0};
+};
+
+struct CcuEvent {
+    // Finish reading the event before its completion record is reused or freed.
+    uint64_t recordVA{0};
+    uint64_t seq{0};
+
+#ifdef PTO_INTERNAL
+    PTO_INTERNAL bool valid() const { return recordVA != 0 && seq != 0; }
+    PTO_INTERNAL bool Wait() const;
+#else
+    bool valid() const { return recordVA != 0 && seq != 0; }
+    bool Wait() const;
+#endif
+};
+static_assert(sizeof(CcuExecContext) == sizeof(uint64_t));
+static_assert(sizeof(CcuEvent) == 2 * sizeof(uint64_t));
+
 } // namespace comm
 } // namespace pto
 

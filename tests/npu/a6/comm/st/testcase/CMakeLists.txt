@@ -207,7 +207,7 @@ function(pto_comm_ccu_st NAME)
     # --- host (main.cc, extra: hccl + hcomm CCU headers) ---
     # Probe hcomm CCU include directory
     find_path(_HCOMM_CCU_PROBE
-        NAMES hcomm/ccu/ccu_kernel.h
+        NAMES hcomm/ccu/ccu_primitives.hpp
         PATHS
             ${ASCEND_HOME_PATH}/pkg_inc
             ${ASCEND_HOME_PATH}/include
@@ -216,14 +216,8 @@ function(pto_comm_ccu_st NAME)
     )
 
     add_executable(${NAME} main.cc)
-    # libhcomm.so / libhccl.so ship pre-C++11 std ABI (no `_ZNSt7__cxx11`
-    # symbols).  HcclCcuKernelRegister takes a CcuKernelArg* with an embedded
-    # std::vector<ChannelHandle>; if the caller uses the new ABI the layout
-    # mismatch corrupts ref counters and segfaults in
-    # __gnu_cxx::__exchange_and_add.  Force old ABI here.  The matching
-    # old-ABI gtest is provided by the `ccu_gtest` imported target (see
-    # CCU_GTEST_ROOT discovery above this function).  Do NOT use conda /
-    # system `GTest::gtest`, which is built with the new ABI.
+    target_compile_definitions(${NAME} PRIVATE PTO_CCU_TRIGGER_ST)
+    # Match the pre-C++11 ABI of the CANN libraries and CCU GTest.
     target_compile_options(${NAME} PRIVATE ${CMAKE_CPP_COMPILE_OPTIONS}
         -Wno-non-c-typedef-for-linkage -Wno-braced-scalar-init
         -D_GLIBCXX_USE_CXX11_ABI=0)
@@ -232,6 +226,9 @@ function(pto_comm_ccu_st NAME)
         ${PROJECT_SOURCE_DIR}/../../../../../../include
         ${PROJECT_SOURCE_DIR}/../../../../../common
         ${_HCOMM_CCU_PROBE}
+        ${_HCOMM_CCU_PROBE}/hcomm/ccu
+        ${PTO_TOOLKIT_DIR}/pkg_inc
+        ${PTO_TOOLKIT_DIR}/pkg_inc/hcomm/ccu
     )
     target_link_directories(${NAME} PUBLIC
         ${ASCEND_HOME_PATH}/lib64

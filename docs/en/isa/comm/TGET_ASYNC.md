@@ -54,12 +54,20 @@ PTO_INST AsyncEvent TGET_ASYNC(GlobalDstData &dstGlobalData, GlobalSrcData &srcG
 
 `AsyncSession` is an engine-agnostic session object. Build once with
 `BuildAsyncSession<engine>()`, then pass to all async calls and event waits.
-The template `engine` parameter selects the DMA backend at compile time, making the
-code forward-compatible with future engines (CCU, etc.).
+The template `engine` parameter selects the DMA backend at compile time.
 
 `events` is a possibly empty variadic list; each event must expose a no-argument `Wait()`, and the
 instruction waits on them in order before issuing the transfer. `AsyncEvent` uses `Wait(session)` and
 cannot be passed as one of `events`.
+
+### CCU
+
+```cpp
+template <CollEngine Engine, typename Dst, typename Src, typename... Events>
+PTO_INST CcuEvent TGET_ASYNC(Dst& dst, Src& src, CcuExecContext& ctx, uint32_t peer, Events&... events);
+```
+
+On A5, `TGET_ASYNC<CollEngine::CCU>` reads `src` on `peer` into local `dst`. See [CCU transfer requirements](TPUT_ASYNC.md#ccu).
 
 ## AsyncSession Construction
 

@@ -54,7 +54,15 @@ PTO_INST RecordEvent TREDUCE(ParallelGroupType &parallelGroup, GlobalDstData &ds
                               ReduceOp op, Args&... args);
 ```
 
-当 `engine == CollEngine::CCU` 时，可变参数的第一个参数必须是包含CKE slot虚拟地址和gate mask的 `CcuTriggerContext`。AIV kernel触发CKE gate，实际的reduce数据路径在CCU引擎上执行。
+### CCU
+
+```cpp
+template <CollEngine Engine, typename Gm, typename... Events>
+PTO_INST CcuEvent TREDUCE(
+    ParallelGroup<Gm>& input, ParallelGroup<Gm>& output, ReduceOp op, CcuExecContext& ctx, Events&... events);
+```
+
+A5 异步重载使用 `<CollEngine::CCU>` 和 `CcuExecContext`，Host 注册 `ccu::CcuReduceKernel<HCCL_REDUCE_SUM, Root>`。带 Tile 的重载将 `CcuTriggerContext` 作为首个可变参数。见 [A5 CCU 用法](#a5-ccu)。
 
 ## 约束
 
@@ -72,9 +80,17 @@ PTO_INST RecordEvent TREDUCE(ParallelGroupType &parallelGroup, GlobalDstData &ds
     - 若 `TileData` 具有静态 `ValidRow`，则 `GetShape(DIM_3)` 必须能被 `ValidRow` 整除。如需支持不足一行的情况，请使用 `DYNAMIC` ValidRow的Tile。
     - 若 `TileData` 具有静态 `ValidCol`，则 `GetShape(DIM_4)` 必须能被 `ValidCol` 整除。如需支持不足一列的情况，请使用 `DYNAMIC` ValidCol的Tile。
 
-> **CCU路径**：与AIV路径（仅根节点调用 `TREDUCE`）不同，CCU路径要求所有rank通过宿主侧 `HcclCcuKernelRegister` / `HcclCcuKernelLaunch` 注册并启动CCU kernel。完整示例参见 `tests/npu/a5/comm/st/testcase/treduce_ccu/`。
-
 ## 示例
+
+### A5 CCU
+
+Host 启动后，把 `mission.Context()` 作为 `ctx` 传给 AIV。
+
+```cpp
+auto event = TREDUCE<CollEngine::CCU>(input, output, ReduceOp::Sum, ctx);
+```
+
+各 rank 按相同顺序调用，`workItemCount` 为每个 rank 的调用次数。Host 用法见 [A5 CCU 用例](../../../../tests/npu/a5/comm/st/testcase/treduce_ccu/)。
 
 ### 基础求和归约
 

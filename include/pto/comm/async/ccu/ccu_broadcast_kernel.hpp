@@ -4,130 +4,69 @@ This program is free software, you can redistribute it and/or modify it under th
 CANN Open Software License Agreement Version 2.0 (the "License").
 Please refer to the License for details. You may not use this file except in compliance with the License.
 THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
-INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY OR FITNESS FOR A PARTICULAR PURPOSE.
 See LICENSE in the root of the software repository for the full text of the License.
 */
 
 #ifndef PTO_COMM_ASYNC_CCU_CCU_BROADCAST_KERNEL_HPP
 #define PTO_COMM_ASYNC_CCU_CCU_BROADCAST_KERNEL_HPP
 
-// Host-only header — must NOT be included from device (bisheng -xcce) code.
 #if defined(__CCE_KT_TEST__)
 #error "ccu_broadcast_kernel.hpp is a host-only header and cannot be included in device code."
 #endif
 
-// CCU-native Gated Broadcast kernel — header-only.
-//
-// The broadcast data path is built from CcuRep primitives:
-//   WriteNb (root → each peer) + LocalCopyNb (root → self)
-// Non-root ranks participate only in pre/post sync.
-//
-// Dependencies: hcomm pkg_inc only (libhcomm.so). No hccl dependency.
+#include "pto/comm/async/ccu/ccu_collective_common.hpp"
 
-#include <cstdint>
-#include <vector>
+namespace pto::comm::ccu {
 
-#include "hcomm/ccu/ccu_kernel.h"
-#include "hcomm/ccu/ccu_kernel_arg.h"
-#include "hcomm/ccu/ccu_kernel_signature.h"
-#include "hcomm/ccu/ccu_task_arg_v1.h"
-
-#include "pto/comm/async/ccu/ccu_mesh_common.hpp"
-
-namespace pto {
-namespace comm {
-namespace ccu {
-
-// ============================================================================
-// Kernel argument types
-// ============================================================================
-
-struct CcuBroadcastKernelArg : public CcuRootedKernelArgBase {
-    using CcuRootedKernelArgBase::CcuRootedKernelArgBase;
-
-protected:
-    const char* SignatureName() const override { return "pto::comm::ccu::CcuBroadcastKernelArg::v1"; }
-};
-
-static constexpr uint32_t kMaxBroadcastRanks = kMaxCcuMeshRanks;
-
-using CcuBroadcastTaskArg = CcuMeshTaskArg;
-
-// ============================================================================
-// Kernel implementation (detail)
-// ============================================================================
-
-namespace detail {
-
-class CcuBroadcastMesh1D : public CcuRootedMeshKernelBase<CcuBroadcastMesh1D, CcuBroadcastKernelArg> {
+class CcuBroadcastOp {
 public:
-    using Base = CcuRootedMeshKernelBase<CcuBroadcastMesh1D, CcuBroadcastKernelArg>;
-    static constexpr const char* kTraceName = "CCU_BROADCAST";
+    static constexpr const char* kName = "TBroadcast";
     static constexpr bool kUsePreSync = false;
-    static constexpr uint32_t kCkeIdx = 0;
-    static constexpr uint32_t kPostSyncId = 3;
 
-    using Base::Base;
-    ~CcuBroadcastMesh1D() override = default;
+    explicit CcuBroadcastOp(const CcuBroadcastStageArg& arg)
+        : rankId_(arg.rankId),
+          rankSize_(arg.rankSize),
+          rootId_(arg.rootId),
+          impl_(
+              arg.rankSize, CcuGmSourceStep(arg.rankId),
+              CcuPublishStep(
+                  arg.rankId, arg.rankSize, /*toPeers=*/true,
+                  /*selfCopy=*/!detail::EnvFlagEnabled("PTO_CCU_BCAST_SKIP_SELF_COPY")))
+    {}
+
+    HcclResult Init(uint32_t parallelChunks, uint32_t chunkBytes, CcuLoopGroupResourcePool& sharedResources)
+    {
+        if (!detail::ValidRootedArg(rankId_, rankSize_, rootId_)) {
+            return HcclResult::HCCL_E_PARA;
+        }
+        return impl_.Init(parallelChunks, chunkBytes, sharedResources);
+    }
+
+    void Emit(CcuStageRuntimeVars& sv, const std::vector<ChannelHandle>& channels) { impl_.Emit(sv, channels); }
+
+    CcuMsChunkSink MakeMsChunkSink(CcuStageRuntimeVars& sv, const std::vector<ChannelHandle>&)
+    {
+        auto stables = std::make_shared<CcuSliceStables>(BindSliceStables(sv, rankSize_));
+        CcuPublishStep* publisher = &impl_.GetPublisher();
+        CcuMsChunkSink sink;
+        sink.readsPeers = publisher->ReadsPeers();
+        sink.bind = [publisher, stables](uint32_t slot, const accu::Variable& offset) {
+            publisher->Bind(slot, *stables, offset);
+        };
+        sink.publish = [publisher](const CcuLane& lane, uint32_t slot, const CcuChunkValue& value) {
+            publisher->Emit(lane, slot, value);
+        };
+        return sink;
+    }
 
 private:
-    friend Base;
-
-    inline HcclResult InitDataPathResources()
-    {
-        srcAddr_ = CreateLocalAddr();
-        localDstAddr_ = CreateLocalAddr();
-        for (uint32_t i = 0; i + 1 < rankSize_; i++) {
-            dstAddrs_.push_back(CreateRemoteAddr());
-        }
-        return HcclResult::HCCL_SUCCESS;
-    }
-
-    inline void DoDataPath()
-    {
-        srcAddr_.addr = input_[rankId_];
-        srcAddr_.token = token_[rankId_];
-
-        uint32_t chIdx = 0;
-        for (uint32_t r = 0; r < rankSize_; r++) {
-            if (r != rootId_) {
-                dstAddrs_[chIdx].addr = output_[r];
-                dstAddrs_[chIdx].token = token_[r];
-                opEvent_.SetMask(1u << chIdx);
-                (void)WriteNb(ownChannels_[chIdx], dstAddrs_[chIdx], srcAddr_, lengthVar_, opEvent_);
-                chIdx++;
-            }
-        }
-
-        localDstAddr_.addr = output_[rankId_];
-        localDstAddr_.token = token_[rankId_];
-        opEvent_.SetMask(1u << chIdx);
-        LocalCopyNb(localDstAddr_, srcAddr_, lengthVar_, opEvent_);
-
-        opEvent_.SetMask((1u << (chIdx + 1)) - 1);
-        WaitEvent(opEvent_);
-
-        Trace("bcast", "DoBroadcast done");
-    }
-
-    hcomm::CcuRep::LocalAddr srcAddr_;
-    std::vector<hcomm::CcuRep::RemoteAddr> dstAddrs_;
-    hcomm::CcuRep::LocalAddr localDstAddr_;
+    uint32_t rankId_{0};
+    uint32_t rankSize_{1};
+    uint32_t rootId_{0};
+    CcuComposedOp<CcuGmSourceStep, CcuPublishStep> impl_;
 };
 
-} // namespace detail
-
-// ============================================================================
-// Public factory
-// ============================================================================
-
-inline hcomm::KernelCreator MakeCcuBroadcastCreator()
-{
-    return detail::MakeCcuMeshCreator<detail::CcuBroadcastMesh1D>();
-}
-
-} // namespace ccu
-} // namespace comm
-} // namespace pto
+} // namespace pto::comm::ccu
 
 #endif // PTO_COMM_ASYNC_CCU_CCU_BROADCAST_KERNEL_HPP

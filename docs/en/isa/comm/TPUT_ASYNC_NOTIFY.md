@@ -64,6 +64,17 @@ the global tensors.
 waits for the events before starting the payload transfer. `AsyncEvent` provides `Wait(session)` instead of a
 zero-argument `Wait()`, so it cannot be passed as an `events` argument and must be waited explicitly with its session.
 
+### CCU
+
+```cpp
+template <CollEngine Engine, typename Dst, typename Src, typename... Events>
+PTO_INST CcuEvent TPUT_ASYNC_NOTIFY(
+    Dst& dst, Src& src, Signal& signal, int32_t value, NotifyOp op, CcuExecContext& ctx,
+    uint32_t peer, Events&... events);
+```
+
+On A5, `TPUT_ASYNC_NOTIFY<CollEngine::CCU>` uses the same [transfer requirements](TPUT_ASYNC.md#ccu) as Put. Pass `NotifyOp::Set` and a separate [signal slot](TNOTIFY.md#ccu) on the same peer. The receiver can read `dst` after the signal changes. Reuse `dst` after the receiver finishes reading it.
+
 ## Parameters
 
 | Parameter | Description |

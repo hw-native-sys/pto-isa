@@ -42,6 +42,15 @@ template <typename GlobalSignalData, typename... WaitEvents>
 PTO_INST void TWAIT(GlobalSignalData &signalData, int32_t cmpValue, WaitCmp cmp, WaitEvents&... events);
 ```
 
+### CCU
+
+```cpp
+template <CollEngine Engine, typename... Events>
+PTO_INST void TWAIT(Signal& signal, int32_t value, WaitCmp cmp, CcuExecContext& ctx, Events&... events);
+```
+
+A5 上用 `TWAIT<CollEngine::CCU>` 等待本卡 [信号槽](TNOTIFY.md#ccu)，支持 `WaitCmp::EQ` 和 `WaitCmp::NE`。写信号的操作须能独立推进。提交失败或等待超时会触发设备错误。
+
 ## 约束
 
 - **类型约束**：
@@ -63,6 +72,10 @@ PTO_INST void TWAIT(GlobalSignalData &signalData, int32_t cmpValue, WaitCmp cmp,
   | `LE` | `signal <= cmpValue` |
 
 ## 示例
+
+### 等待 CCU 完成信号
+
+提交成功后，用 `event.recordVA` 构造 `Signal`。用 AIV `TWAIT` 等待，或用 AIV `TTEST` 查询。单请求的状态用 `WaitCmp::NE` 比较 `0`。集合完成计数用 `WaitCmp::GE` 比较 `static_cast<int32_t>(event.seq)`，序号须能用正的 `int32_t` 表示。
 
 ### 等待单个信号
 

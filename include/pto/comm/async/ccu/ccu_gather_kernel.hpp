@@ -4,162 +4,101 @@ This program is free software, you can redistribute it and/or modify it under th
 CANN Open Software License Agreement Version 2.0 (the "License").
 Please refer to the License for details. You may not use this file except in compliance with the License.
 THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
-INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY OR FITNESS FOR A PARTICULAR PURPOSE.
 See LICENSE in the root of the software repository for the full text of the License.
 */
 
 #ifndef PTO_COMM_ASYNC_CCU_CCU_GATHER_KERNEL_HPP
 #define PTO_COMM_ASYNC_CCU_CCU_GATHER_KERNEL_HPP
 
-// Host-only header — must NOT be included from device (bisheng -xcce) code.
 #if defined(__CCE_KT_TEST__)
 #error "ccu_gather_kernel.hpp is a host-only header and cannot be included in device code."
 #endif
 
-// CCU-native Gated Gather kernel — header-only.
-//
-// The gather data path is built from CcuRep primitives:
-//   ReadNb → LocalCopyNb (no reduce stage)
-// Root reads each peer's input into CcuBufs, then copies them
-// to the correct output offsets (concatenation).
-// Non-root ranks participate only in pre/post sync.
-//
-// Per-rank slice addressing:
-//   Host pre-computes rootOutputBase + r * payloadBytes for each rank r
-//   and MPI-broadcasts these slice VAs. Each rank passes its received
-//   slice VA as outputAddr in CcuGatherTaskArg. The host then MPI-AllGathers
-//   every rank's (inputAddr, outputAddr, token) at launch time and packs them
-//   into CcuGatherTaskArg::peer* so the kernel receives them through
-//   GeneArgs/Load — the address-exchanging PreSync is gone; only a lightweight
-//   readiness notify (no payload) remains so root reads valid peer inputs in
-//   the AivStored path. Root obtains output_[r] = rootOutputBase +
-//   r * payloadBytes, a valid local address on root's device, used as
-//   LocalCopyNb dst.
-//
-// Dependencies: hcomm pkg_inc only (libhcomm.so). No hccl dependency.
+#include "pto/comm/async/ccu/ccu_collective_common.hpp"
 
-#include <cstdint>
-#include <vector>
+namespace pto::comm::ccu {
 
-#include "hcomm/ccu/ccu_kernel.h"
-#include "hcomm/ccu/ccu_kernel_arg.h"
-#include "hcomm/ccu/ccu_kernel_signature.h"
-#include "hcomm/ccu/ccu_task_arg_v1.h"
-
-#include "pto/comm/async/ccu/ccu_mesh_common.hpp"
-
-namespace pto {
-namespace comm {
-namespace ccu {
-
-// ============================================================================
-// Kernel argument types
-// ============================================================================
-
-struct CcuGatherKernelArg : public CcuRootedKernelArgBase {
-    using CcuRootedKernelArgBase::CcuRootedKernelArgBase;
-
-protected:
-    const char* SignatureName() const override { return "pto::comm::ccu::CcuGatherKernelArg::v1"; }
-};
-
-static constexpr uint32_t kMaxGatherRanks = kMaxCcuMeshRanks;
-
-using CcuGatherTaskArg = CcuMeshTaskArg;
-
-// ============================================================================
-// Kernel implementation (detail)
-// ============================================================================
-
-namespace detail {
-
-class CcuGatherMesh1D : public CcuRootedMeshKernelBase<CcuGatherMesh1D, CcuGatherKernelArg> {
+class CcuGatherOp {
 public:
-    using Base = CcuRootedMeshKernelBase<CcuGatherMesh1D, CcuGatherKernelArg>;
-    static constexpr const char* kTraceName = "CCU_GATHER";
+    static constexpr const char* kName = "TGather";
     static constexpr bool kUsePreSync = true;
-    static constexpr uint32_t kPreSyncId = 0;
-    static constexpr uint32_t kCkeIdx = 0;
-    static constexpr uint32_t kPostSyncId = 3;
 
-    using Base::Base;
-    ~CcuGatherMesh1D() override = default;
+    explicit CcuGatherOp(const CcuGatherStageArg& arg)
+        : rankId_(arg.rankId), rankSize_(arg.rankSize), rootId_(arg.rootId)
+    {}
+
+    HcclResult Init(uint32_t parallelChunks, uint32_t chunkBytes, CcuLoopGroupResourcePool& sharedResources)
+    {
+        if (!detail::ValidRootedArg(rankId_, rankSize_, rootId_)) {
+            return HcclResult::HCCL_E_PARA;
+        }
+        for (uint32_t slot = 0; slot < 2; ++slot) {
+            srcAddrs_[slot].reserve(rankSize_ - 1);
+            remoteDstAddrs_[slot].reserve(rankSize_ - 1);
+            for (uint32_t i = 1; i < rankSize_; ++i) {
+                srcAddrs_[slot].emplace_back();
+                remoteDstAddrs_[slot].emplace_back();
+            }
+        }
+        return executor_.Init(parallelChunks, 0, chunkBytes, sharedResources);
+    }
+
+    void Emit(CcuStageRuntimeVars& sv, const std::vector<ChannelHandle>& channels)
+    {
+        const CcuSliceStables stables = BindSliceStables(sv, rankSize_);
+        auto bindChunk = [this, stables](uint32_t slot, accu::Variable offset, accu::Variable length) {
+            uint32_t peer = 0;
+            for (uint32_t r = 0; r < rankSize_; ++r) {
+                if (r != rootId_) {
+                    OverwriteLoopAddr(srcAddrs_[slot][peer].addr, stables.input[r].addr, offset);
+                    srcAddrs_[slot][peer].token = stables.input[r].token;
+                    OverwriteLoopAddr(remoteDstAddrs_[slot][peer].addr, stables.output[r].addr, offset);
+                    remoteDstAddrs_[slot][peer].token = stables.input[rankId_].token;
+                    ++peer;
+                }
+            }
+            OverwriteLoopAddr(selfSrcAddrs_[slot].addr, stables.input[rankId_].addr, offset);
+            selfSrcAddrs_[slot].token = stables.input[rankId_].token;
+            OverwriteLoopAddr(selfDstAddrs_[slot].addr, stables.output[rankId_].addr, offset);
+            selfDstAddrs_[slot].token = stables.output[rankId_].token;
+            lengths_[slot] = length;
+        };
+        auto emitChunk = [this, &channels](uint32_t slot) {
+            accu::Event event = executor_.Event(slot);
+            uint32_t chIdx = 0;
+            for (; chIdx + 1 < rankSize_; ++chIdx) {
+                detail::RequireCcuSuccess(
+                    accu::Read(
+                        channels[chIdx], remoteDstAddrs_[slot][chIdx], srcAddrs_[slot][chIdx], lengths_[slot], event,
+                        static_cast<uint16_t>(1u << chIdx)),
+                    "CCU Gather Read failed");
+            }
+            detail::RequireCcuSuccess(
+                accu::LocalCopy(
+                    selfDstAddrs_[slot], selfSrcAddrs_[slot], lengths_[slot], event,
+                    static_cast<uint16_t>(1u << chIdx)),
+                "CCU Gather LocalCopy failed");
+            detail::RequireCcuSuccess(
+                accu::EventWait(event, detail::RankMask(rankSize_)), "CCU Gather EventWait failed");
+        };
+        executor_.Emit(
+            sv.transferAddrOffset, sv.transferLoopCount, sv.transferParallelParam, sv.transferResidual, bindChunk,
+            emitChunk);
+    }
 
 private:
-    friend Base;
-
-    inline HcclResult InitDataPathResources()
-    {
-        for (uint32_t i = 0; i < rankSize_; i++) {
-            srcAddrs_.push_back(CreateRemoteAddr());
-            dstSliceAddrs_.push_back(CreateLocalAddr());
-        }
-        selfSrc_ = CreateLocalAddr();
-        return HcclResult::HCCL_SUCCESS;
-    }
-
-    inline void DoDataPath()
-    {
-        std::vector<hcomm::CcuRep::CcuBuf> bufs(rankSize_);
-        (void)CreateBlockCcuBuf(rankSize_, bufs.data());
-
-        // Read each remote rank's input into a CcuBuf
-        uint32_t chIdx = 0;
-        for (uint32_t r = 0; r < rankSize_; r++) {
-            if (r != rootId_) {
-                srcAddrs_[chIdx].addr = input_[r];
-                srcAddrs_[chIdx].token = token_[r];
-                opEvent_.SetMask(1u << chIdx);
-                (void)ReadNb(ownChannels_[chIdx], bufs[chIdx], srcAddrs_[chIdx], lengthVar_, opEvent_);
-                chIdx++;
-            }
-        }
-
-        // Copy root's own input into the last buf
-        uint32_t localBufIdx = rankSize_ - 1;
-        selfSrc_.addr = input_[rankId_];
-        selfSrc_.token = token_[rankId_];
-        opEvent_.SetMask(1u << localBufIdx);
-        LocalCopyNb(bufs[localBufIdx], selfSrc_, lengthVar_, opEvent_);
-
-        opEvent_.SetMask((1u << rankSize_) - 1);
-        WaitEvent(opEvent_);
-
-        // Write each buf to the correct output slice.
-        // output_[r] holds rootOutputBase + r * payloadBytes (set by host,
-        // exchanged via host AllGather). Use it as the LOCAL destination address.
-        for (uint32_t r = 0; r < rankSize_; r++) {
-            uint32_t bufIdx;
-            if (r == rootId_) {
-                bufIdx = localBufIdx;
-            } else {
-                bufIdx = (r < rootId_) ? r : r - 1;
-            }
-            dstSliceAddrs_[r].addr = output_[r];
-            dstSliceAddrs_[r].token = token_[rankId_];
-            opEvent_.SetMask(1u);
-            LocalCopyNb(dstSliceAddrs_[r], bufs[bufIdx], lengthVar_, opEvent_);
-            WaitEvent(opEvent_);
-        }
-
-        Trace("gather", "DoGather done");
-    }
-
-    std::vector<hcomm::CcuRep::RemoteAddr> srcAddrs_;
-    std::vector<hcomm::CcuRep::LocalAddr> dstSliceAddrs_;
-    hcomm::CcuRep::LocalAddr selfSrc_;
+    uint32_t rankId_{0};
+    uint32_t rankSize_{1};
+    uint32_t rootId_{0};
+    CcuLoopGroupExecutor executor_;
+    std::array<std::vector<accu::RemoteAddr>, 2> srcAddrs_;
+    std::array<std::vector<accu::LocalAddr>, 2> remoteDstAddrs_;
+    std::array<accu::LocalAddr, 2> selfSrcAddrs_;
+    std::array<accu::LocalAddr, 2> selfDstAddrs_;
+    std::array<accu::Variable, 2> lengths_;
 };
 
-} // namespace detail
-
-// ============================================================================
-// Public factory
-// ============================================================================
-
-inline hcomm::KernelCreator MakeCcuGatherCreator() { return detail::MakeCcuMeshCreator<detail::CcuGatherMesh1D>(); }
-
-} // namespace ccu
-} // namespace comm
-} // namespace pto
+} // namespace pto::comm::ccu
 
 #endif // PTO_COMM_ASYNC_CCU_CCU_GATHER_KERNEL_HPP

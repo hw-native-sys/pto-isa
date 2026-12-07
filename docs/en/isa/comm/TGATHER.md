@@ -63,7 +63,15 @@ PTO_INST RecordEvent TGATHER(ParallelGroupType &parallelGroup, GlobalDstData &ds
                              TileData &pingTile, TileData &pongTile, Args&... args);
 ```
 
-When `engine == CollEngine::CCU`, the first variadic argument must be a `CcuTriggerContext` containing the CKE slot VA and gate mask. The AIV kernel triggers the CKE gate; the actual gather data path runs on the CCU engine.
+### CCU
+
+```cpp
+template <CollEngine Engine, typename Gm, typename... Events>
+PTO_INST CcuEvent TGATHER(
+    ParallelGroup<Gm>& input, ParallelGroup<Gm>& output, CcuExecContext& ctx, Events&... events);
+```
+
+Use `<CollEngine::CCU>` with `CcuExecContext` for the asynchronous A5 overload. Register `ccu::CcuGatherKernel<Root>` on the host. The output group holds the destination slices on the root, ordered by rank. Tile overloads take `CcuTriggerContext` as the first variadic argument. See [A5 CCU setup](TREDUCE.md#a5-ccu).
 
 ## Constraints
 
@@ -84,8 +92,6 @@ When `engine == CollEngine::CCU`, the first variadic argument must be a `CcuTrig
 - **Chunked mode constraints** (when source data exceeds a single UB tile):
     - If `TileData` has static `ValidRow`, `GetShape(DIM_3)` of each rank's source must be divisible by `ValidRow`. Use a Tile with `DYNAMIC` ValidRow for partial row support.
     - If `TileData` has static `ValidCol`, `GetShape(DIM_4)` must be divisible by `ValidCol`. Use a Tile with `DYNAMIC` ValidCol for partial column support.
-
-> **CCU path**: Unlike the AIV path where only root calls `TGATHER`, the CCU path requires all ranks to register and launch the CCU kernel via host-side `HcclCcuKernelRegister` / `HcclCcuKernelLaunch`. See `tests/npu/a5/comm/st/testcase/tgather_ccu/` for a complete example.
 
 ## Examples
 

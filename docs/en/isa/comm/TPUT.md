@@ -59,6 +59,15 @@ PTO_INST RecordEvent TPUT(GlobalDstData &dstGlobalData, GlobalSrcData &srcGlobal
                           TileData &stagingTileData, AtomicType atomicType, WaitEvents&... events);
 ```
 
+### CCU
+
+```cpp
+template <CollEngine Engine, typename Dst, typename Src, typename... Events>
+PTO_INST RecordEvent TPUT(Dst& dst, Src& src, CcuExecContext& ctx, uint32_t peer, Events&... events);
+```
+
+On A5, `TPUT<CollEngine::CCU>` writes local `src` to `dst` on `peer` and waits before returning. A failure raises a device error. See [CCU transfer requirements](TPUT_ASYNC.md#ccu).
+
 ## Constraints
 
 - **Type constraints**:

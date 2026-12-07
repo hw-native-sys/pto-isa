@@ -108,4 +108,6 @@ include_directories(
 
 option(HIGH_PRECISION_IMPL "Use high-precision algorithms (usually slower) for some operations" OFF)
 
+include("${PROJECT_SOURCE_DIR}/../../../../../cmake/pto_ccu_fusion.cmake")
+
 add_subdirectory(testcase)

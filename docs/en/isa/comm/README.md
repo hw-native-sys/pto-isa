@@ -100,7 +100,7 @@ Batching is supported only by `TPUT_ASYNC<SDMA>` on A2/A3 and `TPUT_ASYNC<URMA>`
 
 ### AsyncEvent
 
-Returned by `TPUT_ASYNC` / `TPUT_ASYNC_NOTIFY` / `TGET_ASYNC`. Use to synchronize completion:
+Completion event returned by the DMA overloads of `TPUT_ASYNC`, `TPUT_ASYNC_NOTIFY`, and `TGET_ASYNC`.
 
 ```cpp
 struct AsyncEvent {
@@ -168,6 +168,34 @@ struct ParallelGroup {
     int rootIdx;  // Root NPU's rank index
 
     // Factory function (recommended): build from an existing tensor array.
-    static ParallelGroup Create(GlobalData *tensorArray, int size, int rank_id);
+    static ParallelGroup Create(GlobalData *tensorArray, int size, int rootIdx);
 };
 ```
+
+### CcuExecContext
+
+Launch context passed to A5 CCU instructions.
+
+```cpp
+struct CcuExecContext {
+    uint64_t stateVA{0};
+};
+```
+
+Get the context from `mission.Context()`. See [point-to-point setup](TPUT_ASYNC.md#ccu) and [collective setup](TREDUCE.md#a5-ccu).
+
+### CcuEvent
+
+Completion event returned by asynchronous A5 CCU instructions.
+
+```cpp
+struct CcuEvent {
+    uint64_t recordVA{0};   // Completion record address
+    uint64_t seq{0};        // Request sequence
+
+    bool valid() const;    // Checks whether recordVA and seq are nonzero
+    bool Wait() const;     // Waits and checks the request outcome
+};
+```
+
+See [CCU completion signals](TWAIT.md#wait-for-a-ccu-event) for polling and waiting.

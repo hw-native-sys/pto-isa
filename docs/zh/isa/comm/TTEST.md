@@ -42,6 +42,15 @@ template <typename GlobalSignalData, typename... WaitEvents>
 PTO_INST bool TTEST(GlobalSignalData &signalData, int32_t cmpValue, WaitCmp cmp, WaitEvents&... events);
 ```
 
+### CCU
+
+```cpp
+template <CollEngine Engine, typename... Events>
+PTO_INST bool TTEST(Signal& signal, int32_t value, WaitCmp cmp, CcuExecContext& ctx, Events&... events);
+```
+
+A5 上用 `TTEST<CollEngine::CCU>` 采样一次本卡 [信号槽](TNOTIFY.md#ccu) 并返回比较结果，支持 `WaitCmp::EQ` 和 `WaitCmp::NE`。采样失败时触发设备错误。
+
 ## 约束
 
 - **类型约束**：

@@ -36,6 +36,15 @@ template <typename GlobalSignalData, typename... WaitEvents>
 PTO_INST void TNOTIFY(GlobalSignalData &dstSignalData, int32_t value, NotifyOp op, WaitEvents&... events);
 ```
 
+### CCU
+
+```cpp
+template <CollEngine Engine, typename... Events>
+PTO_INST void TNOTIFY(Signal& signal, int32_t value, NotifyOp op, CcuExecContext& ctx, uint32_t peer, Events&... events);
+```
+
+On A5, `TNOTIFY<CollEngine::CCU>` sets the signal on `peer` and waits for the write. Pass `NotifyOp::Set` and use the local rank for a local write. Use a dedicated, registered 8-byte-aligned HBM slot with the signal in the low 32 bits and zero in the high 32 bits.
+
 ## Constraints
 
 - **Type constraints**:

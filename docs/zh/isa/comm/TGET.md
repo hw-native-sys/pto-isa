@@ -49,6 +49,15 @@ PTO_INST RecordEvent TGET(GlobalDstData &dstGlobalData, GlobalSrcData &srcGlobal
                           TileData &pingTile, TileData &pongTile, WaitEvents&... events);
 ```
 
+### CCU
+
+```cpp
+template <CollEngine Engine, typename Dst, typename Src, typename... Events>
+PTO_INST RecordEvent TGET(Dst& dst, Src& src, CcuExecContext& ctx, uint32_t peer, Events&... events);
+```
+
+A5 上用 `TGET<CollEngine::CCU>` 将 `peer` 的 `src` 读到本卡 `dst`，完成后返回，失败时触发设备错误。见 [CCU 传输要求](TPUT_ASYNC.md#ccu)。
+
 ## 约束
 
 - **类型约束**：
