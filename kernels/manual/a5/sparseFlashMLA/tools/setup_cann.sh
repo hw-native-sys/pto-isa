@@ -9,6 +9,8 @@
 # See LICENSE in the root of the software repository for the full text of the License.
 # --------------------------------------------------------------------------------
 
+set -e
+
 # Source from compile.sh/run.sh before enabling nounset for the vendor environment.
 if [[ -z "${ASCEND_HOME_PATH:-}" ]]; then
     # Use the installation's selected toolkit version.
