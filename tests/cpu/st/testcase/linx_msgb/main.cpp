@@ -73,7 +73,7 @@ struct RingToken {
 };
 
 template <std::size_t N>
-void VerifyTypedRoundTrip(uint32_t endpoint)
+void VerifyTypedRoundTrip(uint32_t msgbId, uint32_t endpoint)
 {
     BytePacket<N> input{};
     BytePacket<N> output{};
@@ -89,16 +89,16 @@ void VerifyTypedRoundTrip(uint32_t endpoint)
     ASSERT_EQ(pto::PTOSendMessage(endpoint, input), LINX_MSGB_OK);
 
     linx_msgb_message raw{};
-    ASSERT_EQ(linx_msgb_try_claim(&raw), LINX_MSGB_OK);
+    ASSERT_EQ(linx_msgb_try_claim_on(msgbId, &raw), LINX_MSGB_OK);
     ASSERT_EQ(raw.count, (N + 7u) / 8u);
     for (std::size_t b = 0; b < raw.count * sizeof(uint64_t); ++b) {
         const auto wire = static_cast<unsigned char>(raw.words[b / 8u] >> (8u * (b % 8u)));
         const unsigned char expected = (b < N) ? input.bytes[b] : 0u;
         ASSERT_EQ(wire, expected);
     }
-    ASSERT_EQ(linx_msgb_release(raw.claim), LINX_MSGB_OK);
+    ASSERT_EQ(linx_msgb_release_on(msgbId, raw.claim), LINX_MSGB_OK);
 
-    ASSERT_EQ(pto::PTORecvMessage(output), LINX_MSGB_OK);
+    ASSERT_EQ(pto::PTORecvMessage(msgbId, output), LINX_MSGB_OK);
     for (std::size_t i = 0; i < N; ++i) {
         ASSERT_EQ(output.bytes[i], input.bytes[i]);
     }
@@ -155,6 +155,10 @@ TEST(LinxMsgbTest, PureC11TransportAndZeroWordSend)
         unsigned count = 0u;
         uint32_t claimedEp = 0;
         uint64_t rxWords[10]{};
+        EXPECT_EQ(linx_msgb_c_recv_probe_on(2u, rxWords, &count, &claimedEp), LINX_MSGB_BAD_COMMAND);
+        pto::SaCounter cProbeCounter{};
+        EXPECT_EQ(linx_msgb_c_subscribe_probe_on(reinterpret_cast<uintptr_t>(&cProbeCounter), 1u, 2u), 2);
+        EXPECT_EQ(linx_msgb_c_subscribe_probe_on(reinterpret_cast<uintptr_t>(&cProbeCounter), 1u, 1u), 0);
         EXPECT_EQ(linx_msgb_c_recv_probe(rxWords, &count, &claimedEp), LINX_MSGB_OK);
         ASSERT_EQ(count, 10u);
         EXPECT_EQ(claimedEp, ep1);
@@ -272,15 +276,27 @@ TEST(LinxMsgbTest, TypedMessagesTagMultiplexPredicatesAndFinalClaimRecovery)
 {
     pto::linx_collective::CollectiveFabric fabric;
     fabric.enableCoreEndpoint(0, 0, 0, 0, 1, 1);
-    const uint32_t ep0 = pto::linx_collective::CollectiveFabric::endpointId(0, 0, 0, 0);
+    fabric.enableCoreEndpoint(0, 0, 0, 1, 1, 1);
+    const uint32_t ep0 = pto::linx_collective::CollectiveFabric::peEndpointId(0, 0, 0, 0);
+    const uint32_t ep1 = pto::linx_collective::CollectiveFabric::peEndpointId(0, 0, 1, 0);
     pto::linx_collective::ScopedWorkerContext bind0(fabric, 0, 0, 0, 0, 0, 1, true);
 
-    VerifyTypedRoundTrip<1>(ep0);
-    VerifyTypedRoundTrip<7>(ep0);
-    VerifyTypedRoundTrip<8>(ep0);
-    VerifyTypedRoundTrip<9>(ep0);
-    VerifyTypedRoundTrip<63>(ep0);
-    VerifyTypedRoundTrip<80>(ep0);
+    VerifyTypedRoundTrip<1>(0u, ep0);
+    VerifyTypedRoundTrip<7>(0u, ep0);
+    VerifyTypedRoundTrip<8>(1u, ep1);
+    VerifyTypedRoundTrip<9>(0u, ep0);
+    VerifyTypedRoundTrip<63>(1u, ep1);
+    VerifyTypedRoundTrip<80>(0u, ep0);
+
+    // Out-of-range msgb_id >= 2 is rejected immediately across all PTORecvMessage overloads.
+    StopTask invalidBankStop{};
+    EXPECT_EQ(pto::PTORecvMessage(2u, invalidBankStop), LINX_MSGB_BAD_COMMAND);
+    EXPECT_EQ(pto::PTORecvMessage(2u, invalidBankStop, pto::MsgWaitPolicy::WaitEvent), LINX_MSGB_BAD_COMMAND);
+    EXPECT_EQ(pto::PTORecvMessage(2u, invalidBankStop, pto::MsgWaitPolicy::Spin), LINX_MSGB_BAD_COMMAND);
+    EXPECT_EQ(
+        pto::PTORecvMessage(
+            2u, invalidBankStop, [](const StopTask&) { return true; }, pto::MsgWaitPolicy::Spin),
+        LINX_MSGB_BAD_COMMAND);
 
     // Invalid runtime tag on outbound static-tagged message is rejected before staging/sending.
     StartTask invalidStart{TaskKind::Stop, 10u, 0x1000u};
@@ -292,13 +308,13 @@ TEST(LinxMsgbTest, TypedMessagesTagMultiplexPredicatesAndFinalClaimRecovery)
 
     StartTask rxStart{TaskKind::Start, 99u, 0xaaaau};
     QueryTask rxQuery{QueryTask::kMsgTag, 5u, 0xbbbbu};
-    EXPECT_EQ(pto::PTORecvMessage(rxStart), LINX_MSGB_BAD_COMMAND);
+    EXPECT_EQ(pto::PTORecvMessage(0u, rxStart), LINX_MSGB_BAD_COMMAND);
     EXPECT_EQ(rxStart.jobId, 99u);
-    EXPECT_EQ(pto::PTORecvMessage(rxQuery), LINX_MSGB_BAD_COMMAND);
+    EXPECT_EQ(pto::PTORecvMessage(0u, rxQuery), LINX_MSGB_BAD_COMMAND);
     EXPECT_EQ(rxQuery.cookie, 0xbbbbu);
 
     StopTask rxStop{};
-    ASSERT_EQ(pto::PTORecvMessage(rxStop), LINX_MSGB_OK);
+    ASSERT_EQ(pto::PTORecvMessage(0u, rxStop), LINX_MSGB_OK);
     EXPECT_EQ(rxStop.reason, 7u);
     EXPECT_EQ(rxStop.timestamp, UINT64_C(0xdeadbeefcafe));
 
@@ -307,18 +323,19 @@ TEST(LinxMsgbTest, TypedMessagesTagMultiplexPredicatesAndFinalClaimRecovery)
     RoundNotice rxNotice{0u, 0u, 0x111u};
     ASSERT_EQ(pto::PTOSendMessage(ep0, sentNotice), LINX_MSGB_OK);
     EXPECT_EQ(
-        pto::PTORecvMessage(rxNotice, [](const RoundNotice& m) { return m.tag == 1u && m.round == 4u; }),
+        pto::PTORecvMessage(0u, rxNotice, [](const RoundNotice& m) { return m.tag == 1u && m.round == 4u; }),
         LINX_MSGB_BAD_COMMAND);
     EXPECT_EQ(rxNotice.value, 0x111u);
     EXPECT_EQ(
-        pto::PTORecvMessage(rxNotice, [](const RoundNotice& m) { return m.tag == 1u && m.round == 5u; }), LINX_MSGB_OK);
+        pto::PTORecvMessage(0u, rxNotice, [](const RoundNotice& m) { return m.tag == 1u && m.round == 5u; }),
+        LINX_MSGB_OK);
     EXPECT_EQ(rxNotice.value, 0x777u);
 
     // Non-EMPTY errors (e.g., BAD_COMMAND on tag mismatch) return immediately from policy overloads without hanging.
     ASSERT_EQ(pto::PTOSendMessage(ep0, sentStop), LINX_MSGB_OK);
-    EXPECT_EQ(pto::PTORecvMessage(rxStart, pto::MsgWaitPolicy::WaitEvent), LINX_MSGB_BAD_COMMAND);
-    EXPECT_EQ(pto::PTORecvMessage(rxStart, pto::MsgWaitPolicy::Spin), LINX_MSGB_BAD_COMMAND);
-    ASSERT_EQ(pto::PTORecvMessage(rxStop, pto::MsgWaitPolicy::Spin), LINX_MSGB_OK);
+    EXPECT_EQ(pto::PTORecvMessage(0u, rxStart, pto::MsgWaitPolicy::WaitEvent), LINX_MSGB_BAD_COMMAND);
+    EXPECT_EQ(pto::PTORecvMessage(0u, rxStart, pto::MsgWaitPolicy::Spin), LINX_MSGB_BAD_COMMAND);
+    ASSERT_EQ(pto::PTORecvMessage(0u, rxStop, pto::MsgWaitPolicy::Spin), LINX_MSGB_OK);
     EXPECT_EQ(rxStop.reason, 7u);
 
     // Final claim sequence (2^48 - 1) retains unacknowledged snapshot on mismatch and recovers on matching reader.
@@ -326,9 +343,9 @@ TEST(LinxMsgbTest, TypedMessagesTagMultiplexPredicatesAndFinalClaimRecovery)
     fabric.setClaimSequenceForTest(ep0, kFinalSeq - 1u);
     QueryTask finalQuery{QueryTask::kMsgTag, 11u, UINT64_C(0x123456789abcdef0)};
     ASSERT_EQ(pto::PTOSendMessage(ep0, finalQuery), LINX_MSGB_OK);
-    EXPECT_EQ(pto::PTORecvMessage(rxStart), LINX_MSGB_EXHAUSTED);
-    EXPECT_EQ(pto::PTORecvMessage(rxStop), LINX_MSGB_EXHAUSTED);
-    ASSERT_EQ(pto::PTORecvMessage(rxQuery), LINX_MSGB_OK);
+    EXPECT_EQ(pto::PTORecvMessage(0u, rxStart), LINX_MSGB_EXHAUSTED);
+    EXPECT_EQ(pto::PTORecvMessage(0u, rxStop), LINX_MSGB_EXHAUSTED);
+    ASSERT_EQ(pto::PTORecvMessage(0u, rxQuery), LINX_MSGB_OK);
     EXPECT_EQ(rxQuery.slot, 11u);
     EXPECT_EQ(rxQuery.cookie, UINT64_C(0x123456789abcdef0));
 }
@@ -350,7 +367,7 @@ TEST(LinxMsgbTest, MultiCoreRingAndBackpressureSpinWithFourRecvOverloads)
             ASSERT_EQ(pe, 0u);
             ASSERT_EQ(pto::SSRGET<pto::SYS_LXLCID>(), core);
             const uint32_t nextEp =
-                pto::linx_collective::CollectiveFabric::endpointId((core + 1u) % kCores, 0u, 0u, 0u);
+                pto::linx_collective::CollectiveFabric::peEndpointId((core + 1u) % kCores, 0u, 0u, 0u);
 
             uint64_t running = UINT64_C(0x1000) + core;
             for (unsigned r = 0u; r < kRounds; ++r) {
@@ -362,17 +379,17 @@ TEST(LinxMsgbTest, MultiCoreRingAndBackpressureSpinWithFourRecvOverloads)
                 const pto::MsgWaitPolicy policy =
                     (r % 2u == 0u) ? pto::MsgWaitPolicy::WaitEvent : pto::MsgWaitPolicy::Spin;
                 if (r % 4u < 2u) {
-                    // 2-argument PTORecvMessage(payload, policy) overload (both lvalue and rvalue policies).
+                    // 3-argument PTORecvMessage(msgb_id, payload, policy) overload (both lvalue and rvalue policies).
                     const linx_msgb_result res = (r % 2u == 0u) ?
-                                                     pto::PTORecvMessage(inbound, policy) :
-                                                     pto::PTORecvMessage(inbound, pto::MsgWaitPolicy::Spin);
+                                                     pto::PTORecvMessage(0u, inbound, policy) :
+                                                     pto::PTORecvMessage(0u, inbound, pto::MsgWaitPolicy::Spin);
                     ASSERT_EQ(res, LINX_MSGB_OK);
                     EXPECT_EQ(inbound.round, r);
                 } else {
-                    // 3-argument PTORecvMessage(payload, accept, policy) overload.
+                    // 4-argument PTORecvMessage(msgb_id, payload, accept, policy) overload.
                     ASSERT_EQ(
                         pto::PTORecvMessage(
-                            inbound, [r](const RingToken& tok) { return tok.round == r; }, policy),
+                            0u, inbound, [r](const RingToken& tok) { return tok.round == r; }, policy),
                         LINX_MSGB_OK);
                 }
                 EXPECT_EQ(inbound.origin, (core + kCores - 1u) % kCores);
@@ -396,7 +413,7 @@ TEST(LinxMsgbTest, MultiCoreRingAndBackpressureSpinWithFourRecvOverloads)
     std::array<uint64_t, 6> receivedSeq{};
     pto::linx_collective::runMultiCore(
         [&](unsigned core, unsigned) {
-            const uint32_t ep1 = pto::linx_collective::CollectiveFabric::endpointId(1u, 0u, 0u, 0u);
+            const uint32_t ep1 = pto::linx_collective::CollectiveFabric::peEndpointId(1u, 0u, 0u, 0u);
             if (core == 0u) {
                 for (uint32_t seq = 0u; seq < 6u; ++seq) {
                     RoundNotice msg{77u, seq, UINT64_C(0x9000) + seq};
@@ -405,7 +422,7 @@ TEST(LinxMsgbTest, MultiCoreRingAndBackpressureSpinWithFourRecvOverloads)
             } else {
                 for (uint32_t seq = 0u; seq < 6u; ++seq) {
                     RoundNotice rx{};
-                    ASSERT_EQ(pto::PTORecvMessage(rx, pto::MsgWaitPolicy::WaitEvent), LINX_MSGB_OK);
+                    ASSERT_EQ(pto::PTORecvMessage(0u, rx, pto::MsgWaitPolicy::WaitEvent), LINX_MSGB_OK);
                     EXPECT_EQ(rx.tag, 77u);
                     EXPECT_EQ(rx.round, seq);
                     receivedSeq[seq] = rx.value;
@@ -415,5 +432,118 @@ TEST(LinxMsgbTest, MultiCoreRingAndBackpressureSpinWithFourRecvOverloads)
         burstCfg);
     for (uint32_t seq = 0u; seq < 6u; ++seq) {
         EXPECT_EQ(receivedSeq[seq], UINT64_C(0x9000) + seq);
+    }
+}
+
+TEST(LinxMsgbTest, TwoThreadsOnePeShareTwoMsgbsWithoutThreadIsolation)
+{
+    pto::linx_collective::CollectiveFabric fabric;
+    fabric.beginCoreInvocation(0u, 1u, 1u);
+
+    const uint32_t epBank0 = pto::linx_collective::CollectiveFabric::peEndpointId(0u, 0u, 0u, 0u);
+    const uint32_t epBank1 = pto::linx_collective::CollectiveFabric::peEndpointId(0u, 0u, 1u, 0u);
+    ASSERT_EQ(epBank0, 0u);
+    ASSERT_EQ(epBank1, 64u);
+
+    // 1) Cross-thread claim/read/ack/release handoff on the SAME MSGB bank (msgb_id = 1) + C11 *_on probes.
+    {
+        pto::linx_collective::ScopedWorkerContext thread1(fabric, 0u, 0u, 0u, 1u, 0u, 1u, true);
+        EXPECT_EQ(pto::SSRGET<pto::SYS_PEID>(), 0u);
+        EXPECT_EQ(pto::SSRGET<pto::SYS_THREAD_ID>(), 1u);
+        EXPECT_EQ(linx_msgb_c_local_endpoint_on(0u), epBank0);
+        EXPECT_EQ(linx_msgb_c_local_endpoint_on(1u), epBank1);
+
+        const uint64_t payloadWords[2] = {UINT64_C(0x1111222233334444), UINT64_C(0x5555666677778888)};
+        uint64_t sentLo = 0u;
+        ASSERT_EQ(linx_msgb_c_send_probe_on(0u, epBank1, payloadWords, 2u, &sentLo), LINX_MSGB_OK);
+        EXPECT_EQ(sentLo, 1u);
+    }
+
+    linx_msgb_claim sharedClaim{};
+    {
+        // Thread 0 claims msgb_id = 1 (even though Thread 0's thread slot is 0).
+        pto::linx_collective::ScopedWorkerContext thread0(fabric, 0u, 0u, 0u, 0u, 0u, 1u, true);
+        EXPECT_EQ(pto::SSRGET<pto::SYS_THREAD_ID>(), 0u);
+        linx_msgb_message claimed{};
+        ASSERT_EQ(linx_msgb_try_claim_on(1u, &claimed), LINX_MSGB_OK);
+        ASSERT_EQ(claimed.count, 2u);
+        EXPECT_EQ(claimed.claim.endpoint, epBank1);
+        EXPECT_EQ(claimed.words[0], UINT64_C(0x1111222233334444));
+        EXPECT_EQ(claimed.words[1], UINT64_C(0x5555666677778888));
+        sharedClaim = claimed.claim;
+    }
+
+    {
+        // Thread 1 sees LINX_MSGB_BUSY on a duplicate claim attempt, then reads, ACKs, and releases Thread 0's claim.
+        pto::linx_collective::ScopedWorkerContext thread1(fabric, 0u, 0u, 0u, 1u, 0u, 1u, true);
+        linx_msgb_message secondClaim{};
+        EXPECT_EQ(linx_msgb_try_claim_on(1u, &secondClaim), LINX_MSGB_BUSY);
+
+        // Verify Thread 0's per-thread RXSTATE latch was NOT clobbered by Thread 1's BUSY claim attempt.
+        {
+            pto::linx_collective::ScopedWorkerContext thread0Check(fabric, 0u, 0u, 0u, 0u, 0u, 1u, true);
+            EXPECT_EQ(pto::SSRGET<pto::MSGB_RXSTATE>(1u) & 0xffu, static_cast<uint64_t>(LINX_MSGB_OK));
+        }
+
+        linx_msgb_message handoff{};
+        ASSERT_EQ(linx_msgb_read_claim_on(1u, &handoff), LINX_MSGB_OK);
+        EXPECT_EQ(handoff.claim.token, sharedClaim.token);
+        EXPECT_EQ(handoff.acked, 0u);
+        ASSERT_EQ(linx_msgb_ack_on(1u, sharedClaim), LINX_MSGB_OK);
+        ASSERT_EQ(linx_msgb_release_on(1u, sharedClaim), LINX_MSGB_OK);
+    }
+
+    // 2) Live 2-Core x 1-PE x 2-Thread cluster: each thread sends to peer core's msgb_id = tid while receiving on
+    //    the CROSSED local MSGB bank rxBank = 1 - tid (Thread 0 receives on msgb_id = 1, Thread 1 on msgb_id = 0).
+    constexpr unsigned kRounds = 6u;
+    std::array<std::array<uint64_t, 2>, 2> threadDigests{};
+    pto::linx_collective::MultiCoreConfig cfg;
+    cfg.coreCount = 2u;
+    cfg.peCount = 1u;
+    cfg.threadsPerPe = 2u;
+    cfg.domain = 1u;
+
+    pto::linx_collective::runMultiCore(
+        [&](unsigned core, unsigned pe, unsigned tid) {
+            ASSERT_EQ(pe, 0u);
+            ASSERT_LT(tid, 2u);
+            ASSERT_EQ(pto::SSRGET<pto::SYS_PEID>(), 0u);
+            ASSERT_EQ(pto::SSRGET<pto::SYS_THREAD_ID>(), tid);
+
+            const unsigned peerCore = 1u - core;
+            const uint32_t txDst = pto::linx_collective::CollectiveFabric::peEndpointId(peerCore, 0u, tid, 0u);
+            const uint32_t rxBank = 1u - tid;
+
+            uint64_t acc = UINT64_C(0xabcd0000) + core * 16u + tid;
+            for (unsigned r = 0u; r < kRounds; ++r) {
+                RoundNotice outbound{100u + tid, r, UINT64_C(0x5000) + core * 256u + tid * 32u + r};
+                ASSERT_EQ(pto::PTOSendMessage(txDst, outbound), LINX_MSGB_OK);
+
+                RoundNotice inbound{};
+                const uint32_t expectedTag = 100u + rxBank;
+                if (r % 2u == 0u) {
+                    ASSERT_EQ(pto::PTORecvMessage(rxBank, inbound, pto::MsgWaitPolicy::WaitEvent), LINX_MSGB_OK);
+                } else {
+                    ASSERT_EQ(
+                        pto::PTORecvMessage(
+                            rxBank, inbound,
+                            [expectedTag, r](const RoundNotice& m) { return m.tag == expectedTag && m.round == r; },
+                            pto::MsgWaitPolicy::Spin),
+                        LINX_MSGB_OK);
+                }
+                EXPECT_EQ(inbound.tag, expectedTag);
+                EXPECT_EQ(inbound.round, r);
+                EXPECT_EQ(inbound.value, UINT64_C(0x5000) + peerCore * 256u + rxBank * 32u + r);
+                acc = (acc * 257u) ^ inbound.value;
+                pto::SYNC_CORE();
+            }
+            threadDigests[core][tid] = acc;
+        },
+        cfg);
+
+    for (unsigned c = 0u; c < 2u; ++c) {
+        for (unsigned t = 0u; t < 2u; ++t) {
+            EXPECT_NE(threadDigests[c][t], 0u);
+        }
     }
 }

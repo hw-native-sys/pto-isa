@@ -105,83 +105,101 @@ TEST(LinxGqmPubSubTest, CentralizedSaMultiThresholdAndDualCounterNotifications)
     pto::SaCounter sharedCounter{};
     const uintptr_t sharedQ = reinterpret_cast<uintptr_t>(&sharedCounter);
 
-    // Core 0 subscribes with threshold 1, Core 1 with threshold 2, Core 2 with threshold 3.
+    // Core 0 subscribes with threshold 1 (default msgb_id = 0), Core 1 with threshold 2 (msgb_id = 1),
+    // Core 2 with threshold 3 (msgb_id = 0). Out-of-range msgb_id >= 2 returns error status code 2.
+    {
+        pto::linx_collective::ScopedWorkerContext bindInvalid(fabric, 0u, 0u, 0u, 0u, 0u, 1u, true);
+        EXPECT_EQ(pto::subscribe(&sharedCounter, 1u, 2u).code(), 2u);
+        EXPECT_EQ(pto::subscribe(sharedQ, 1u, 99u).code(), 2u);
+    }
     for (unsigned core = 0u; core < 3u; ++core) {
         pto::linx_collective::ScopedWorkerContext bind(fabric, core, 0u, 0u, 0u, core, 1u, true);
-        ASSERT_TRUE(pto::subscribe(&sharedCounter, static_cast<uint16_t>(core + 1u)).ok());
+        const uint32_t targetMsgb = (core == 1u) ? 1u : 0u;
+        ASSERT_TRUE((core == 0u ? pto::subscribe(&sharedCounter, 1u) :
+                                  pto::subscribe(&sharedCounter, static_cast<uint16_t>(core + 1u), targetMsgb))
+                        .ok());
     }
 
     const auto subs = fabric.saSubscriptions(sharedQ);
     ASSERT_EQ(subs.size(), 3u);
     for (unsigned core = 0u; core < 3u; ++core) {
+        const uint32_t expectedMsgb = (core == 1u) ? 1u : 0u;
         EXPECT_EQ(subs[core].workerCore, core);
+        EXPECT_EQ(subs[core].msgbId, expectedMsgb);
+        EXPECT_EQ(
+            subs[core].endpoint, pto::linx_collective::CollectiveFabric::peEndpointId(core, 0u, expectedMsgb, 0u));
         EXPECT_EQ(subs[core].counter, sharedQ);
         EXPECT_EQ(subs[core].threshold, static_cast<uint16_t>(core + 1u));
         EXPECT_FALSE(subs[core].notified);
     }
 
-    // Publish #1 -> counter reaches 1; centralized SA notifies ONLY Core 0 via pto::PTOSendMessage.
+    // Publish #1 -> counter reaches 1; centralized SA notifies ONLY Core 0 (msgb_id = 0) via pto::PTOSendMessage.
     {
         pto::linx_collective::ScopedWorkerContext bind0(fabric, 0u, 0u, 0u, 0u, 0u, 1u, true);
         pto::fence();
         ASSERT_TRUE(pto::publish(&sharedCounter).ok());
         pto::SyncNotifyMessage msg0{};
-        ASSERT_EQ(pto::PTORecvMessage(msg0), LINX_MSGB_OK);
+        EXPECT_EQ(pto::PTORecvMessage(1u, msg0), LINX_MSGB_EMPTY);
+        ASSERT_EQ(pto::PTORecvMessage(0u, msg0), LINX_MSGB_OK);
         EXPECT_TRUE(msg0.matches(&sharedCounter));
     }
     {
         pto::linx_collective::ScopedWorkerContext bind1(fabric, 1u, 0u, 0u, 0u, 1u, 1u, true);
         pto::SyncNotifyMessage msg1{};
-        EXPECT_EQ(pto::PTORecvMessage(msg1), LINX_MSGB_EMPTY);
+        EXPECT_EQ(pto::PTORecvMessage(0u, msg1), LINX_MSGB_EMPTY);
+        EXPECT_EQ(pto::PTORecvMessage(1u, msg1), LINX_MSGB_EMPTY);
     }
 
-    // Publish #2 -> counter reaches 2; centralized SA notifies Core 1, Core 2 still waiting.
+    // Publish #2 -> counter reaches 2; centralized SA notifies Core 1's msgb_id = 1, and Thread 1 on PE 0 receives it!
     {
-        pto::linx_collective::ScopedWorkerContext bind1(fabric, 1u, 0u, 0u, 0u, 1u, 1u, true);
+        pto::linx_collective::ScopedWorkerContext bind1Thread1(fabric, 1u, 0u, 0u, 1u, 1u, 1u, true);
         pto::fence();
         ASSERT_TRUE(pto::publish(sharedQ).ok());
         pto::SyncNotifyMessage msg1{};
-        ASSERT_EQ(pto::PTORecvMessage(msg1), LINX_MSGB_OK);
+        EXPECT_EQ(pto::PTORecvMessage(0u, msg1), LINX_MSGB_EMPTY);
+        ASSERT_EQ(pto::PTORecvMessage(1u, msg1), LINX_MSGB_OK);
         EXPECT_TRUE(msg1.matches(sharedQ));
     }
     {
         pto::linx_collective::ScopedWorkerContext bind2(fabric, 2u, 0u, 0u, 0u, 2u, 1u, true);
         pto::SyncNotifyMessage msg2{};
-        EXPECT_EQ(pto::PTORecvMessage(msg2), LINX_MSGB_EMPTY);
+        EXPECT_EQ(pto::PTORecvMessage(0u, msg2), LINX_MSGB_EMPTY);
     }
 
-    // Publish #3 -> counter reaches 3; centralized SA notifies Core 2.
+    // Publish #3 -> counter reaches 3; centralized SA notifies Core 2 (msgb_id = 0).
     {
         pto::linx_collective::ScopedWorkerContext bind2(fabric, 2u, 0u, 0u, 0u, 2u, 1u, true);
         pto::fence();
         ASSERT_TRUE(pto::publish(&sharedCounter).ok());
         pto::SyncNotifyMessage msg2{};
-        ASSERT_EQ(pto::PTORecvMessage(msg2), LINX_MSGB_OK);
+        ASSERT_EQ(pto::PTORecvMessage(0u, msg2), LINX_MSGB_OK);
         EXPECT_TRUE(msg2.matches(&sharedCounter));
     }
     EXPECT_EQ(fabric.managedCounterValue(sharedQ), 3u);
     EXPECT_EQ(fabric.deliveredNotificationCount(), 3u);
 
-    // Dual-counter subscription on the same worker: second notification defers while bank slot is occupied
-    // and delivers automatically once the first notification is acknowledged and released.
+    // Dual-counter subscription on the same MSGB bank (msgb_id = 0): second notification defers while bank slot is
+    // occupied and delivers automatically once the first notification is acknowledged and released.
     pto::SaCounter counterA{};
     pto::SaCounter counterB{};
     {
         pto::linx_collective::ScopedWorkerContext bind0(fabric, 0u, 0u, 0u, 0u, 0u, 1u, true);
-        ASSERT_TRUE(pto::subscribe(&counterA, 1u).ok());
-        ASSERT_TRUE(pto::subscribe(&counterB, 1u).ok());
+        ASSERT_TRUE(pto::subscribe(&counterA, 1u, 0u).ok());
+        ASSERT_TRUE(pto::subscribe(&counterB, 1u, 0u).ok());
         pto::fence();
         ASSERT_TRUE(pto::publish(&counterA).ok());
         ASSERT_TRUE(pto::publish(&counterB).ok());
 
         pto::SyncNotifyMessage first{};
         pto::SyncNotifyMessage second{};
-        ASSERT_EQ(pto::PTORecvMessage(first), LINX_MSGB_OK);
-        ASSERT_EQ(pto::PTORecvMessage(second), LINX_MSGB_OK);
+        ASSERT_EQ(pto::PTORecvMessage(0u, first), LINX_MSGB_OK);
+        ASSERT_EQ(pto::PTORecvMessage(0u, second), LINX_MSGB_OK);
         EXPECT_TRUE(first.matches(&counterA));
         EXPECT_TRUE(second.matches(&counterB));
     }
 }
+
+TEST(LinxGqmPubSubTest, TwoThreadsOnePeSharedMsgbCrossBankPubSub) { ASSERT_TRUE(RunTwoThreadPerPeSharedMsgbPubSub()); }
 
 TEST(LinxGqmPubSubTest, Paired16BEightWorkerMpmcFifoAndSyncCore) { ASSERT_TRUE(RunGqmPairEightWorkerMpmcFifo()); }
 
@@ -284,7 +302,7 @@ TEST(LinxGqmPubSubTest, MissingWriteFenceRejectedAndIdleCounterPoolReuse)
     pto::SyncNotifyMessage notice{};
     ASSERT_EQ(
         pto::PTORecvMessage(
-            notice, [leasedQ](const pto::SyncNotifyMessage& m) { return m.matches(leasedQ); },
+            0u, notice, [leasedQ](const pto::SyncNotifyMessage& m) { return m.matches(leasedQ); },
             pto::MsgWaitPolicy::Spin),
         LINX_MSGB_OK);
     EXPECT_EQ(sharedData[0], 0x12345678u);
@@ -329,6 +347,7 @@ TEST(LinxGqmPubSubTest, LinxTargetPtoCTwoCoreTwoTStoreConcurrentAndDelayed)
 
 TEST(LinxGqmPubSubTest, LinxTargetPtoCPairedMpmcAndAllGatherAllReduceAllToAll)
 {
+    ASSERT_TRUE(linx_target::RunTwoThreadPerPeSharedMsgbPubSub());
     ASSERT_TRUE(linx_target::RunGqmPairEightWorkerMpmcFifo());
     ASSERT_TRUE(linx_target::RunMultiCorePubSubAllGather());
     ASSERT_TRUE(linx_target::RunMultiCorePubSubAllReduce());

@@ -56,6 +56,7 @@ namespace pto::linx_collective {
 
 enum SsrAddress : uint32_t {
     SSR_SYS_LXLCID = 0x0021u,
+    SSR_SYS_THREAD_ID = 0x0026u,
     SSR_PEID = 0x0802u,
     SSR_MSGB_TXCONTROL = 0x0830u,
     SSR_MSGB_DATA1 = 0x0831u,
@@ -127,6 +128,7 @@ public:
     static constexpr unsigned kPEs = 4;
     static constexpr unsigned kACRs = 16;
     static constexpr unsigned kThreads = 2;
+    static constexpr unsigned kMsgbsPerPe = kThreads;
     static constexpr unsigned kWorkers = kPEs * kThreads;
     static constexpr unsigned kEndpoints = kMaxCores * kWorkers * kACRs;
     static constexpr unsigned kServiceBank = kEndpoints;
@@ -157,6 +159,7 @@ public:
     struct SubscriptionRecord {
         unsigned workerCore = 0;
         unsigned workerPe = 0;
+        uint32_t msgbId = 0;
         uint32_t endpoint = 0;
         uintptr_t counter = 0;
         uint16_t threshold = 0;
@@ -176,6 +179,11 @@ public:
     static constexpr uint32_t endpointId(unsigned core, unsigned pe, unsigned acr = 0, unsigned slot = 0)
     {
         return static_cast<uint32_t>((core * kWorkers + slot * kPEs + pe) * kACRs + acr);
+    }
+
+    static constexpr uint32_t peEndpointId(unsigned core, unsigned pe, uint32_t msgbId = 0, unsigned acr = 0)
+    {
+        return endpointId(core, pe, acr, msgbId);
     }
 
     static constexpr uint64_t statusWord(uint64_t primary, unsigned status)
@@ -201,6 +209,7 @@ public:
         coreBarrierArrived_ = {};
         coreBarrierGeneration_ = {};
         configuredPeCount_ = 1;
+        configuredThreadsPerPe_ = 1;
         nextReleaseTicket_ = 1;
         storeVisibilityDelayed_ = false;
         saDelivering_ = false;
@@ -245,41 +254,55 @@ public:
             region.address = m.address;
             region.sharedData = m.data;
             region.sizeBytes = m.sizeBytes;
-            region.coreViews.resize(coreCount);
-            region.coreBaselines.resize(coreCount);
-            for (unsigned c = 0; c < coreCount; ++c) {
-                region.coreViews[c].assign(m.data, m.data + m.sizeBytes);
-                region.coreBaselines[c].assign(m.data, m.data + m.sizeBytes);
+            const std::size_t viewCount = static_cast<std::size_t>(coreCount) * kWorkers;
+            region.coreViews.resize(viewCount);
+            region.coreBaselines.resize(viewCount);
+            for (std::size_t v = 0; v < viewCount; ++v) {
+                region.coreViews[v].assign(m.data, m.data + m.sizeBytes);
+                region.coreBaselines[v].assign(m.data, m.data + m.sizeBytes);
             }
             sharedRegions_.push_back(std::move(region));
         }
     }
 
-    std::byte* coreShadowPointer(unsigned core, void* sharedPtr, std::size_t bytes = 1)
+    std::byte* workerShadowPointer(unsigned core, unsigned pe, unsigned slot, void* sharedPtr, std::size_t bytes = 1)
     {
         std::lock_guard<std::mutex> guard(mutex_);
+        const std::size_t viewIdx = workerViewIndexLocked(core, pe, slot);
         const uintptr_t addr = reinterpret_cast<uintptr_t>(sharedPtr);
         for (auto& region : sharedRegions_) {
             if (addr >= region.address && addr <= region.address + region.sizeBytes &&
-                bytes <= region.sizeBytes - (addr - region.address) && core < region.coreViews.size()) {
-                return region.coreViews[core].data() + (addr - region.address);
+                bytes <= region.sizeBytes - (addr - region.address) && viewIdx < region.coreViews.size()) {
+                return region.coreViews[viewIdx].data() + (addr - region.address);
             }
         }
         return static_cast<std::byte*>(sharedPtr);
     }
 
-    std::vector<std::pair<uintptr_t, std::span<std::byte>>> coreShadowMappings(unsigned core)
+    std::byte* coreShadowPointer(unsigned core, void* sharedPtr, std::size_t bytes = 1)
+    {
+        return workerShadowPointer(core, 0u, 0u, sharedPtr, bytes);
+    }
+
+    std::vector<std::pair<uintptr_t, std::span<std::byte>>> workerShadowMappings(
+        unsigned core, unsigned pe = 0, unsigned slot = 0)
     {
         std::lock_guard<std::mutex> guard(mutex_);
+        const std::size_t viewIdx = workerViewIndexLocked(core, pe, slot);
         std::vector<std::pair<uintptr_t, std::span<std::byte>>> result;
         result.reserve(sharedRegions_.size());
         for (auto& region : sharedRegions_) {
-            if (core < region.coreViews.size()) {
+            if (viewIdx < region.coreViews.size()) {
                 result.emplace_back(
-                    region.address, std::span<std::byte>(region.coreViews[core].data(), region.sizeBytes));
+                    region.address, std::span<std::byte>(region.coreViews[viewIdx].data(), region.sizeBytes));
             }
         }
         return result;
+    }
+
+    std::vector<std::pair<uintptr_t, std::span<std::byte>>> coreShadowMappings(unsigned core)
+    {
+        return workerShadowMappings(core, 0u, 0u);
     }
 
     void enableCoreEndpoint(
@@ -342,88 +365,115 @@ public:
 
     // -------------------------------------------------------------------------
     // System Register & MSGB Operations (PTO-SPEC #426)
+    //   1 PE's 2 threads share 2 MSGB banks (msgbId in 0..1) without thread isolation.
     // -------------------------------------------------------------------------
-    uint64_t ssrRead(const WorkerContext& ctx, uint32_t address)
+    uint64_t ssrReadBank(const WorkerContext& ctx, uint32_t msgbId, uint32_t address)
     {
         if (address == SSR_SYS_LXLCID) {
             return ctx.logicalCoreId;
         }
+        if (address == SSR_SYS_THREAD_ID) {
+            return ctx.slot;
+        }
         if (address == SSR_PEID) {
             return ctx.pe;
         }
-        if (!ctx.serviceAgent) {
-            deliverPendingNotifications(&ctx);
+        const WorkerContext bankCtx = makeBankContext(ctx, msgbId);
+        const unsigned callerSlot = callerSlotOf(ctx);
+        if (!bankCtx.serviceAgent) {
+            deliverPendingNotifications(&bankCtx);
         }
         std::lock_guard<std::mutex> guard(mutex_);
-        if (!ctx.serviceAgent) {
+        if (!bankCtx.serviceAgent) {
             progressManagedQueuesLocked();
         }
-        if (!validMsgbAccess(address, false, ctx.acr)) {
+        if (!validMsgbAccess(address, false, bankCtx.acr)) {
             throw MsgbFault("MSGB read access class violation");
         }
-        validateContextLocked(ctx, !isConfigReg(address));
+        validateContextLocked(bankCtx, !isConfigReg(address));
         if (address == SSR_MSGB_CFGSEL) {
-            return ctx.serviceAgent ? 0u : selectors_[ctx.core][ctx.pe][ctx.slot];
+            return bankCtx.serviceAgent ? 0u : selectors_[bankCtx.core][bankCtx.pe][bankCtx.slot];
         }
-        Bank& b = banks_[isConfigReg(address) ? selectedEndpointLocked(ctx) : indexOf(ctx)];
-        return readMsgbBankRegLocked(b, ctx, address);
+        Bank& b = banks_[isConfigReg(address) ? selectedEndpointLocked(bankCtx) : indexOf(bankCtx)];
+        return readMsgbBankRegLocked(b, bankCtx, callerSlot, address);
     }
 
-    void ssrWrite(const WorkerContext& ctx, uint32_t address, uint64_t value)
+    uint64_t ssrRead(const WorkerContext& ctx, uint32_t address)
     {
-        if (!ctx.serviceAgent && address == SSR_MSGB_RXCLAIM) {
-            deliverPendingNotifications(&ctx);
+        if (!ctx.serviceAgent && ctx.slot >= kThreads && address != SSR_SYS_LXLCID && address != SSR_SYS_THREAD_ID &&
+            address != SSR_PEID) {
+            throw MsgbFault("MSGB requires current enabled kernel binding");
+        }
+        return ssrReadBank(ctx, ctx.serviceAgent ? 0u : ctx.slot, address);
+    }
+
+    void ssrWriteBank(const WorkerContext& ctx, uint32_t msgbId, uint32_t address, uint64_t value)
+    {
+        const WorkerContext bankCtx = makeBankContext(ctx, msgbId);
+        const unsigned callerSlot = callerSlotOf(ctx);
+        if (!bankCtx.serviceAgent && address == SSR_MSGB_RXCLAIM) {
+            deliverPendingNotifications(&bankCtx);
         }
         bool postDeliver = false;
         bool yieldOnEmptyClaim = false;
         {
             std::lock_guard<std::mutex> guard(mutex_);
-            if (!validMsgbAccess(address, true, ctx.acr)) {
+            if (!validMsgbAccess(address, true, bankCtx.acr)) {
                 throw MsgbFault("MSGB write access class violation");
             }
-            validateContextLocked(ctx, !isConfigReg(address));
+            validateContextLocked(bankCtx, !isConfigReg(address));
             if (address == SSR_MSGB_CFGSEL) {
-                if (value >= kACRs || ctx.serviceAgent) {
+                if (value >= kACRs || bankCtx.serviceAgent) {
                     throw MsgbFault("MSGBCFGSEL reserved bits");
                 }
-                selectors_[ctx.core][ctx.pe][ctx.slot] = static_cast<unsigned>(value);
+                selectors_[bankCtx.core][bankCtx.pe][bankCtx.slot] = static_cast<unsigned>(value);
                 return;
             }
-            Bank& b = banks_[isConfigReg(address) ? selectedEndpointLocked(ctx) : indexOf(ctx)];
-            writeMsgbBankRegLocked(b, ctx, address, value, postDeliver, yieldOnEmptyClaim);
+            Bank& b = banks_[isConfigReg(address) ? selectedEndpointLocked(bankCtx) : indexOf(bankCtx)];
+            writeMsgbBankRegLocked(b, bankCtx, callerSlot, address, value, postDeliver, yieldOnEmptyClaim);
         }
         if (postDeliver) {
-            deliverPendingNotifications(&ctx);
+            deliverPendingNotifications(&bankCtx);
         } else if (yieldOnEmptyClaim) {
             std::this_thread::yield();
         }
     }
 
-    void bseSend(const WorkerContext& ctx, uint64_t control, uint64_t occurrenceKey = 0)
+    void ssrWrite(const WorkerContext& ctx, uint32_t address, uint64_t value)
     {
+        if (!ctx.serviceAgent && ctx.slot >= kThreads) {
+            throw MsgbFault("MSGB requires current enabled kernel binding");
+        }
+        ssrWriteBank(ctx, ctx.serviceAgent ? 0u : ctx.slot, address, value);
+    }
+
+    void bseSendBank(const WorkerContext& ctx, uint32_t msgbId, uint64_t control, uint64_t occurrenceKey = 0)
+    {
+        const WorkerContext bankCtx = makeBankContext(ctx, msgbId);
         bool wasBusy = false;
         {
             std::lock_guard<std::mutex> guard(mutex_);
-            validateContextLocked(ctx, true);
-            const unsigned srcIndex = indexOf(ctx);
+            validateContextLocked(bankCtx, true);
+            const unsigned srcIndex = indexOf(bankCtx);
             Bank& source = banks_[srcIndex];
             if (clusterAbort_) {
                 source.tx = MSGB_IO_ERROR;
                 source.txValid = true;
                 return;
             }
-            if (occurrenceKey != 0 && checkDuplicateReceiptLocked(source, ctx, control, occurrenceKey)) {
+            if (occurrenceKey != 0 && checkDuplicateReceiptLocked(source, bankCtx, control, occurrenceKey)) {
                 return;
             }
-            MsgbCode result =
-                (ctx.serviceAgent || !draining_[ctx.core]) ? admitPacketLocked(srcIndex, control) : MSGB_BAD_COMMAND;
-            if (result == MSGB_BUSY && ctx.serviceAgent) {
+            MsgbCode result = (bankCtx.serviceAgent || !draining_[bankCtx.core]) ?
+                                  admitPacketLocked(srcIndex, control) :
+                                  MSGB_BAD_COMMAND;
+            if (result == MSGB_BUSY && bankCtx.serviceAgent) {
                 result = MSGB_IO_ERROR;
             }
             source.tx = result;
             source.txValid = true;
             if (result == MSGB_OK) {
-                recordSendReceiptLocked(source, ctx, control, occurrenceKey);
+                recordSendReceiptLocked(source, bankCtx, control, occurrenceKey);
                 changed_.notify_all();
             } else if (result == MSGB_BUSY) {
                 wasBusy = true;
@@ -434,44 +484,66 @@ public:
         }
     }
 
-    void bweWait(const WorkerContext& ctx)
+    void bseSend(const WorkerContext& ctx, uint64_t control, uint64_t occurrenceKey = 0)
     {
-        if (!ctx.serviceAgent) {
-            deliverPendingNotifications(&ctx);
+        if (!ctx.serviceAgent && ctx.slot >= kThreads) {
+            throw MsgbFault("MSGB requires current enabled kernel binding");
+        }
+        bseSendBank(ctx, ctx.serviceAgent ? 0u : ctx.slot, control, occurrenceKey);
+    }
+
+    void bweWaitBank(const WorkerContext& ctx, uint32_t msgbId)
+    {
+        const WorkerContext bankCtx = makeBankContext(ctx, msgbId);
+        if (!bankCtx.serviceAgent) {
+            deliverPendingNotifications(&bankCtx);
         }
         bool needDeliver = false;
         {
             std::unique_lock<std::mutex> lock(mutex_);
-            validateContextLocked(ctx, true);
-            const unsigned ep = indexOf(ctx);
+            validateContextLocked(bankCtx, true);
+            const unsigned ep = indexOf(bankCtx);
             Bank& b = banks_[ep];
             ++b.waitEvents;
             progressManagedQueuesLocked();
             if (b.queued.valid || hasPendingNotificationForEndpointLocked(ep) || activeWorkers_ <= 1 || clusterAbort_) {
                 needDeliver = !b.queued.valid && hasPendingNotificationForEndpointLocked(ep);
             } else {
-                b.waiting = true;
+                ++b.waiters;
                 changed_.wait_for(lock, std::chrono::microseconds(500), [&] {
                     progressManagedQueuesLocked();
                     return b.queued.valid || hasPendingNotificationForEndpointLocked(ep) || activeWorkers_ <= 1 ||
                            clusterAbort_;
                 });
-                b.waiting = false;
+                if (b.waiters > 0u) {
+                    --b.waiters;
+                }
                 needDeliver = !b.queued.valid && hasPendingNotificationForEndpointLocked(ep);
             }
         }
-        if (needDeliver && !ctx.serviceAgent) {
-            deliverPendingNotifications(&ctx);
+        if (needDeliver && !bankCtx.serviceAgent) {
+            deliverPendingNotifications(&bankCtx);
         }
     }
 
-    void setConfiguredPeCount(unsigned peCount)
+    void bweWait(const WorkerContext& ctx)
+    {
+        if (!ctx.serviceAgent && ctx.slot >= kThreads) {
+            throw MsgbFault("MSGB requires current enabled kernel binding");
+        }
+        bweWaitBank(ctx, ctx.serviceAgent ? 0u : ctx.slot);
+    }
+
+    void setConfiguredWorkerTopology(unsigned peCount, unsigned threadsPerPe = 1)
     {
         std::lock_guard<std::mutex> guard(mutex_);
         configuredPeCount_ = (peCount >= 1u && peCount <= kPEs) ? peCount : 1u;
+        configuredThreadsPerPe_ = (threadsPerPe >= 1u && threadsPerPe <= kThreads) ? threadsPerPe : 1u;
         coreBarrierArrived_ = {};
         coreBarrierGeneration_ = {};
     }
+
+    void setConfiguredPeCount(unsigned peCount) { setConfiguredWorkerTopology(peCount, 1u); }
 
     void syncCore(const WorkerContext& ctx)
     {
@@ -479,13 +551,14 @@ public:
         if (ctx.core >= kMaxCores) {
             throw MsgbFault("SYNC_CORE core index out of range");
         }
-        const unsigned peCount = configuredPeCount_;
-        if (peCount <= 1u || activeWorkers_ <= 1u) {
+        const unsigned workersPerCore = configuredPeCount_ * configuredThreadsPerPe_;
+        if (workersPerCore <= 1u || activeWorkers_ <= 1u) {
             hostMemoryFence(std::memory_order_seq_cst);
             return;
         }
-        const unsigned activeMask = (1u << peCount) - 1u;
-        const unsigned bit = 1u << (ctx.pe % kPEs);
+        const unsigned activeMask = (1u << workersPerCore) - 1u;
+        const unsigned workerIdx = (ctx.pe % kPEs) * configuredThreadsPerPe_ + (ctx.slot % configuredThreadsPerPe_);
+        const unsigned bit = 1u << workerIdx;
         const uint64_t gen = coreBarrierGeneration_[ctx.core];
         coreBarrierArrived_[ctx.core] |= bit;
         if ((coreBarrierArrived_[ctx.core] & activeMask) == activeMask) {
@@ -495,6 +568,7 @@ public:
         } else {
             changed_.wait(lock, [&] { return coreBarrierGeneration_[ctx.core] != gen || clusterAbort_; });
         }
+        refreshWorkerShadowReadsLocked(ctx.core, ctx.pe, callerSlotOf(ctx));
     }
 
     uint64_t endpointWaitCount(uint32_t endpoint) const
@@ -524,11 +598,12 @@ public:
             throw std::invalid_argument("Null pointer in staged store");
         }
         std::lock_guard<std::mutex> guard(mutex_);
+        const std::size_t viewIdx = workerViewIndexLocked(ctx.core, ctx.pe, ctx.slot);
         const uintptr_t addr = reinterpret_cast<uintptr_t>(dst);
         for (auto& region : sharedRegions_) {
             if (addr >= region.address && addr <= region.address + region.sizeBytes &&
-                bytes <= region.sizeBytes - (addr - region.address) && ctx.core < region.coreViews.size()) {
-                std::memcpy(region.coreViews[ctx.core].data() + (addr - region.address), src, bytes);
+                bytes <= region.sizeBytes - (addr - region.address) && viewIdx < region.coreViews.size()) {
+                std::memcpy(region.coreViews[viewIdx].data() + (addr - region.address), src, bytes);
                 return;
             }
         }
@@ -539,7 +614,7 @@ public:
         if (!storeVisibilityDelayed_) {
             std::memcpy(write.destination, write.payload.data(), bytes);
         }
-        unfencedWrites_[{ctx.core, ctx.pe}].push_back(std::move(write));
+        unfencedWrites_[workerKey(ctx.core, ctx.pe, ctx.slot)].push_back(std::move(write));
     }
 
     void fenceD(const WorkerContext& ctx, unsigned pred = 2u, unsigned succ = 6u)
@@ -554,7 +629,7 @@ public:
                 needDeliver = flushWriteOrderingFenceLocked(ctx);
             }
             if (ordersReads) {
-                refreshCoreShadowReadsLocked(ctx.core);
+                refreshWorkerShadowReadsLocked(ctx.core, ctx.pe, ctx.slot);
             }
             hostMemoryFence(std::memory_order_seq_cst);
         }
@@ -566,7 +641,7 @@ public:
     void refreshWorkerReads(const WorkerContext& ctx)
     {
         std::lock_guard<std::mutex> guard(mutex_);
-        refreshCoreShadowReadsLocked(ctx.core);
+        refreshWorkerShadowReadsLocked(ctx.core, ctx.pe, ctx.slot);
         hostMemoryFence(std::memory_order_acquire);
     }
 
@@ -817,7 +892,7 @@ public:
         }
         if ((flags & 1u) == 0u && entry.releaseEpoch != 0u) {
             lastAcquireEpoch_ = entry.releaseEpoch;
-            refreshCoreShadowReadsLocked(ctx.core);
+            refreshWorkerShadowReadsLocked(ctx.core, ctx.pe, ctx.slot);
         }
         if ((flags & 2u) != 0u) {
             ++eventEpoch_;
@@ -981,7 +1056,7 @@ private:
     struct Bank {
         bool enabled = false;
         bool domainBound = false;
-        bool waiting = false;
+        unsigned waiters = 0;
         uint64_t domain = 0;
         uint64_t invocation = 0;
         uint16_t rxEpoch = 0;
@@ -996,11 +1071,11 @@ private:
         bool txValid = false;
         Packet queued{};
         Snapshot snapshot{};
-        MsgbCode rx = MSGB_NONE;
-        MsgbCode ack = MSGB_NONE;
-        bool ackValid = false;
+        std::array<MsgbCode, kThreads> rxSlot{};
+        std::array<MsgbCode, kThreads> ackSlot{};
+        std::array<bool, kThreads> ackValidSlot{};
+        std::array<uint64_t, kThreads> ackIdSlot{};
         bool lastSuccessValid = false;
-        uint64_t ackId = 0;
         uint64_t lastSuccess = 0;
         std::array<Receipt, kMaxReceipts> receipts{};
         std::size_t receiptCursor = 0;
@@ -1025,6 +1100,7 @@ private:
     struct ReleaseTicket {
         unsigned core = 0;
         unsigned pe = 0;
+        unsigned slot = 0;
         TicketState state = TicketState::Visible;
         uint32_t pendingRefs = 0;
         std::vector<StagedWrite> writes;
@@ -1106,6 +1182,22 @@ private:
     {
         return c.serviceAgent ? kServiceBank : endpointId(c.core, c.pe, c.acr, c.slot);
     }
+    static unsigned callerSlotOf(const WorkerContext& c) { return c.serviceAgent ? 0u : (c.slot % kThreads); }
+    static uint32_t workerKey(unsigned core, unsigned pe, unsigned slot)
+    {
+        return static_cast<uint32_t>((core * kPEs + pe) * kThreads + (slot % kThreads));
+    }
+    static WorkerContext makeBankContext(const WorkerContext& ctx, uint32_t msgbId)
+    {
+        if (msgbId >= kThreads) {
+            throw MsgbFault("MSGB bank index out of range");
+        }
+        WorkerContext bankCtx = ctx;
+        if (!bankCtx.serviceAgent) {
+            bankCtx.slot = msgbId;
+        }
+        return bankCtx;
+    }
 
     unsigned selectedEndpointLocked(const WorkerContext& c) const
     {
@@ -1172,13 +1264,14 @@ private:
         }
     }
 
-    uint64_t readMsgbRxMetaLocked(const Bank& b, const WorkerContext& ctx, uint32_t address) const
+    uint64_t readMsgbRxMetaLocked(const Bank& b, const WorkerContext& ctx, unsigned callerSlot, uint32_t address) const
     {
+        const MsgbCode rx = b.rxSlot[callerSlot];
         if (address == SSR_MSGB_RXSTATE) {
             if (!isOwner(b, ctx)) {
-                return uint64_t(b.rx);
+                return uint64_t(rx);
             }
-            return uint64_t(b.rx) | 0x100u | (b.snapshot.acked ? 0x200u : 0u) |
+            return uint64_t(rx) | 0x100u | (b.snapshot.acked ? 0x200u : 0u) |
                    (uint64_t(b.snapshot.packet.count) << 12u);
         }
         if (address == SSR_MSGB_RXTOKEN) {
@@ -1193,7 +1286,7 @@ private:
         return address == SSR_MSGB_RXID_LO ? b.snapshot.packet.idLo : b.snapshot.packet.control;
     }
 
-    uint64_t readMsgbBankRegLocked(Bank& b, const WorkerContext& ctx, uint32_t address)
+    uint64_t readMsgbBankRegLocked(Bank& b, const WorkerContext& ctx, unsigned callerSlot, uint32_t address)
     {
         if (address >= SSR_MSGB_DATA1 && address <= SSR_MSGB_DATA10) {
             const unsigned word = address - SSR_MSGB_DATA1;
@@ -1205,7 +1298,7 @@ private:
         }
         if (address == SSR_MSGB_RXSTATE || address == SSR_MSGB_RXTOKEN ||
             (address >= SSR_MSGB_RXID_HI && address <= SSR_MSGB_RXCONTROL)) {
-            return readMsgbRxMetaLocked(b, ctx, address);
+            return readMsgbRxMetaLocked(b, ctx, callerSlot, address);
         }
         switch (address) {
             case SSR_MSGB_CFG:
@@ -1217,9 +1310,9 @@ private:
             case SSR_MSGB_TXCONTROL:
                 return b.control;
             case SSR_MSGB_ACKSTAT:
-                return resultWord(b.ack, b.ackValid);
+                return resultWord(b.ackSlot[callerSlot], b.ackValidSlot[callerSlot]);
             case SSR_MSGB_ACKID:
-                return b.ackId;
+                return b.ackIdSlot[callerSlot];
             case SSR_MSGB_TXID_HI:
                 return b.txHi;
             case SSR_MSGB_TXID_LO:
@@ -1232,7 +1325,8 @@ private:
     }
 
     void writeMsgbBankRegLocked(
-        Bank& b, const WorkerContext& ctx, uint32_t address, uint64_t value, bool& postDeliver, bool& yieldOnEmptyClaim)
+        Bank& b, const WorkerContext& ctx, unsigned callerSlot, uint32_t address, uint64_t value, bool& postDeliver,
+        bool& yieldOnEmptyClaim)
     {
         if (address == SSR_MSGB_DOMAIN) {
             if (b.enabled || !isQuiet(b) || (b.domainBound && b.domain != value)) {
@@ -1252,21 +1346,21 @@ private:
         }
         if (address == SSR_MSGB_RXCLAIM) {
             progressManagedQueuesLocked();
-            claimBankLocked(b, ctx, value);
-            if (b.rx == MSGB_OK && !ctx.serviceAgent) {
-                refreshCoreShadowReadsLocked(ctx.core);
-            } else if (b.rx == MSGB_EMPTY && activeWorkers_ > 1u) {
+            claimBankLocked(b, ctx, callerSlot, value);
+            if (b.rxSlot[callerSlot] == MSGB_OK && !ctx.serviceAgent) {
+                refreshWorkerShadowReadsLocked(ctx.core, ctx.pe, callerSlot);
+            } else if (b.rxSlot[callerSlot] == MSGB_EMPTY && activeWorkers_ > 1u) {
                 yieldOnEmptyClaim = true;
             }
             return;
         }
         if (address == SSR_MSGB_RXRELEASE || address == SSR_MSGB_ACK) {
             if (address == SSR_MSGB_RXRELEASE) {
-                releaseBankLocked(b, ctx, value);
+                releaseBankLocked(b, ctx, callerSlot, value);
             } else {
-                ackBankLocked(b, ctx, value);
+                ackBankLocked(b, ctx, callerSlot, value);
                 if (!ctx.serviceAgent) {
-                    refreshCoreShadowReadsLocked(ctx.core);
+                    refreshWorkerShadowReadsLocked(ctx.core, ctx.pe, callerSlot);
                 }
             }
             postDeliver = !ctx.serviceAgent && !pendingNotifications_.empty();
@@ -1312,7 +1406,8 @@ private:
 
     void gatherFencedWritesLocked(const WorkerContext& ctx, std::vector<StagedWrite>& writes)
     {
-        auto prevIt = lastFencedTicket_.find({ctx.core, ctx.pe});
+        const uint32_t key = workerKey(ctx.core, ctx.pe, ctx.slot);
+        auto prevIt = lastFencedTicket_.find(key);
         if (prevIt != lastFencedTicket_.end()) {
             auto ticketIt = releaseTickets_.find(prevIt->second);
             if (ticketIt != releaseTickets_.end() && ticketIt->second.pendingRefs == 0u) {
@@ -1325,14 +1420,14 @@ private:
             }
             lastFencedTicket_.erase(prevIt);
         }
-        auto unfencedIt = unfencedWrites_.find({ctx.core, ctx.pe});
+        auto unfencedIt = unfencedWrites_.find(key);
         if (unfencedIt != unfencedWrites_.end()) {
             writes.insert(
                 writes.end(), std::make_move_iterator(unfencedIt->second.begin()),
                 std::make_move_iterator(unfencedIt->second.end()));
             unfencedWrites_.erase(unfencedIt);
         }
-        collectCoreShadowDiffsLocked(ctx.core, writes);
+        collectWorkerShadowDiffsLocked(workerViewIndexLocked(ctx.core, ctx.pe, ctx.slot), writes);
     }
 
     bool flushWriteOrderingFenceLocked(const WorkerContext& ctx)
@@ -1344,15 +1439,17 @@ private:
             ReleaseTicket ticket;
             ticket.core = ctx.core;
             ticket.pe = ctx.pe;
+            ticket.slot = ctx.slot;
             ticket.state = TicketState::Delayed;
             ticket.writes = std::move(writes);
             releaseTickets_[ticketId] = std::move(ticket);
-            lastFencedTicket_[{ctx.core, ctx.pe}] = ticketId;
+            lastFencedTicket_[workerKey(ctx.core, ctx.pe, ctx.slot)] = ticketId;
             return false;
         }
         ReleaseTicket immediate;
         immediate.core = ctx.core;
         immediate.pe = ctx.pe;
+        immediate.slot = ctx.slot;
         immediate.state = TicketState::Visible;
         immediate.writes = std::move(writes);
         commitTicketWritesLocked(immediate);
@@ -1412,9 +1509,9 @@ private:
         req.producerCore = ctx.core;
         req.producerPe = ctx.pe;
         if (static_cast<uint16_t>(req.word >> 48u) == SA_OP_PUBLISH) {
-            req.missingWriteFence = hasDirtyWritesLocked(ctx.core, ctx.pe);
+            req.missingWriteFence = hasDirtyWritesLocked(ctx.core, ctx.pe, ctx.slot);
             if (!req.missingWriteFence) {
-                req.serviceTicket = bindDelayedTicketLocked(ctx.core, ctx.pe);
+                req.serviceTicket = bindDelayedTicketLocked(ctx.core, ctx.pe, ctx.slot);
             }
         }
         counterIt->second.pendingQueue.push_back(req);
@@ -1500,7 +1597,7 @@ private:
         const uint64_t updated = packStatelessDesc(activeQdat, capacity, (nextHead == tail) ? 2u : 0u, nextHead, tail);
         std::memcpy(descBytes, &updated, sizeof(uint64_t));
         syncDescriptorAcrossShadowsLocked(address);
-        refreshCoreShadowReadsLocked(ctx.core);
+        refreshWorkerShadowReadsLocked(ctx.core, ctx.pe, ctx.slot);
         hostMemoryFence(std::memory_order_acquire);
         response.status = statusWord(used - 1u, 0u);
         return response;
@@ -1515,9 +1612,9 @@ private:
         auto counterIt = managedCounters_.find(address);
         if (counterIt != managedCounters_.end() && counterIt->second.active &&
             static_cast<uint16_t>(entry >> 48u) == SA_OP_PUBLISH) {
-            queued.missingWriteFence = hasDirtyWritesLocked(ctx.core, ctx.pe);
+            queued.missingWriteFence = hasDirtyWritesLocked(ctx.core, ctx.pe, ctx.slot);
             if (!queued.missingWriteFence) {
-                queued.serviceTicket = bindDelayedTicketLocked(ctx.core, ctx.pe);
+                queued.serviceTicket = bindDelayedTicketLocked(ctx.core, ctx.pe, ctx.slot);
             }
         }
         if (!relaxed) {
@@ -1563,7 +1660,7 @@ private:
         if (!isQuiet(b)) {
             throw MsgbFault("MSGB retirement requires bank quiescence");
         }
-        b.waiting = false;
+        b.waiters = 0;
         b.enabled = false;
         b.invocation = 0;
         b.staging = {};
@@ -1572,11 +1669,11 @@ private:
         b.txLo = 0;
         b.tx = MSGB_NONE;
         b.txValid = false;
-        b.rx = MSGB_NONE;
-        b.ack = MSGB_NONE;
-        b.ackValid = false;
+        b.rxSlot = {};
+        b.ackSlot = {};
+        b.ackValidSlot = {};
+        b.ackIdSlot = {};
         b.lastSuccessValid = false;
-        b.ackId = 0;
         b.lastSuccess = 0;
         b.receipts = {};
         b.receiptCursor = 0;
@@ -1593,7 +1690,7 @@ private:
             if (v != 0u || !isQuiet(b)) {
                 throw MsgbFault("MSGBCFG disable requires zero and quiescence");
             }
-            b.waiting = false;
+            b.waiters = 0;
             b.enabled = false;
             return;
         }
@@ -1623,32 +1720,32 @@ private:
         if (advance) {
             b.lastSuccessValid = false;
             b.lastSuccess = 0;
-            b.ackValid = false;
-            b.rx = MSGB_NONE;
+            b.ackValidSlot = {};
+            b.rxSlot = {};
         }
         b.invocation = c.invocation;
         b.enabled = true;
     }
 
-    void claimBankLocked(Bank& b, const WorkerContext& c, uint64_t v)
+    void claimBankLocked(Bank& b, const WorkerContext& c, unsigned callerSlot, uint64_t v)
     {
         if (v == 0u) {
             return;
         }
         if (v != 1u) {
-            b.rx = MSGB_BAD_COMMAND;
+            b.rxSlot[callerSlot] = MSGB_BAD_COMMAND;
             return;
         }
         if (b.snapshot.valid) {
-            b.rx = MSGB_BUSY;
+            b.rxSlot[callerSlot] = MSGB_BUSY;
             return;
         }
         if (!b.queued.valid) {
-            b.rx = MSGB_EMPTY;
+            b.rxSlot[callerSlot] = MSGB_EMPTY;
             return;
         }
         if (b.claimSequence == kMaxClaimSequence) {
-            b.rx = MSGB_EXHAUSTED;
+            b.rxSlot[callerSlot] = MSGB_EXHAUSTED;
             return;
         }
         ++b.claimSequence;
@@ -1658,10 +1755,10 @@ private:
         b.snapshot.token = (uint64_t(b.rxEpoch) << 48u) | b.claimSequence;
         b.snapshot.reads = 0;
         b.snapshot.packet = b.queued;
-        b.rx = MSGB_OK;
+        b.rxSlot[callerSlot] = MSGB_OK;
     }
 
-    void ackBankLocked(Bank& b, const WorkerContext& c, uint64_t token)
+    void ackBankLocked(Bank& b, const WorkerContext& c, unsigned callerSlot, uint64_t token)
     {
         MsgbCode result = MSGB_OK;
         const uint16_t required = static_cast<uint16_t>((1u << b.snapshot.packet.count) - 1u);
@@ -1688,28 +1785,28 @@ private:
             b.lastSuccessValid = true;
             b.lastSuccess = token;
         }
-        b.ack = result;
-        b.ackValid = true;
-        b.ackId = token;
+        b.ackSlot[callerSlot] = result;
+        b.ackValidSlot[callerSlot] = true;
+        b.ackIdSlot[callerSlot] = token;
     }
 
-    void releaseBankLocked(Bank& b, const WorkerContext& c, uint64_t token)
+    void releaseBankLocked(Bank& b, const WorkerContext& c, unsigned callerSlot, uint64_t token)
     {
         if (!validToken(token)) {
-            b.rx = MSGB_BAD_TOKEN;
+            b.rxSlot[callerSlot] = MSGB_BAD_TOKEN;
         } else if (static_cast<uint16_t>(token >> 48u) != b.rxEpoch) {
-            b.rx = MSGB_STALE_EPOCH;
+            b.rxSlot[callerSlot] = MSGB_STALE_EPOCH;
         } else if (!b.snapshot.valid) {
-            b.rx = MSGB_NO_CLAIM;
+            b.rxSlot[callerSlot] = MSGB_NO_CLAIM;
         } else if (!isOwner(b, c)) {
-            b.rx = MSGB_NOT_OWNER;
+            b.rxSlot[callerSlot] = MSGB_NOT_OWNER;
         } else if (token != b.snapshot.token) {
-            b.rx = MSGB_TOKEN_MISMATCH;
+            b.rxSlot[callerSlot] = MSGB_TOKEN_MISMATCH;
         } else if (!b.snapshot.acked && b.claimSequence == kMaxClaimSequence) {
-            b.rx = MSGB_EXHAUSTED;
+            b.rxSlot[callerSlot] = MSGB_EXHAUSTED;
         } else {
             b.snapshot = Snapshot{};
-            b.rx = MSGB_OK;
+            b.rxSlot[callerSlot] = MSGB_OK;
         }
     }
 
@@ -1753,7 +1850,7 @@ private:
             packet.words[i] = source.staging[i];
         }
         dest.queued = packet;
-        dest.waiting = false;
+        dest.waiters = 0;
         source.control = control;
         source.txHi = packet.idHi;
         source.txLo = packet.idLo;
@@ -1801,27 +1898,33 @@ private:
 
     void syncDescriptorAcrossShadowsLocked(uintptr_t descAddr) { syncRangeAcrossShadowsLocked(descAddr, 64u); }
 
-    bool hasCoreShadowDiffsLocked(unsigned core) const
+    unsigned workerViewIndexLocked(unsigned core, unsigned pe, unsigned slot) const
+    {
+        return (configuredThreadsPerPe_ > 1u) ? workerKey(core, pe, slot) : workerKey(core, 0u, 0u);
+    }
+
+    bool hasWorkerShadowDiffsLocked(unsigned viewIdx) const
     {
         for (const auto& region : sharedRegions_) {
-            if (core >= region.coreViews.size()) {
+            if (viewIdx >= region.coreViews.size()) {
                 continue;
             }
-            if (std::memcmp(region.coreViews[core].data(), region.coreBaselines[core].data(), region.sizeBytes) != 0) {
+            if (std::memcmp(region.coreViews[viewIdx].data(), region.coreBaselines[viewIdx].data(), region.sizeBytes) !=
+                0) {
                 return true;
             }
         }
         return false;
     }
 
-    void collectCoreShadowDiffsLocked(unsigned core, std::vector<StagedWrite>& outWrites)
+    void collectWorkerShadowDiffsLocked(unsigned viewIdx, std::vector<StagedWrite>& outWrites)
     {
         for (auto& region : sharedRegions_) {
-            if (core >= region.coreViews.size()) {
+            if (viewIdx >= region.coreViews.size()) {
                 continue;
             }
-            auto& view = region.coreViews[core];
-            auto& base = region.coreBaselines[core];
+            auto& view = region.coreViews[viewIdx];
+            auto& base = region.coreBaselines[viewIdx];
             std::size_t idx = 0;
             while (idx < region.sizeBytes) {
                 if (view[idx] == base[idx]) {
@@ -1855,7 +1958,8 @@ private:
         const std::size_t offset = dstAddr - sharedBase;
         for (std::size_t c = 0; c < region.coreViews.size(); ++c) {
             for (std::size_t b = 0; b < payload.size(); ++b) {
-                if (region.coreViews[c][offset + b] == region.coreBaselines[c][offset + b]) {
+                if (region.coreViews[c][offset + b] == region.coreBaselines[c][offset + b] &&
+                    region.coreViews[c][offset + b] != payload[b]) {
                     region.coreViews[c][offset + b] = payload[b];
                     region.coreBaselines[c][offset + b] = payload[b];
                 }
@@ -1878,16 +1982,17 @@ private:
         hostMemoryFence(std::memory_order_release);
     }
 
-    void refreshCoreShadowReadsLocked(unsigned core)
+    void refreshWorkerShadowReadsLocked(unsigned core, unsigned pe, unsigned slot)
     {
+        const unsigned viewIdx = workerViewIndexLocked(core, pe, slot);
         for (auto& region : sharedRegions_) {
-            if (core >= region.coreViews.size()) {
+            if (viewIdx >= region.coreViews.size()) {
                 continue;
             }
-            auto& view = region.coreViews[core];
-            auto& base = region.coreBaselines[core];
+            auto& view = region.coreViews[viewIdx];
+            auto& base = region.coreBaselines[viewIdx];
             for (std::size_t i = 0; i < region.sizeBytes; ++i) {
-                if (view[i] == base[i]) {
+                if (view[i] == base[i] && view[i] != region.sharedData[i]) {
                     view[i] = region.sharedData[i];
                     base[i] = region.sharedData[i];
                 }
@@ -1895,18 +2000,18 @@ private:
         }
     }
 
-    bool hasDirtyWritesLocked(unsigned core, unsigned pe) const
+    bool hasDirtyWritesLocked(unsigned core, unsigned pe, unsigned slot = 0) const
     {
-        const auto it = unfencedWrites_.find({core, pe});
+        const auto it = unfencedWrites_.find(workerKey(core, pe, slot));
         if (it != unfencedWrites_.end() && !it->second.empty()) {
             return true;
         }
-        return hasCoreShadowDiffsLocked(core);
+        return hasWorkerShadowDiffsLocked(workerViewIndexLocked(core, pe, slot));
     }
 
-    uint64_t bindDelayedTicketLocked(unsigned core, unsigned pe)
+    uint64_t bindDelayedTicketLocked(unsigned core, unsigned pe, unsigned slot = 0)
     {
-        auto lfIt = lastFencedTicket_.find({core, pe});
+        auto lfIt = lastFencedTicket_.find(workerKey(core, pe, slot));
         if (lfIt == lastFencedTicket_.end()) {
             return 0u;
         }
@@ -1932,7 +2037,7 @@ private:
             --it->second.pendingRefs;
         }
         if (it->second.pendingRefs == 0u && it->second.state == TicketState::Visible) {
-            auto lfIt = lastFencedTicket_.find({it->second.core, it->second.pe});
+            auto lfIt = lastFencedTicket_.find(workerKey(it->second.core, it->second.pe, it->second.slot));
             if (lfIt != lastFencedTicket_.end() && lfIt->second == ticketId) {
                 lastFencedTicket_.erase(lfIt);
             }
@@ -1944,7 +2049,7 @@ private:
     {
         for (auto it = releaseTickets_.begin(); it != releaseTickets_.end();) {
             if (it->second.state == TicketState::Visible && it->second.pendingRefs == 0u) {
-                auto lfIt = lastFencedTicket_.find({it->second.core, it->second.pe});
+                auto lfIt = lastFencedTicket_.find(workerKey(it->second.core, it->second.pe, it->second.slot));
                 if (lfIt != lastFencedTicket_.end() && lfIt->second == it->first) {
                     lastFencedTicket_.erase(lfIt);
                 }
@@ -2040,6 +2145,7 @@ private:
             SubscriptionRecord sub;
             sub.workerCore = endpoint / (kWorkers * kACRs);
             sub.workerPe = (endpoint / kACRs) % kPEs;
+            sub.msgbId = ((endpoint / kACRs) / kPEs) % kThreads;
             sub.endpoint = endpoint;
             sub.counter = address;
             sub.threshold = threshold;
@@ -2201,13 +2307,14 @@ private:
     std::map<uintptr_t, StatefulQueue8B> queues8B_;
     std::map<uintptr_t, ManagedCounter> managedCounters_;
     std::deque<Notification> pendingNotifications_;
-    std::map<std::pair<unsigned, unsigned>, std::vector<StagedWrite>> unfencedWrites_;
+    std::map<uint32_t, std::vector<StagedWrite>> unfencedWrites_;
     std::map<uint64_t, ReleaseTicket> releaseTickets_;
-    std::map<std::pair<unsigned, unsigned>, uint64_t> lastFencedTicket_;
+    std::map<uint32_t, uint64_t> lastFencedTicket_;
     std::vector<SharedRegion> sharedRegions_;
     std::array<unsigned, kMaxCores> coreBarrierArrived_{};
     std::array<uint64_t, kMaxCores> coreBarrierGeneration_{};
     unsigned configuredPeCount_ = 1;
+    unsigned configuredThreadsPerPe_ = 1;
     uint64_t nextReleaseTicket_ = 1;
     bool storeVisibilityDelayed_ = false;
     bool saDelivering_ = false;
@@ -2274,6 +2381,7 @@ using SharedRegionDesc = SharedMemoryMapping;
 struct MultiCoreConfig {
     unsigned coreCount = 2;
     unsigned peCount = 1;
+    unsigned threadsPerPe = 1;
     uint64_t domain = 1;
     bool storeVisibilityDelayed = false;
     std::span<const SharedMemoryMapping> sharedMemory{};
@@ -2307,7 +2415,7 @@ inline void prepareFabricForMultiCore(CollectiveFabric& fabric, const MultiCoreC
         fabric.reset(true);
     }
     fabric.setStoreVisibilityDelayed(config.storeVisibilityDelayed);
-    fabric.setConfiguredPeCount(config.peCount);
+    fabric.setConfiguredWorkerTopology(config.peCount, config.threadsPerPe);
     for (unsigned c = 0; c < config.coreCount; ++c) {
         fabric.beginCoreInvocation(c, 1u, config.domain);
     }
@@ -2318,7 +2426,7 @@ inline void prepareFabricForMultiCore(CollectiveFabric& fabric, const MultiCoreC
         ScopedWorkerContext launcherBind(fabric, 0u, 0u, 0u, 0u, 0u, 1u, true);
         config.launcherInit(fabric);
     }
-    fabric.setActiveWorkerCount(config.coreCount * config.peCount);
+    fabric.setActiveWorkerCount(config.coreCount * config.peCount * config.threadsPerPe);
 }
 
 #if PTO_LINX_HAS_CORE_RUNTIME
@@ -2330,39 +2438,56 @@ struct LinxClusterRuntimeState {
 inline LinxClusterRuntimeState createLinxClusterRuntime(CollectiveFabric& fabric, const MultiCoreConfig& config)
 {
     LinxClusterRuntimeState state;
-    state.cores.resize(config.coreCount);
-    state.regions.resize(config.coreCount);
-    for (unsigned c = 0; c < config.coreCount; ++c) {
-        state.cores[c] = std::make_shared<pto::linx_cpu::CoreContext>();
-        state.cores[c]->activeMask = (1u << config.peCount) - 1u;
-        const auto mappings = fabric.coreShadowMappings(c);
-        state.regions[c].reserve(mappings.size());
+    const unsigned workersPerCore = config.peCount * config.threadsPerPe;
+    const unsigned ctxCount = (config.threadsPerPe > 1u) ? (config.coreCount * workersPerCore) : config.coreCount;
+    state.cores.resize(ctxCount);
+    state.regions.resize(ctxCount);
+    for (unsigned idx = 0; idx < ctxCount; ++idx) {
+        const unsigned c = (config.threadsPerPe > 1u) ? (idx / workersPerCore) : idx;
+        const unsigned p = (config.threadsPerPe > 1u) ? ((idx % workersPerCore) / config.threadsPerPe) : 0u;
+        const unsigned t = (config.threadsPerPe > 1u) ? (idx % config.threadsPerPe) : 0u;
+        state.cores[idx] = std::make_shared<pto::linx_cpu::CoreContext>();
+        state.cores[idx]->activeMask = (config.threadsPerPe > 1u) ? (1u << p) : ((1u << config.peCount) - 1u);
+        const auto mappings = fabric.workerShadowMappings(c, p, t);
+        state.regions[idx].reserve(mappings.size());
         for (const auto& [addr, view] : mappings) {
-            state.regions[c].push_back(pto::linx_cpu::MemoryRegion{addr, view});
+            state.regions[idx].push_back(pto::linx_cpu::MemoryRegion{addr, view});
         }
-        state.cores[c]->memory = state.regions[c];
+        state.cores[idx]->memory = state.regions[idx];
     }
     return state;
+}
+
+inline void finishLinxClusterWorker(pto::linx_cpu::CoreContext* linxCore, unsigned p)
+{
+    std::lock_guard lock(linxCore->mutex);
+    linxCore->finished |= (1u << p);
+    pto::linx_cpu::retireSharedExchanges(*linxCore);
+    linxCore->changed.notify_all();
 }
 #endif
 
 template <typename KernelFn, typename ErrorFn>
 void executeMultiCoreWorker(
-    CollectiveFabric& fabric, unsigned c, unsigned p, uint64_t lxlcid, KernelFn& kernel, ErrorFn& recordError
+    CollectiveFabric& fabric, unsigned c, unsigned p, unsigned t, unsigned threadsPerPe, uint64_t lxlcid,
+    KernelFn& kernel, ErrorFn& recordError
 #if PTO_LINX_HAS_CORE_RUNTIME
     ,
     pto::linx_cpu::CoreContext* linxCore
 #endif
 )
 {
-    ScopedWorkerContext bind(fabric, c, p, 0u, 0u, lxlcid, 1u, true);
+    (void)threadsPerPe;
+    ScopedWorkerContext bind(fabric, c, p, 0u, t, lxlcid, 1u, true);
 #if PTO_LINX_HAS_CORE_RUNTIME
     pto::linx_cpu::peIndex = p;
     pto::linx_cpu::currentCore = linxCore;
-    ::pto::linx_collective::tlsCoreSyncHook = &pto::linx_cpu::syncCore;
+    ::pto::linx_collective::tlsCoreSyncHook = (threadsPerPe == 1u) ? &pto::linx_cpu::syncCore : nullptr;
 #endif
     try {
-        if constexpr (std::is_invocable_v<KernelFn, unsigned, unsigned>) {
+        if constexpr (std::is_invocable_v<KernelFn, unsigned, unsigned, unsigned>) {
+            kernel(c, p, t);
+        } else if constexpr (std::is_invocable_v<KernelFn, unsigned, unsigned>) {
             kernel(c, p);
         } else if constexpr (std::is_invocable_v<KernelFn, unsigned>) {
             kernel(static_cast<unsigned>(lxlcid));
@@ -2380,12 +2505,7 @@ void executeMultiCoreWorker(
 #endif
     }
 #if PTO_LINX_HAS_CORE_RUNTIME
-    {
-        std::lock_guard lock(linxCore->mutex);
-        linxCore->finished |= (1u << p);
-        pto::linx_cpu::retireSharedExchanges(*linxCore);
-        linxCore->changed.notify_all();
-    }
+    finishLinxClusterWorker(linxCore, p);
     ::pto::linx_collective::tlsCoreSyncHook = nullptr;
     pto::linx_cpu::currentCore = nullptr;
 #endif
@@ -2410,17 +2530,22 @@ inline void joinThreadsAndFinalize(
     }
 }
 
+inline void validateMultiCoreConfig(const MultiCoreConfig& config)
+{
+    if (config.coreCount < 1 || config.coreCount > CollectiveFabric::kMaxCores || config.peCount < 1 ||
+        config.peCount > CollectiveFabric::kPEs || config.threadsPerPe < 1 ||
+        config.threadsPerPe > CollectiveFabric::kThreads) {
+        throw std::invalid_argument("Linx multi-core cluster requires 1..16 cores, 1..4 PEs, and 1..2 threads/PE");
+    }
+}
+
 template <typename KernelFn>
 void runMultiCore(KernelFn&& kernel, MultiCoreConfig config = {})
 {
-    if (config.coreCount < 1 || config.coreCount > CollectiveFabric::kMaxCores || config.peCount < 1 ||
-        config.peCount > CollectiveFabric::kPEs) {
-        throw std::invalid_argument("Linx multi-core cluster requires 1..16 cores and 1..4 PEs");
-    }
+    validateMultiCoreConfig(config);
     std::unique_ptr<CollectiveFabric> ownedFabric = config.fabric ? nullptr : std::make_unique<CollectiveFabric>(true);
     CollectiveFabric& fabric = config.fabric ? *config.fabric : *ownedFabric;
     prepareFabricForMultiCore(fabric, config);
-
     std::mutex errMutex;
     std::exception_ptr firstError = nullptr;
     auto recordError = [&](std::exception_ptr ep) {
@@ -2433,19 +2558,21 @@ void runMultiCore(KernelFn&& kernel, MultiCoreConfig config = {})
 #if PTO_LINX_HAS_CORE_RUNTIME
     LinxClusterRuntimeState linxState = createLinxClusterRuntime(fabric, config);
 #endif
-    const unsigned totalWorkers = config.coreCount * config.peCount;
+    const unsigned workersPerCore = config.peCount * config.threadsPerPe;
+    const unsigned totalWorkers = config.coreCount * workersPerCore;
     std::vector<std::thread> threads;
     threads.reserve(totalWorkers + (config.controller ? 1u : 0u));
     for (unsigned idx = 0; idx < totalWorkers; ++idx) {
-        const unsigned c = idx / config.peCount;
-        const unsigned p = idx % config.peCount;
-        const uint64_t lxlcid = (config.peCount == 1u) ? uint64_t(c) : uint64_t(idx);
-        threads.emplace_back([&, c, p, lxlcid] {
+        const unsigned c = idx / workersPerCore;
+        const unsigned p = (idx % workersPerCore) / config.threadsPerPe;
+        const unsigned t = idx % config.threadsPerPe;
+        const uint64_t lxlcid = (config.peCount == 1u) ? uint64_t(c) : uint64_t(c * config.peCount + p);
+        threads.emplace_back([&, idx, c, p, t, lxlcid] {
             executeMultiCoreWorker(
-                fabric, c, p, lxlcid, kernel, recordError
+                fabric, c, p, t, config.threadsPerPe, lxlcid, kernel, recordError
 #if PTO_LINX_HAS_CORE_RUNTIME
                 ,
-                linxState.cores[c].get()
+                linxState.cores[(config.threadsPerPe > 1u) ? idx : c].get()
 #endif
             );
         });
@@ -2471,7 +2598,8 @@ inline T* coreAddress(T* sharedPtr, std::size_t elemCount = 1)
 #else
     auto [fabric, ctx] = activeWorker();
     using RawT = std::remove_cv_t<T>;
-    auto* rawBytes = fabric->coreShadowPointer(ctx.core, const_cast<RawT*>(sharedPtr), elemCount * sizeof(RawT));
+    auto* rawBytes =
+        fabric->workerShadowPointer(ctx.core, ctx.pe, ctx.slot, const_cast<RawT*>(sharedPtr), elemCount * sizeof(RawT));
     return reinterpret_cast<T*>(rawBytes);
 #endif
 }
@@ -2509,6 +2637,31 @@ extern "C" PTO_LINX_C_ABI_USED inline void pto_linx_sim_msgb_io_wait_event(void)
 {
     auto [fabric, ctx] = pto::linx_collective::currentWorker();
     fabric->bweWait(ctx);
+}
+
+extern "C" PTO_LINX_C_ABI_USED inline uint64_t pto_linx_sim_msgb_io_read_bank(uint32_t msgb_id, unsigned reg)
+{
+    auto [fabric, ctx] = pto::linx_collective::currentWorker();
+    return fabric->ssrReadBank(ctx, msgb_id, reg);
+}
+
+extern "C" PTO_LINX_C_ABI_USED inline void pto_linx_sim_msgb_io_write_bank(
+    uint32_t msgb_id, unsigned reg, uint64_t value)
+{
+    auto [fabric, ctx] = pto::linx_collective::currentWorker();
+    fabric->ssrWriteBank(ctx, msgb_id, reg, value);
+}
+
+extern "C" PTO_LINX_C_ABI_USED inline void pto_linx_sim_msgb_io_send_bank(uint32_t msgb_id, uint64_t control)
+{
+    auto [fabric, ctx] = pto::linx_collective::currentWorker();
+    fabric->bseSendBank(ctx, msgb_id, control);
+}
+
+extern "C" PTO_LINX_C_ABI_USED inline void pto_linx_sim_msgb_io_wait_event_bank(uint32_t msgb_id)
+{
+    auto [fabric, ctx] = pto::linx_collective::currentWorker();
+    fabric->bweWaitBank(ctx, msgb_id);
 }
 
 extern "C" PTO_LINX_C_ABI_USED inline uint64_t pto_linx_sim_gqm_io_st16b(

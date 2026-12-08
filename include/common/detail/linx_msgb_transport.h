@@ -15,7 +15,18 @@ See LICENSE in the root of the software repository for the full text of the Lice
 
 #include "linx_msgb_registers.h"
 
-enum { LINX_MSGB_MAX_WORDS = 10 };
+enum {
+    LINX_MSGB_MAX_WORDS = 10,
+    LINX_MSGB_PER_PE = 2,
+    LINX_MSGB_ENDPOINT_MSGB_SHIFT = 6,
+    LINX_MSGB_ENDPOINT_MSGB_MASK = 0x40
+};
+
+static inline uint32_t linx_msgb_pe_endpoint(uint32_t base_endpoint, uint32_t msgb_id)
+{
+    return (base_endpoint & ~(uint32_t)LINX_MSGB_ENDPOINT_MSGB_MASK) |
+           ((msgb_id & 1u) << LINX_MSGB_ENDPOINT_MSGB_SHIFT);
+}
 
 typedef enum {
     LINX_MSGB_NONE = 0,
@@ -90,6 +101,55 @@ static inline linx_msgb_result linx_msgb_try_send(
     return result;
 }
 
+static inline linx_msgb_result linx_msgb_try_send_on(
+    uint32_t msgb_id, uint32_t destination, const uint64_t* words, size_t count, linx_msgb_id* id)
+{
+    if (msgb_id >= LINX_MSGB_PER_PE || count > LINX_MSGB_MAX_WORDS || (count && !words) || !id) {
+        return LINX_MSGB_BAD_COMMAND;
+    }
+    if (count == 0) {
+        linx_msgb_io_write_bank(msgb_id, LINX_MSGB_RXCLAIM, 0);
+    }
+    for (unsigned i = 0; i < count; ++i) {
+        linx_msgb_io_stage_bank(msgb_id, i, words[i]);
+    }
+    linx_msgb_io_send_bank(msgb_id, ((uint64_t)count << 32) | destination);
+    uint64_t status = linx_msgb_io_read_bank(msgb_id, LINX_MSGB_TXSTAT);
+    if (!(status & 0x100u)) {
+        return LINX_MSGB_IO_ERROR;
+    }
+    linx_msgb_result result = linx_msgb_detail_result(status);
+    if (result == LINX_MSGB_OK || result == LINX_MSGB_DUPLICATE) {
+        id->hi = linx_msgb_io_read_bank(msgb_id, LINX_MSGB_TXID_HI);
+        id->lo = linx_msgb_io_read_bank(msgb_id, LINX_MSGB_TXID_LO);
+    }
+    return result;
+}
+
+static inline linx_msgb_result linx_msgb_detail_snapshot_on(uint32_t msgb_id, uint64_t state, linx_msgb_message* out)
+{
+    if (!(state & 0x100u)) {
+        return LINX_MSGB_NO_CLAIM;
+    }
+    unsigned count = (unsigned)((state >> 12) & 0xfu);
+    uint64_t control = linx_msgb_io_read_bank(msgb_id, LINX_MSGB_RXCONTROL);
+    if (count > LINX_MSGB_MAX_WORDS || (control >> 32) != count) {
+        return LINX_MSGB_IO_ERROR;
+    }
+
+    out->destination = (uint32_t)control;
+    out->count = count;
+    out->acked = (unsigned)((state >> 9) & 1u);
+    out->claim.endpoint = (uint32_t)linx_msgb_io_read_bank(msgb_id, LINX_MSGB_ENDPOINT);
+    out->claim.token = linx_msgb_io_read_bank(msgb_id, LINX_MSGB_RXTOKEN);
+    out->id.hi = linx_msgb_io_read_bank(msgb_id, LINX_MSGB_RXID_HI);
+    out->id.lo = linx_msgb_io_read_bank(msgb_id, LINX_MSGB_RXID_LO);
+    for (unsigned i = 0; i < count; ++i) {
+        out->words[i] = linx_msgb_io_load_bank(msgb_id, i);
+    }
+    return LINX_MSGB_OK;
+}
+
 static inline linx_msgb_result linx_msgb_detail_snapshot(uint64_t state, linx_msgb_message* out)
 {
     if (!(state & 0x100u)) {
@@ -112,6 +172,64 @@ static inline linx_msgb_result linx_msgb_detail_snapshot(uint64_t state, linx_ms
         out->words[i] = linx_msgb_io_load(i);
     }
     return LINX_MSGB_OK;
+}
+
+// CLAIM=1 on PE-shared MSGB bank msgb_id (0..1, shared across a PE's 2 threads without thread isolation).
+static inline linx_msgb_result linx_msgb_try_claim_on(uint32_t msgb_id, linx_msgb_message* out)
+{
+    if (msgb_id >= LINX_MSGB_PER_PE || !out) {
+        return LINX_MSGB_BAD_COMMAND;
+    }
+    linx_msgb_io_write_bank(msgb_id, LINX_MSGB_RXCLAIM, 1);
+    uint64_t state = linx_msgb_io_read_bank(msgb_id, LINX_MSGB_RXSTATE);
+    linx_msgb_result result = linx_msgb_detail_result(state);
+    if (result != LINX_MSGB_OK) {
+        return result;
+    }
+    return linx_msgb_detail_snapshot_on(msgb_id, state, out);
+}
+
+static inline linx_msgb_result linx_msgb_read_claim_on(uint32_t msgb_id, linx_msgb_message* out)
+{
+    if (msgb_id >= LINX_MSGB_PER_PE || !out) {
+        return LINX_MSGB_BAD_COMMAND;
+    }
+    return linx_msgb_detail_snapshot_on(msgb_id, linx_msgb_io_read_bank(msgb_id, LINX_MSGB_RXSTATE), out);
+}
+
+static inline linx_msgb_result linx_msgb_ack_on(uint32_t msgb_id, linx_msgb_claim claim)
+{
+    if (msgb_id >= LINX_MSGB_PER_PE) {
+        return LINX_MSGB_BAD_COMMAND;
+    }
+    if (linx_msgb_io_read_bank(msgb_id, LINX_MSGB_ENDPOINT) != claim.endpoint) {
+        return LINX_MSGB_NOT_OWNER;
+    }
+    linx_msgb_io_write_bank(msgb_id, LINX_MSGB_ACK, claim.token);
+    uint64_t status = linx_msgb_io_read_bank(msgb_id, LINX_MSGB_ACKSTAT);
+    if (!(status & 0x100u) || linx_msgb_io_read_bank(msgb_id, LINX_MSGB_ACKID) != claim.token) {
+        return LINX_MSGB_IO_ERROR;
+    }
+    return linx_msgb_detail_result(status);
+}
+
+static inline linx_msgb_result linx_msgb_release_on(uint32_t msgb_id, linx_msgb_claim claim)
+{
+    if (msgb_id >= LINX_MSGB_PER_PE) {
+        return LINX_MSGB_BAD_COMMAND;
+    }
+    if (linx_msgb_io_read_bank(msgb_id, LINX_MSGB_ENDPOINT) != claim.endpoint) {
+        return LINX_MSGB_NOT_OWNER;
+    }
+    linx_msgb_io_write_bank(msgb_id, LINX_MSGB_RXRELEASE, claim.token);
+    return linx_msgb_detail_result(linx_msgb_io_read_bank(msgb_id, LINX_MSGB_RXSTATE));
+}
+
+static inline void linx_msgb_wait_event_on(uint32_t msgb_id)
+{
+    if (msgb_id < LINX_MSGB_PER_PE) {
+        linx_msgb_io_wait_event_bank(msgb_id);
+    }
 }
 
 // CLAIM=1. BUSY may describe a bank which already owns a snapshot.

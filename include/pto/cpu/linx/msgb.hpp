@@ -26,6 +26,7 @@ PTO_CPU_TARGET_NAMESPACE_BEGIN
 
 enum LinxSsrReg : uint32_t {
     SYS_LXLCID = 0x0021u,
+    SYS_THREAD_ID = 0x0026u,
     SYS_PEID = 0x0802u,
     MSGB_TXCONTROL = 0x0830u,
     MSGB_DATA1 = 0x0831u,
@@ -66,10 +67,23 @@ inline uint64_t SSRGET()
     return fabric->ssrRead(ctx, Reg);
 }
 
+template <uint32_t Reg>
+inline uint64_t SSRGET(uint32_t msgb_id)
+{
+    auto [fabric, ctx] = ::pto::linx_collective::activeWorker();
+    return fabric->ssrReadBank(ctx, msgb_id, Reg);
+}
+
 inline uint64_t SSRGET(uint32_t reg)
 {
     auto [fabric, ctx] = ::pto::linx_collective::activeWorker();
     return fabric->ssrRead(ctx, reg);
+}
+
+inline uint64_t SSRGET(uint32_t msgb_id, uint32_t reg)
+{
+    auto [fabric, ctx] = ::pto::linx_collective::activeWorker();
+    return fabric->ssrReadBank(ctx, msgb_id, reg);
 }
 
 template <uint32_t Reg>
@@ -79,10 +93,23 @@ inline void SSRSET(uint64_t value)
     fabric->ssrWrite(ctx, Reg, value);
 }
 
+template <uint32_t Reg>
+inline void SSRSET(uint32_t msgb_id, uint64_t value)
+{
+    auto [fabric, ctx] = ::pto::linx_collective::activeWorker();
+    fabric->ssrWriteBank(ctx, msgb_id, Reg, value);
+}
+
 inline void SSRSET(uint32_t reg, uint64_t value)
 {
     auto [fabric, ctx] = ::pto::linx_collective::activeWorker();
     fabric->ssrWrite(ctx, reg, value);
+}
+
+inline void SSRSET(uint32_t msgb_id, uint32_t reg, uint64_t value)
+{
+    auto [fabric, ctx] = ::pto::linx_collective::activeWorker();
+    fabric->ssrWriteBank(ctx, msgb_id, reg, value);
 }
 
 inline void BSE(uint64_t control)
@@ -91,10 +118,22 @@ inline void BSE(uint64_t control)
     fabric->bseSend(ctx, control);
 }
 
+inline void BSE(uint32_t msgb_id, uint64_t control)
+{
+    auto [fabric, ctx] = ::pto::linx_collective::activeWorker();
+    fabric->bseSendBank(ctx, msgb_id, control);
+}
+
 inline void BWE()
 {
     auto [fabric, ctx] = ::pto::linx_collective::activeWorker();
     fabric->bweWait(ctx);
+}
+
+inline void BWE(uint32_t msgb_id)
+{
+    auto [fabric, ctx] = ::pto::linx_collective::activeWorker();
+    fabric->bweWaitBank(ctx, msgb_id);
 }
 
 #else // Native LinxV5 NPU target
@@ -107,11 +146,19 @@ inline uint64_t SSRGET()
     return value;
 }
 
+template <uint32_t Reg>
+inline uint64_t SSRGET(uint32_t msgb_id)
+{
+    return linx_msgb_io_read_bank(msgb_id, Reg);
+}
+
 inline uint64_t SSRGET(uint32_t reg)
 {
     switch (reg) {
         case SYS_LXLCID:
             return SSRGET<SYS_LXLCID>();
+        case SYS_THREAD_ID:
+            return SSRGET<SYS_THREAD_ID>();
         case SYS_PEID:
             return SSRGET<SYS_PEID>();
         case MSGB_TXCONTROL:
@@ -127,10 +174,18 @@ inline uint64_t SSRGET(uint32_t reg)
     }
 }
 
+inline uint64_t SSRGET(uint32_t msgb_id, uint32_t reg) { return linx_msgb_io_read_bank(msgb_id, reg); }
+
 template <uint32_t Reg>
 inline void SSRSET(uint64_t value)
 {
     __asm__ volatile("C.BSTART.SYS FALL\n\tSSRSET %0, %1\n\tC.BSTART.STD FALL" : : "r"(value), "i"(Reg) : "memory");
+}
+
+template <uint32_t Reg>
+inline void SSRSET(uint32_t msgb_id, uint64_t value)
+{
+    linx_msgb_io_write_bank(msgb_id, Reg, value);
 }
 
 inline void SSRSET(uint32_t reg, uint64_t value)
@@ -151,9 +206,15 @@ inline void SSRSET(uint32_t reg, uint64_t value)
     }
 }
 
+inline void SSRSET(uint32_t msgb_id, uint32_t reg, uint64_t value) { linx_msgb_io_write_bank(msgb_id, reg, value); }
+
 inline void BSE(uint64_t control) { linx_msgb_io_send(control); }
 
+inline void BSE(uint32_t msgb_id, uint64_t control) { linx_msgb_io_send_bank(msgb_id, control); }
+
 inline void BWE() { linx_msgb_io_wait_event(); }
+
+inline void BWE(uint32_t msgb_id) { linx_msgb_io_wait_event_bank(msgb_id); }
 
 #endif // defined(__CPU_SIM)
 

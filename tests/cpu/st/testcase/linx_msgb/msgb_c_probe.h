@@ -21,6 +21,12 @@ int linx_msgb_c_send_probe(uint32_t destination, const uint64_t* words, unsigned
 int linx_msgb_c_recv_probe(uint64_t* words_out, unsigned* count_out, uint32_t* endpoint_out);
 uint32_t linx_msgb_c_local_endpoint(void);
 
+uint32_t linx_msgb_c_local_endpoint_on(uint32_t msgb_id);
+int linx_msgb_c_send_probe_on(
+    uint32_t msgb_id, uint32_t destination, const uint64_t* words, unsigned count, uint64_t* id_lo_out);
+int linx_msgb_c_recv_probe_on(uint32_t msgb_id, uint64_t* words_out, unsigned* count_out, uint32_t* endpoint_out);
+int linx_msgb_c_subscribe_probe_on(uintptr_t counter, uint16_t threshold, uint32_t msgb_id);
+
 #ifdef __cplusplus
 }
 #endif

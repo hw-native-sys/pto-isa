@@ -15,19 +15,19 @@ PTO-ISA provides TileOP-level inter-core communication interfaces (`pto::PTOSend
 | C++ API | Overloads | Semantics |
 | --- | --- | --- |
 | `pto::PTOSendMessage` | `linx_msgb_result PTOSendMessage(uint32_t destination, const T& payload)` | Packs trivially copyable `payload` (`<= 80B` / `10` 64-bit words, little-endian) and sends to `destination`; automatically spins across `LINX_MSGB_BUSY` backpressure until admitted or a non-`BUSY` status occurs |
-| `pto::PTORecvMessage` | `(T& payload)`<br>`(T& payload, MsgWaitPolicy policy)`<br>`(T& payload, Pred&& accept)`<br>`(T& payload, Pred&& accept, MsgWaitPolicy policy)` | Claims and unpacks a message from the local MSGB bank. Overloads without `policy` perform a single non-blocking attempt; overloads with `MsgWaitPolicy::WaitEvent` (`BWE`) or `MsgWaitPolicy::Spin` wait only across `LINX_MSGB_EMPTY` and return non-`EMPTY` errors immediately. Verifies optional `T::kMsgTag` and `accept(candidate)` *before* `ACK`, releasing non-matching snapshots via `RXRELEASE` without data loss |
+| `pto::PTORecvMessage` | `(uint32_t msgb_id, T& payload)`<br>`(uint32_t msgb_id, T& payload, MsgWaitPolicy policy)`<br>`(uint32_t msgb_id, T& payload, Pred&& accept)`<br>`(uint32_t msgb_id, T& payload, Pred&& accept, MsgWaitPolicy policy)` | Claims and unpacks a message from the PE-shared MSGB bank `msgb_id` (`0..1`). Overloads without `policy` perform a single non-blocking attempt; overloads with `MsgWaitPolicy::WaitEvent` (`BWE` on `msgb_id`) or `MsgWaitPolicy::Spin` wait only across `LINX_MSGB_EMPTY` and return non-`EMPTY` errors (including `LINX_MSGB_BAD_COMMAND` when `msgb_id >= 2`) immediately. Verifies optional `T::kMsgTag` and `accept(candidate)` *before* `ACK`, releasing non-matching snapshots via `RXRELEASE` without data loss |
 | `pto::VerifyMessageTags<Ts...>()` | `consteval bool VerifyMessageTags()` | Compile-time verifier checking tag existence, width consistency, and uniqueness across multiplexed message types |
 | `pto::publish` | `gqm::Status publish(uintptr_t counter)`<br>`gqm::Status publish(T* counter)` | Enqueues a publish event to SA counter instance `counter` via Block ISA `GQMST16B(counter, GQM_PUSH, ...)` without exposing `sa_op` |
-| `pto::subscribe` | `gqm::Status subscribe(uintptr_t counter, uint16_t threshold)`<br>`gqm::Status subscribe(T* counter, uint16_t threshold)` | Subscribes the calling worker to SA counter `counter` for `threshold` visible publishes via `GQMST16B`, resolving the caller's `MSGB_ENDPOINT` internally without exposing `sa_op` or `notify_endpoint` |
+| `pto::subscribe` | `gqm::Status subscribe(uintptr_t counter, uint16_t threshold, uint32_t msgb_id = 0)`<br>`gqm::Status subscribe(T* counter, uint16_t threshold, uint32_t msgb_id = 0)` | Subscribes the calling PE's MSGB bank `msgb_id` (`0..1`, default `0`) to SA counter `counter` for `threshold` visible publishes via `GQMST16B`, deriving the target `destination` endpoint internally without exposing `sa_op` or `notify_endpoint` |
 | `pto::fence` | `void fence<Pred = 2, Succ = 6>()`<br>`void fence(unsigned pred, unsigned succ)` | Instruction-tier memory ordering wrapper over `FENCE.D` / `DSB` (category bits: `0x1` read, `0x2` write, `0x4` device/GQM); default `pto::fence()` emits `fence.d 2, 6` to order prior `TSTORE` writes before GQM `publish`, while `pto::fence<3, 7>()` emits a full `DSB` |
-| `pto::SYNC_CORE` | `void SYNC_CORE()` | Intra-core multi-PE barrier at the same instruction tier as `pto::fence` |
+| `pto::SYNC_CORE` | `void SYNC_CORE()` | Intra-core multi-PE / multi-thread barrier at the same instruction tier as `pto::fence` |
 | `pto::SaCounter` | `using SaCounter = SaCounterStorage<64>` | 64B-aligned SA counter instance (pre-initialized 64B `QUEUE_DESC` + 8B request ring) usable directly via `&counter` or dynamically re-initialized via `pto::sa_counter_init` / `pto::sa_counter_destroy` |
 | `pto::SyncNotifyMessage` | `struct SyncNotifyMessage { tag, counter, reserved; matches(expected); }` | Unified fixed 3-word (24B) payload `[0x47514d53594e4301, counter, 0]` shared between centralized SA's automatic `pto::PTOSendMessage` and subscribers' `pto::PTORecvMessage` |
 
 ## CPU backend mechanisms
 
-1. **Single-slot MSGB bank & Claim-Verify-ACK-Release protocol**: Each `(core, pe, acr, slot)` owns an architectural single-slot inbound queue and claim snapshot register file. Senders spin across `LINX_MSGB_BUSY` inside `pto::PTOSendMessage` while a receiver's queue slot is occupied; receivers validate `kMsgTag` and predicates before committing `MSGB_ACK` and `MSGB_RXRELEASE`.
-2. **Centralized Sync Agent (SA) paradigm**: `CollectiveFabric` records every active `subscribe` entry `(worker, counter, threshold)` and validates that each producer's `pto::publish(counter)` is preceded by a write-ordering `pto::fence` whenever dirty `TSTORE` writes exist. Once visible publishes bring `counter` to a subscriber's `threshold`, the centralized SA **automatically invokes `pto::PTOSendMessage(subscriber_endpoint, SyncNotifyMessage)`** from a dedicated service context without requiring any user-side SA polling call.
+1. **PE-shared dual MSGB banks (`msgb_id` in `0..1`, no thread isolation) & Claim-Verify-ACK-Release protocol**: Each PE owns 2 architectural single-slot inbound MSGB banks (`msgb_id` in `0..1`, encoded in endpoint ID `((core * 8 + msgb_id * 4 + pe) * 16 + acr)`) shared without thread isolation across the PE's 2 threads — either thread on a PE can subscribe, claim, read, acknowledge, release, wait, and call `pto::PTORecvMessage` on `msgb_id = 0` or `msgb_id = 1`. Senders spin across `LINX_MSGB_BUSY` inside `pto::PTOSendMessage` while a receiver's queue slot is occupied; receivers validate `kMsgTag` and predicates before committing `MSGB_ACK` and `MSGB_RXRELEASE`.
+2. **Centralized Sync Agent (SA) paradigm**: `CollectiveFabric` records every active `subscribe` entry `(core, pe, msgb_id, destination, counter, threshold)` and validates that each producer's `pto::publish(counter)` is preceded by a write-ordering `pto::fence` whenever dirty `TSTORE` writes exist. Once visible publishes bring `counter` to a subscriber's `threshold`, the centralized SA **automatically invokes `pto::PTOSendMessage(destination, SyncNotifyMessage)`** from a dedicated service context targeting the `destination` derived from `pto::subscribe`'s `msgb_id`, without requiring any user-side SA polling call.
 
 ## Multi-core collective communication examples
 
@@ -68,11 +68,11 @@ int main()
 
             fence();
             publish(&gatherCounter);
-            subscribe(&gatherCounter, kCores);
+            subscribe(&gatherCounter, kCores, /*msgb_id=*/0);
 
             SyncNotifyMessage notice{};
             PTORecvMessage(
-                notice, [&](const SyncNotifyMessage& m) { return m.matches(&gatherCounter); },
+                0, notice, [&](const SyncNotifyMessage& m) { return m.matches(&gatherCounter); },
                 MsgWaitPolicy::WaitEvent);
 
             for (unsigned peer = 0; peer < kCores; ++peer) {
@@ -132,11 +132,11 @@ int main()
             for (unsigned owner = 0; owner < kCores; ++owner) {
                 publish(&scatterCounters[owner]);
             }
-            subscribe(&scatterCounters[core], kCores);
+            subscribe(&scatterCounters[core], kCores, /*msgb_id=*/0);
 
             SyncNotifyMessage scatterNotice{};
             PTORecvMessage(
-                scatterNotice, [&](const SyncNotifyMessage& m) { return m.matches(&scatterCounters[core]); },
+                0, scatterNotice, [&](const SyncNotifyMessage& m) { return m.matches(&scatterCounters[core]); },
                 MsgWaitPolicy::WaitEvent);
 
             // Reduce owned partition across all 4 cores
@@ -153,11 +153,11 @@ int main()
             // Phase 2: AllGather reduced partitions
             fence();
             publish(&gatherCounter);
-            subscribe(&gatherCounter, kCores);
+            subscribe(&gatherCounter, kCores, /*msgb_id=*/1);
 
             SyncNotifyMessage gatherNotice{};
             PTORecvMessage(
-                gatherNotice, [&](const SyncNotifyMessage& m) { return m.matches(&gatherCounter); },
+                1, gatherNotice, [&](const SyncNotifyMessage& m) { return m.matches(&gatherCounter); },
                 MsgWaitPolicy::WaitEvent);
 
             for (unsigned part = 0; part < kCores; ++part) {
@@ -215,7 +215,7 @@ int main()
             for (unsigned dst = 0; dst < kCores; ++dst) {
                 publish(&inboxCounters[dst]);
             }
-            subscribe(&inboxCounters[core], kCores);
+            subscribe(&inboxCounters[core], kCores, /*msgb_id=*/0);
 
             // Overlap local bias preparation while waiting on SA notification
             std::array<float, kCols> biasData{};
@@ -225,7 +225,7 @@ int main()
 
             SyncNotifyMessage notice{};
             PTORecvMessage(
-                notice, [&](const SyncNotifyMessage& m) { return m.matches(&inboxCounters[core]); },
+                0, notice, [&](const SyncNotifyMessage& m) { return m.matches(&inboxCounters[core]); },
                 MsgWaitPolicy::WaitEvent);
 
             for (unsigned from = 0; from < kCores; ++from) {
@@ -242,6 +242,66 @@ int main()
     for (unsigned dst = 0; dst < kCores; ++dst)
         for (unsigned src = 0; src < kCores; ++src)
             if (std::fabs(recvOut[dst][src][0] - static_cast<float>(src * 100 + dst * 10 + 1)) > 1e-4f) return 1;
+    return 0;
+}
+```
+
+### 4. 1 PE's 2 threads sharing 2 MSGBs without thread isolation (`msgb_id` cross-bank pub/sub)
+
+Each PE hosts 2 threads (`cfg.threadsPerPe = 2`) that share its 2 MSGB banks (`msgb_id` in `0..1`) without thread isolation. Below, thread `tid` subscribes and receives on the crossed bank `rxBank = 1 - tid`, verifying that centralized SA's `PTOSendMessage(destination, ...)` routes to the `destination` derived from `subscribe(..., rxBank)` and either thread on the PE can receive from either `msgb_id`:
+
+```cpp
+#include <array>
+#include <cmath>
+#include <pto/pto-inst.hpp>
+
+int main()
+{
+    using namespace pto;
+    constexpr int kCols = 32;
+
+    alignas(64) std::array<std::array<std::array<float, kCols>, 2>, 2> inbox{};
+    alignas(64) std::array<std::array<std::array<float, kCols>, 2>, 2> out{};
+    SaCounter syncCounter{};
+
+    linx_collective::MultiCoreConfig cfg;
+    cfg.coreCount = 2;
+    cfg.peCount = 1;
+    cfg.threadsPerPe = 2;
+
+    linx_collective::runMultiCore(
+        [&](unsigned core, unsigned, unsigned tid) {
+            using RowTile = Tile<Location::Vec, float, 1, kCols>;
+            const unsigned peerCore = 1u - core;
+            const uint32_t rxBank = 1u - tid;
+
+            std::array<float, kCols> localData{};
+            localData.fill(static_cast<float>((core + 1) * 100 + tid * 10));
+
+            RowTile tile;
+            global_tensor<float, RowMajor<1, kCols>> peerDst(inbox[peerCore][tid].data());
+            TLOAD(tile, global_tensor<const float, RowMajor<1, kCols>>(localData.data()));
+            TSTORE(peerDst, tile);
+
+            fence();
+            publish(&syncCounter);
+            subscribe(&syncCounter, 4, rxBank);
+
+            SyncNotifyMessage notice{};
+            PTORecvMessage(
+                rxBank, notice, [&](const SyncNotifyMessage& m) { return m.matches(&syncCounter); },
+                MsgWaitPolicy::WaitEvent);
+
+            RowTile peerTile;
+            global_tensor<float, RowMajor<1, kCols>> outDst(out[core][tid].data());
+            TLOAD(peerTile, global_tensor<const float, RowMajor<1, kCols>>(inbox[core][rxBank].data()));
+            TSTORE(outDst, peerTile);
+        },
+        cfg);
+
+    for (unsigned c = 0; c < 2; ++c)
+        for (unsigned t = 0; t < 2; ++t)
+            if (std::fabs(out[c][t][0] - static_cast<float>(((1u - c) + 1) * 100 + (1u - t) * 10)) > 1e-4f) return 1;
     return 0;
 }
 ```

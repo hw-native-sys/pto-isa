@@ -25,65 +25,84 @@ uint64_t pto_linx_sim_msgb_io_read(unsigned reg);
 void pto_linx_sim_msgb_io_write(unsigned reg, uint64_t value);
 void pto_linx_sim_msgb_io_send(uint64_t control);
 void pto_linx_sim_msgb_io_wait_event(void);
+uint64_t pto_linx_sim_msgb_io_read_bank(uint32_t msgb_id, unsigned reg);
+void pto_linx_sim_msgb_io_write_bank(uint32_t msgb_id, unsigned reg, uint64_t value);
+void pto_linx_sim_msgb_io_send_bank(uint32_t msgb_id, uint64_t control);
+void pto_linx_sim_msgb_io_wait_event_bank(uint32_t msgb_id);
 #define LINX_MSGB_SIM_TRAP(msg) __builtin_trap()
 #endif
 
+static inline int linx_msgb_is_valid_op_read(unsigned reg)
+{
+    if (reg < LINX_MSGB_DATA1 || reg > LINX_MSGB_ENDPOINT) {
+        return 0;
+    }
+    return reg != LINX_MSGB_RXCLAIM && reg != LINX_MSGB_RXRELEASE && reg != LINX_MSGB_ACK;
+}
+
+static inline int linx_msgb_is_valid_op_write(unsigned reg)
+{
+    return (reg >= LINX_MSGB_DATA1 && reg <= LINX_MSGB_DATA1 + 9) || reg == LINX_MSGB_RXCLAIM ||
+           reg == LINX_MSGB_RXRELEASE || reg == LINX_MSGB_ACK;
+}
+
 static inline uint64_t linx_msgb_io_read(unsigned reg)
 {
-    switch (reg) {
-        case LINX_MSGB_DATA1:
-        case LINX_MSGB_DATA1 + 1:
-        case LINX_MSGB_DATA1 + 2:
-        case LINX_MSGB_DATA1 + 3:
-        case LINX_MSGB_DATA1 + 4:
-        case LINX_MSGB_DATA1 + 5:
-        case LINX_MSGB_DATA1 + 6:
-        case LINX_MSGB_DATA1 + 7:
-        case LINX_MSGB_DATA1 + 8:
-        case LINX_MSGB_DATA1 + 9:
-        case LINX_MSGB_RXSTATE:
-        case LINX_MSGB_RXTOKEN:
-        case LINX_MSGB_RXID_HI:
-        case LINX_MSGB_RXID_LO:
-        case LINX_MSGB_RXCONTROL:
-        case LINX_MSGB_ACKSTAT:
-        case LINX_MSGB_ACKID:
-        case LINX_MSGB_TXID_HI:
-        case LINX_MSGB_TXID_LO:
-        case LINX_MSGB_TXSTAT:
-        case LINX_MSGB_ENDPOINT:
-            return pto_linx_sim_msgb_io_read(reg);
-        default:
-            LINX_MSGB_SIM_TRAP("MSGB operational read register out of range");
+    if (!linx_msgb_is_valid_op_read(reg)) {
+        LINX_MSGB_SIM_TRAP("MSGB operational read register out of range");
     }
+    return pto_linx_sim_msgb_io_read(reg);
+}
+
+static inline uint64_t linx_msgb_io_read_bank(uint32_t msgb_id, unsigned reg)
+{
+    if (msgb_id >= 2u) {
+        LINX_MSGB_SIM_TRAP("MSGB bank index out of range");
+    }
+    if (!linx_msgb_is_valid_op_read(reg)) {
+        LINX_MSGB_SIM_TRAP("MSGB operational read register out of range");
+    }
+    return pto_linx_sim_msgb_io_read_bank(msgb_id, reg);
 }
 
 static inline void linx_msgb_io_write(unsigned reg, uint64_t value)
 {
-    switch (reg) {
-        case LINX_MSGB_DATA1:
-        case LINX_MSGB_DATA1 + 1:
-        case LINX_MSGB_DATA1 + 2:
-        case LINX_MSGB_DATA1 + 3:
-        case LINX_MSGB_DATA1 + 4:
-        case LINX_MSGB_DATA1 + 5:
-        case LINX_MSGB_DATA1 + 6:
-        case LINX_MSGB_DATA1 + 7:
-        case LINX_MSGB_DATA1 + 8:
-        case LINX_MSGB_DATA1 + 9:
-        case LINX_MSGB_RXCLAIM:
-        case LINX_MSGB_RXRELEASE:
-        case LINX_MSGB_ACK:
-            pto_linx_sim_msgb_io_write(reg, value);
-            return;
-        default:
-            LINX_MSGB_SIM_TRAP("MSGB operational write register out of range");
+    if (!linx_msgb_is_valid_op_write(reg)) {
+        LINX_MSGB_SIM_TRAP("MSGB operational write register out of range");
     }
+    pto_linx_sim_msgb_io_write(reg, value);
+}
+
+static inline void linx_msgb_io_write_bank(uint32_t msgb_id, unsigned reg, uint64_t value)
+{
+    if (msgb_id >= 2u) {
+        LINX_MSGB_SIM_TRAP("MSGB bank index out of range");
+    }
+    if (!linx_msgb_is_valid_op_write(reg)) {
+        LINX_MSGB_SIM_TRAP("MSGB operational write register out of range");
+    }
+    pto_linx_sim_msgb_io_write_bank(msgb_id, reg, value);
 }
 
 static inline void linx_msgb_io_send(uint64_t control) { pto_linx_sim_msgb_io_send(control); }
 
+static inline void linx_msgb_io_send_bank(uint32_t msgb_id, uint64_t control)
+{
+    if (msgb_id >= 2u) {
+        LINX_MSGB_SIM_TRAP("MSGB bank index out of range");
+    }
+    pto_linx_sim_msgb_io_send_bank(msgb_id, control);
+}
+
 static inline void linx_msgb_io_wait_event(void) { pto_linx_sim_msgb_io_wait_event(); }
+
+static inline void linx_msgb_io_wait_event_bank(uint32_t msgb_id)
+{
+    if (msgb_id >= 2u) {
+        LINX_MSGB_SIM_TRAP("MSGB bank index out of range");
+    }
+    pto_linx_sim_msgb_io_wait_event_bank(msgb_id);
+}
 
 static inline void linx_msgb_io_stage(unsigned index, uint64_t value)
 {
@@ -93,12 +112,28 @@ static inline void linx_msgb_io_stage(unsigned index, uint64_t value)
     linx_msgb_io_write(LINX_MSGB_DATA1 + index, value);
 }
 
+static inline void linx_msgb_io_stage_bank(uint32_t msgb_id, unsigned index, uint64_t value)
+{
+    if (index >= 10) {
+        LINX_MSGB_SIM_TRAP("MSGB stage word index out of range");
+    }
+    linx_msgb_io_write_bank(msgb_id, LINX_MSGB_DATA1 + index, value);
+}
+
 static inline uint64_t linx_msgb_io_load(unsigned index)
 {
     if (index >= 10) {
         LINX_MSGB_SIM_TRAP("MSGB load word index out of range");
     }
     return linx_msgb_io_read(LINX_MSGB_DATA1 + index);
+}
+
+static inline uint64_t linx_msgb_io_load_bank(uint32_t msgb_id, unsigned index)
+{
+    if (index >= 10) {
+        LINX_MSGB_SIM_TRAP("MSGB load word index out of range");
+    }
+    return linx_msgb_io_read_bank(msgb_id, LINX_MSGB_DATA1 + index);
 }
 
 #undef LINX_MSGB_SIM_TRAP
@@ -192,6 +227,58 @@ static inline uint64_t linx_msgb_io_load(unsigned index)
         __builtin_trap();
     }
     return linx_msgb_io_read(LINX_MSGB_DATA1 + index);
+}
+
+static inline uint64_t linx_msgb_io_read_bank(uint32_t msgb_id, unsigned reg)
+{
+    if (msgb_id >= 2u) {
+        __builtin_trap();
+    }
+    uint64_t value = linx_msgb_io_read(reg);
+    if (reg == LINX_MSGB_ENDPOINT) {
+        value = (value & ~UINT64_C(0x40)) | ((uint64_t)(msgb_id & 1u) << 6u);
+    }
+    return value;
+}
+
+static inline void linx_msgb_io_write_bank(uint32_t msgb_id, unsigned reg, uint64_t value)
+{
+    if (msgb_id >= 2u) {
+        __builtin_trap();
+    }
+    linx_msgb_io_write(reg, value);
+}
+
+static inline void linx_msgb_io_send_bank(uint32_t msgb_id, uint64_t control)
+{
+    if (msgb_id >= 2u) {
+        __builtin_trap();
+    }
+    linx_msgb_io_send(control);
+}
+
+static inline void linx_msgb_io_wait_event_bank(uint32_t msgb_id)
+{
+    if (msgb_id >= 2u) {
+        __builtin_trap();
+    }
+    linx_msgb_io_wait_event();
+}
+
+static inline void linx_msgb_io_stage_bank(uint32_t msgb_id, unsigned index, uint64_t value)
+{
+    if (msgb_id >= 2u) {
+        __builtin_trap();
+    }
+    linx_msgb_io_stage(index, value);
+}
+
+static inline uint64_t linx_msgb_io_load_bank(uint32_t msgb_id, unsigned index)
+{
+    if (msgb_id >= 2u) {
+        __builtin_trap();
+    }
+    return linx_msgb_io_load(index);
 }
 
 #undef LINX_MSGB_DATA_CASES

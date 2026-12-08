@@ -241,7 +241,7 @@ bool RunTwoCoreTwoTStorePubSubExchange(ExchangeSchedule schedule, ExchangeTeleme
 
             pto::SyncNotifyMessage notice{};
             const auto recvRes = pto::PTORecvMessage(
-                notice, [&syncCounter](const pto::SyncNotifyMessage& msg) { return msg.matches(&syncCounter); },
+                0u, notice, [&syncCounter](const pto::SyncNotifyMessage& msg) { return msg.matches(&syncCounter); },
                 pto::MsgWaitPolicy::WaitEvent);
             if (recvRes != LINX_MSGB_OK) {
                 kernelOk.store(false, std::memory_order_relaxed);
@@ -272,6 +272,130 @@ bool RunTwoCoreTwoTStorePubSubExchange(ExchangeSchedule schedule, ExchangeTeleme
         if (std::fabs(sram1SlotA[i] - expectedA) > 1e-5f || std::fabs(sram0SlotB[i] - expectedB) > 1e-5f ||
             std::fabs(finalOut[0][i] - expectedOut0) > 1e-5f || std::fabs(finalOut[1][i] - expectedOut1) > 1e-5f) {
             return false;
+        }
+    }
+    return true;
+}
+
+// -----------------------------------------------------------------------------
+// 2-Core x 1-PE x 2-Thread shared-MSGB publish-subscribe:
+//   Each PE's 2 threads share 2 MSGBs (msgb_id in 0..1) without thread isolation.
+//   Thread tid in {0, 1} TSTOREs a tile to peer core, fences, publishes, and
+//   subscribes on the CROSSED MSGB bank (rxBank = 1 - tid) so centralized SA's
+//   PTOSendMessage(destination, SyncNotifyMessage) routes to msgb_id = 1 - tid,
+//   which Thread tid receives via PTORecvMessage(rxBank, ...).
+// -----------------------------------------------------------------------------
+bool RunTwoThreadPerPeSharedMsgbPubSub()
+{
+    alignas(64) std::array<std::array<std::array<float, kRowElems>, 2>, 2> peerInbox{};
+    alignas(64) std::array<std::array<std::array<float, kRowElems>, 2>, 2> finalOut{};
+    pto::SaCounter syncCounter{};
+    const uintptr_t counterQ = reinterpret_cast<uintptr_t>(&syncCounter);
+
+    std::array<pto::linx_collective::SharedRegionDesc, 2> sharedRegions = {{
+        {peerInbox.data(), sizeof(peerInbox)},
+        {&syncCounter, sizeof(syncCounter)},
+    }};
+
+    std::atomic<bool> kernelOk{true};
+    bool subscriptionsVerified = false;
+
+    pto::linx_collective::MultiCoreConfig cfg;
+    cfg.coreCount = 2u;
+    cfg.peCount = 1u;
+    cfg.threadsPerPe = 2u;
+    cfg.domain = 1u;
+    cfg.sharedMemory = sharedRegions;
+
+    cfg.launcherFini = [&](pto::linx_collective::CollectiveFabric& fabric) {
+        const auto subs = fabric.saSubscriptions(counterQ);
+        unsigned mask = 0u;
+        for (const auto& s : subs) {
+            if (s.workerCore >= 2u || s.workerPe != 0u || s.msgbId >= 2u || s.threshold != 4u || !s.notified ||
+                s.endpoint != pto::linx_collective::CollectiveFabric::peEndpointId(s.workerCore, 0u, s.msgbId)) {
+                return;
+            }
+            mask |= (1u << (s.workerCore * 2u + s.msgbId));
+        }
+        subscriptionsVerified = (subs.size() == 4u) && (mask == 0xfu) && (fabric.managedCounterValue(counterQ) == 4u) &&
+                                (fabric.deliveredNotificationCount() == 4u);
+    };
+
+    pto::linx_collective::runMultiCore(
+        [&](unsigned core, unsigned pe, unsigned tid) {
+            if (pe != 0u || tid >= 2u || pto::SSRGET<pto::SYS_PEID>() != 0u ||
+                pto::SSRGET<pto::SYS_THREAD_ID>() != tid) {
+                kernelOk.store(false, std::memory_order_relaxed);
+                return;
+            }
+
+            alignas(64) std::array<float, kRowElems> localData{};
+            alignas(64) std::array<float, kRowElems> biasData{};
+            for (std::size_t i = 0; i < kRowElems; ++i) {
+                localData[i] = static_cast<float>((core + 1u) * 100u + tid * 10u + i);
+                biasData[i] = static_cast<float>(tid + 1u) * 0.5f;
+            }
+
+            const unsigned peerCore = 1u - core;
+            const uint32_t rxBank = 1u - tid;
+            float* peerDstPtr = pto::linx_collective::coreAddress(peerInbox[peerCore][tid].data(), kRowElems);
+            float* crossReadPtr = pto::linx_collective::coreAddress(peerInbox[core][rxBank].data(), kRowElems);
+
+            GlobalRowTensor srcG(localData.data());
+            GlobalRowTensor biasG(biasData.data());
+            GlobalRowTensor peerWriteG(peerDstPtr);
+            GlobalRowTensor peerReadG(crossReadPtr);
+            GlobalRowTensor outG(finalOut[core][tid].data());
+
+            VecRowTile localTile;
+            VecRowTile biasTile;
+            VecRowTile peerTile;
+            VecRowTile outTile;
+            AssignVecTile(localTile, 0x000u);
+            AssignVecTile(biasTile, 0x200u);
+            AssignVecTile(peerTile, 0x400u);
+            AssignVecTile(outTile, 0x600u);
+
+            pto::TLOAD(localTile, srcG);
+            pto::TSTORE(peerWriteG, localTile);
+
+            pto::fence();
+            if (!pto::publish(&syncCounter).ok() || !pto::subscribe(&syncCounter, 4u, rxBank).ok()) {
+                kernelOk.store(false, std::memory_order_relaxed);
+                return;
+            }
+
+            pto::TLOAD(biasTile, biasG);
+            pto::SyncNotifyMessage notice{};
+            const pto::MsgWaitPolicy policy = (tid == 0u) ? pto::MsgWaitPolicy::WaitEvent : pto::MsgWaitPolicy::Spin;
+            if (pto::PTORecvMessage(
+                    rxBank, notice, [&syncCounter](const pto::SyncNotifyMessage& m) { return m.matches(&syncCounter); },
+                    policy) != LINX_MSGB_OK) {
+                kernelOk.store(false, std::memory_order_relaxed);
+                return;
+            }
+
+            pto::TLOAD(peerTile, peerReadG);
+            pto::TADD(outTile, peerTile, biasTile);
+            pto::TSTORE(outG, outTile);
+        },
+        cfg);
+
+    if (!kernelOk.load() || !subscriptionsVerified) {
+        return false;
+    }
+
+    for (unsigned core = 0u; core < 2u; ++core) {
+        const unsigned peerCore = 1u - core;
+        for (unsigned tid = 0u; tid < 2u; ++tid) {
+            const unsigned srcTid = 1u - tid;
+            const float bias = static_cast<float>(tid + 1u) * 0.5f;
+            for (std::size_t i = 0; i < kRowElems; ++i) {
+                const float expected = static_cast<float>((peerCore + 1u) * 100u + srcTid * 10u + i) + bias;
+                if (std::fabs(finalOut[core][tid][i] - expected) > 1e-4f) {
+                    return false;
+                }
+            }
         }
     }
     return true;
@@ -503,7 +627,7 @@ bool RunMultiCorePubSubAllGather()
                     (r % 2u == 0u) ? pto::MsgWaitPolicy::WaitEvent : pto::MsgWaitPolicy::Spin;
                 pto::SyncNotifyMessage readyNotice{};
                 if (pto::PTORecvMessage(
-                        readyNotice,
+                        0u, readyNotice,
                         [readyCounter](const pto::SyncNotifyMessage& m) { return m.matches(readyCounter); },
                         waitPolicy) != LINX_MSGB_OK) {
                     throw std::runtime_error("AllGather ready PTORecvMessage failed");
@@ -528,7 +652,8 @@ bool RunMultiCorePubSubAllGather()
                 }
                 pto::SyncNotifyMessage doneNotice{};
                 if (pto::PTORecvMessage(
-                        doneNotice, [doneCounter](const pto::SyncNotifyMessage& m) { return m.matches(doneCounter); },
+                        0u, doneNotice,
+                        [doneCounter](const pto::SyncNotifyMessage& m) { return m.matches(doneCounter); },
                         pto::MsgWaitPolicy::WaitEvent) != LINX_MSGB_OK) {
                     throw std::runtime_error("AllGather done PTORecvMessage failed");
                 }
@@ -617,7 +742,8 @@ bool RunMultiCorePubSubAllReduce()
 
             pto::SyncNotifyMessage scatterNotice{};
             if (pto::PTORecvMessage(
-                    scatterNotice, [&](const pto::SyncNotifyMessage& m) { return m.matches(&scatterCounters[core]); },
+                    0u, scatterNotice,
+                    [&](const pto::SyncNotifyMessage& m) { return m.matches(&scatterCounters[core]); },
                     pto::MsgWaitPolicy::WaitEvent) != LINX_MSGB_OK) {
                 throw std::runtime_error("AllReduce scatter PTORecvMessage failed");
             }
@@ -647,7 +773,7 @@ bool RunMultiCorePubSubAllReduce()
 
             pto::SyncNotifyMessage gatherNotice{};
             if (pto::PTORecvMessage(
-                    gatherNotice, [&](const pto::SyncNotifyMessage& m) { return m.matches(&gatherCounter); },
+                    0u, gatherNotice, [&](const pto::SyncNotifyMessage& m) { return m.matches(&gatherCounter); },
                     pto::MsgWaitPolicy::WaitEvent) != LINX_MSGB_OK) {
                 throw std::runtime_error("AllReduce gather PTORecvMessage failed");
             }
@@ -751,7 +877,7 @@ bool RunMultiCorePubSubAllToAll()
             // 4. Receive unified SyncNotifyMessage dispatched by centralized SA via pto::PTOSendMessage.
             pto::SyncNotifyMessage notice{};
             if (pto::PTORecvMessage(
-                    notice, [&](const pto::SyncNotifyMessage& m) { return m.matches(&inboxCounters[core]); },
+                    0u, notice, [&](const pto::SyncNotifyMessage& m) { return m.matches(&inboxCounters[core]); },
                     pto::MsgWaitPolicy::WaitEvent) != LINX_MSGB_OK) {
                 throw std::runtime_error("All-to-All PTORecvMessage failed");
             }

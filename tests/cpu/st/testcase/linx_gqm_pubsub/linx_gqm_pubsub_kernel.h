@@ -32,6 +32,7 @@ struct ExchangeTelemetry {
 };
 
 bool RunTwoCoreTwoTStorePubSubExchange(ExchangeSchedule schedule, ExchangeTelemetry* telemetry);
+bool RunTwoThreadPerPeSharedMsgbPubSub();
 bool RunGqmPairEightWorkerMpmcFifo();
 bool RunMultiCorePubSubAllGather();
 bool RunMultiCorePubSubAllReduce();
@@ -40,6 +41,7 @@ bool RunMultiCorePubSubAllToAll();
 #if defined(PTO_LINX_COLLECTIVE_HAS_LINX_TARGET) || defined(LINX_GQM_BUILD_LINX_TARGET_OBJECT)
 namespace linx_target {
 bool RunTwoCoreTwoTStorePubSubExchange(ExchangeSchedule schedule, ExchangeTelemetry* telemetry);
+bool RunTwoThreadPerPeSharedMsgbPubSub();
 bool RunGqmPairEightWorkerMpmcFifo();
 bool RunMultiCorePubSubAllGather();
 bool RunMultiCorePubSubAllReduce();

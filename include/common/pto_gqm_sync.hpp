@@ -102,15 +102,15 @@ inline ::pto::gqm::Status publish(T* counter)
     return {linx_gqm_sa_publish(reinterpret_cast<uintptr_t>(counter))};
 }
 
-inline ::pto::gqm::Status subscribe(uintptr_t counter, uint16_t threshold)
+inline ::pto::gqm::Status subscribe(uintptr_t counter, uint16_t threshold, uint32_t msgb_id = 0)
 {
-    return {linx_gqm_sa_subscribe(counter, threshold)};
+    return {linx_gqm_sa_subscribe_on(counter, threshold, msgb_id)};
 }
 
 template <typename T>
-inline ::pto::gqm::Status subscribe(T* counter, uint16_t threshold)
+inline ::pto::gqm::Status subscribe(T* counter, uint16_t threshold, uint32_t msgb_id = 0)
 {
-    return {linx_gqm_sa_subscribe(reinterpret_cast<uintptr_t>(counter), threshold)};
+    return {linx_gqm_sa_subscribe_on(reinterpret_cast<uintptr_t>(counter), threshold, msgb_id)};
 }
 
 } // namespace pto

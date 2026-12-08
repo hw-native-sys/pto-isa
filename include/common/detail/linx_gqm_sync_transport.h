@@ -67,10 +67,18 @@ static inline uint64_t linx_gqm_sa_publish(uintptr_t counter)
     return linx_gqm_sa_publish_raw(counter, LINX_SA_OP_PUBLISH);
 }
 
+static inline uint64_t linx_gqm_sa_subscribe_on(uintptr_t counter, uint16_t threshold, uint32_t msgb_id)
+{
+    if (msgb_id >= LINX_MSGB_PER_PE) {
+        return (uint64_t)2u << 62u;
+    }
+    const uint32_t notify_endpoint = (uint32_t)linx_msgb_io_read_bank(msgb_id, LINX_MSGB_ENDPOINT);
+    return linx_gqm_sa_subscribe_raw(counter, LINX_SA_OP_SUBSCRIBE, threshold, notify_endpoint);
+}
+
 static inline uint64_t linx_gqm_sa_subscribe(uintptr_t counter, uint16_t threshold)
 {
-    const uint32_t notify_endpoint = (uint32_t)linx_msgb_io_read(LINX_MSGB_ENDPOINT);
-    return linx_gqm_sa_subscribe_raw(counter, LINX_SA_OP_SUBSCRIBE, threshold, notify_endpoint);
+    return linx_gqm_sa_subscribe_on(counter, threshold, 0u);
 }
 
 static inline uint64_t linx_gqm_sa_counter_init_raw(uintptr_t counter, uint16_t sa_op, uint16_t capacity)

@@ -38,6 +38,10 @@ uint64_t pto_linx_sim_msgb_io_read(unsigned reg);
 void pto_linx_sim_msgb_io_write(unsigned reg, uint64_t value);
 void pto_linx_sim_msgb_io_send(uint64_t control);
 void pto_linx_sim_msgb_io_wait_event(void);
+uint64_t pto_linx_sim_msgb_io_read_bank(uint32_t msgb_id, unsigned reg);
+void pto_linx_sim_msgb_io_write_bank(uint32_t msgb_id, unsigned reg, uint64_t value);
+void pto_linx_sim_msgb_io_send_bank(uint32_t msgb_id, uint64_t control);
+void pto_linx_sim_msgb_io_wait_event_bank(uint32_t msgb_id);
 
 uint64_t pto_linx_sim_gqm_io_st16b(uintptr_t queue_base, uint64_t cmd, uint64_t data);
 uint64_t pto_linx_sim_gqm_io_ld16b(

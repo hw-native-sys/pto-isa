@@ -308,15 +308,15 @@ struct accept_any_message {
     }
 };
 
-inline linx_msgb_result claim_or_recover_final(linx_msgb_message& message, bool& from_retained_final)
+inline linx_msgb_result claim_or_recover_final(uint32_t msgb_id, linx_msgb_message& message, bool& from_retained_final)
 {
     constexpr uint64_t final_claim_seq = UINT64_C(0xffffffffffff);
     from_retained_final = false;
-    linx_msgb_result result = linx_msgb_try_claim(&message);
+    linx_msgb_result result = linx_msgb_try_claim_on(msgb_id, &message);
     if (result != LINX_MSGB_BUSY) {
         return result;
     }
-    if (linx_msgb_read_claim(&message) != LINX_MSGB_OK || message.acked != 0 ||
+    if (linx_msgb_read_claim_on(msgb_id, &message) != LINX_MSGB_OK || message.acked != 0 ||
         (message.claim.token & final_claim_seq) != final_claim_seq) {
         return LINX_MSGB_BUSY;
     }
@@ -325,7 +325,7 @@ inline linx_msgb_result claim_or_recover_final(linx_msgb_message& message, bool&
 }
 
 template <typename T, typename Pred>
-inline linx_msgb_result recv_message(T& payload, Pred&& accept)
+inline linx_msgb_result recv_message(uint32_t msgb_id, T& payload, Pred&& accept)
 {
     static_assert(!is_cv_qualified<T>::value, "MSGB receive destination must be non-const and non-volatile");
     using clean_t = remove_cv_t<T>;
@@ -337,7 +337,7 @@ inline linx_msgb_result recv_message(T& payload, Pred&& accept)
 
     linx_msgb_message message;
     bool from_retained_final = false;
-    linx_msgb_result result = claim_or_recover_final(message, from_retained_final);
+    linx_msgb_result result = claim_or_recover_final(msgb_id, message, from_retained_final);
     if (result != LINX_MSGB_OK) {
         return result;
     }
@@ -357,14 +357,14 @@ inline linx_msgb_result recv_message(T& payload, Pred&& accept)
         if (from_retained_final) {
             return LINX_MSGB_EXHAUSTED;
         }
-        result = linx_msgb_release(message.claim);
+        result = linx_msgb_release_on(msgb_id, message.claim);
         return result == LINX_MSGB_OK ? LINX_MSGB_BAD_COMMAND : result;
     }
-    result = linx_msgb_ack(message.claim);
+    result = linx_msgb_ack_on(msgb_id, message.claim);
     if (result != LINX_MSGB_OK && result != LINX_MSGB_DUPLICATE) {
         return result;
     }
-    result = linx_msgb_release(message.claim);
+    result = linx_msgb_release_on(msgb_id, message.claim);
     if (result == LINX_MSGB_OK) {
         copy_message_bytes<sizeof(clean_t)>(__builtin_addressof(payload), message.words);
     }
@@ -448,18 +448,18 @@ inline linx_msgb_result PTOSendMessage(uint32_t destination, const T& payload)
 }
 
 template <typename T>
-inline linx_msgb_result PTORecvMessage(T& payload)
+inline linx_msgb_result PTORecvMessage(uint32_t msgb_id, T& payload)
 {
-    return detail::recv_message(payload, detail::accept_any_message{});
+    return detail::recv_message(msgb_id, payload, detail::accept_any_message{});
 }
 
 template <typename T>
-inline linx_msgb_result PTORecvMessage(T& payload, MsgWaitPolicy policy)
+inline linx_msgb_result PTORecvMessage(uint32_t msgb_id, T& payload, MsgWaitPolicy policy)
 {
     linx_msgb_result result;
-    while ((result = detail::recv_message(payload, detail::accept_any_message{})) == LINX_MSGB_EMPTY) {
+    while ((result = detail::recv_message(msgb_id, payload, detail::accept_any_message{})) == LINX_MSGB_EMPTY) {
         if (policy == MsgWaitPolicy::WaitEvent) {
-            linx_msgb_wait_event();
+            linx_msgb_wait_event_on(msgb_id);
         }
     }
     return result;
@@ -468,20 +468,20 @@ inline linx_msgb_result PTORecvMessage(T& payload, MsgWaitPolicy policy)
 template <
     typename T, typename Pred,
     typename = detail::enable_if_t<!detail::is_same<detail::remove_cvref_t<Pred>, MsgWaitPolicy>::value>>
-inline linx_msgb_result PTORecvMessage(T& payload, Pred&& accept)
+inline linx_msgb_result PTORecvMessage(uint32_t msgb_id, T& payload, Pred&& accept)
 {
-    return detail::recv_message(payload, static_cast<Pred&&>(accept));
+    return detail::recv_message(msgb_id, payload, static_cast<Pred&&>(accept));
 }
 
 template <
     typename T, typename Pred,
     typename = detail::enable_if_t<!detail::is_same<detail::remove_cvref_t<Pred>, MsgWaitPolicy>::value>>
-inline linx_msgb_result PTORecvMessage(T& payload, Pred&& accept, MsgWaitPolicy policy)
+inline linx_msgb_result PTORecvMessage(uint32_t msgb_id, T& payload, Pred&& accept, MsgWaitPolicy policy)
 {
     linx_msgb_result result;
-    while ((result = detail::recv_message(payload, accept)) == LINX_MSGB_EMPTY) {
+    while ((result = detail::recv_message(msgb_id, payload, accept)) == LINX_MSGB_EMPTY) {
         if (policy == MsgWaitPolicy::WaitEvent) {
-            linx_msgb_wait_event();
+            linx_msgb_wait_event_on(msgb_id);
         }
     }
     return result;

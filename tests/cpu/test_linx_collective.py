@@ -36,28 +36,30 @@ int main()
     constexpr int kCols = 32;
     constexpr std::size_t kElems = kRows * kCols;
 
-    alignas(64) std::array<float, kElems> sramCore0Inbox{};
-    alignas(64) std::array<float, kElems> sramCore1Inbox{};
-    alignas(64) std::array<std::array<float, kElems>, 2> coreOutputs{};
+    alignas(64) std::array<std::array<float, kElems>, 2> sramCore0Inbox{};
+    alignas(64) std::array<std::array<float, kElems>, 2> sramCore1Inbox{};
+    alignas(64) std::array<std::array<std::array<float, kElems>, 2>, 2> coreOutputs{};
     SaCounter counter{};
 
     linx_collective::MultiCoreConfig cfg;
     cfg.coreCount = 2u;
     cfg.peCount = 1u;
+    cfg.threadsPerPe = 2u;
 
     linx_collective::runMultiCore(
-        [&](unsigned core, unsigned) {
+        [&](unsigned core, unsigned, unsigned tid) {
             using Block = Tile<Location::Vec, float, kRows, kCols>;
             std::array<float, kElems> localInput{};
-            localInput.fill(core == 0u ? 3.5f : 7.25f);
+            localInput.fill((core == 0u ? 3.5f : 7.25f) + static_cast<float>(tid));
 
-            float* peerInbox = (core == 0u) ? sramCore1Inbox.data() : sramCore0Inbox.data();
-            float* myInbox = (core == 0u) ? sramCore0Inbox.data() : sramCore1Inbox.data();
+            const uint32_t msgbId = 1u - tid;
+            float* peerInbox = (core == 0u) ? sramCore1Inbox[tid].data() : sramCore0Inbox[tid].data();
+            float* myInbox = (core == 0u) ? sramCore0Inbox[msgbId].data() : sramCore1Inbox[msgbId].data();
 
             global_tensor<const float, RowMajor<kRows, kCols>> src(localInput.data());
             global_tensor<float, RowMajor<kRows, kCols>> peerDst(peerInbox);
             global_tensor<const float, RowMajor<kRows, kCols>> peerSrc(myInbox);
-            global_tensor<float, RowMajor<kRows, kCols>> finalDst(coreOutputs[core].data());
+            global_tensor<float, RowMajor<kRows, kCols>> finalDst(coreOutputs[core][tid].data());
 
             Block localTile;
             Block scaledTile;
@@ -70,14 +72,14 @@ int main()
             TSTORE(peerDst, scaledTile);
 
             fence();
-            if (!publish(&counter).ok() || !subscribe(&counter, 2u).ok()) {
+            if (!publish(&counter).ok() || !subscribe(&counter, 4u, msgbId).ok()) {
                 throw std::runtime_error("publish/subscribe failed");
             }
 
             TADDS(exec1Tile, scaledTile, 2.0f);
             SyncNotifyMessage notice{};
             if (PTORecvMessage(
-                    notice, [&](const SyncNotifyMessage& m) { return m.matches(&counter); },
+                    msgbId, notice, [&](const SyncNotifyMessage& m) { return m.matches(&counter); },
                     MsgWaitPolicy::WaitEvent) != LINX_MSGB_OK) {
                 throw std::runtime_error("PTORecvMessage failed");
             }
@@ -88,12 +90,14 @@ int main()
         },
         cfg);
 
-    // Core 0 scaled = 4.5, exec1 = 6.5, peer = 8.25 -> out = 14.75
-    // Core 1 scaled = 8.25, exec1 = 10.25, peer = 4.5 -> out = 14.75
+    // For either core and either tid in {0, 1}, local + peerTid (= 1 - tid) sums to:
+    // (3.5 + 1 + 2) + (7.25 + 1) + tid + (1 - tid) = 15.75
     for (unsigned c = 0u; c < 2u; ++c) {
-        for (float v : coreOutputs[c]) {
-            if (std::fabs(v - 14.75f) > 1e-5f) {
-                return 1;
+        for (unsigned t = 0u; t < 2u; ++t) {
+            for (float v : coreOutputs[c][t]) {
+                if (std::fabs(v - 15.75f) > 1e-5f) {
+                    return 1;
+                }
             }
         }
     }
