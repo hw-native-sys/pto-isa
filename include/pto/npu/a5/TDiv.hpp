@@ -110,19 +110,23 @@ PTO_INTERNAL void Int64DivSignedRegs(
     vector_s32& rhsHigh, MaskReg& inputMask)
 {
     vector_s32 absLhsLow, absLhsHigh, absRhsLow, absRhsHigh;
-    vector_s32 zeroLow, zeroHigh, minusOneLow, minusOneHigh, oneLow, oneHigh;
+    vector_s32 zeroLow, zeroHigh, oneLow, oneHigh, minAbsLow, minAbsHigh;
     Int64AbsRegs(absLhsLow, absLhsHigh, lhsLow, lhsHigh, inputMask);
     Int64AbsRegs(absRhsLow, absRhsHigh, rhsLow, rhsHigh, inputMask);
     Int64DuplicateRegs(zeroLow, zeroHigh, 0, 0);
-    Int64DuplicateRegs(minusOneLow, minusOneHigh, 0xffffffffU, 0xffffffffU);
     Int64DuplicateRegs(oneLow, oneHigh, 1, 0);
+    Int64DuplicateRegs(minAbsLow, minAbsHigh, 0, 0x80000000U);
 
-    MaskReg zeroMask, nonZeroMask, oneMask, nonOneMask, workMask;
+    MaskReg zeroMask, nonZeroMask, oneMask, nonOneMask, workMask, largeDivisor, nonLargeMask, largeResultOne;
     Int64CompareEqRegs(zeroMask, rhsLow, rhsHigh, zeroLow, zeroHigh, inputMask);
     pnot(nonZeroMask, zeroMask, inputMask);
     Int64CompareEqRegs(oneMask, absRhsLow, absRhsHigh, oneLow, oneHigh, nonZeroMask);
     pnot(nonOneMask, oneMask, nonZeroMask);
     pand(workMask, nonOneMask, nonZeroMask, nonZeroMask);
+    Int64CompareEqRegs(largeDivisor, absRhsLow, absRhsHigh, minAbsLow, minAbsHigh, nonZeroMask);
+    pnot(nonLargeMask, largeDivisor, nonZeroMask);
+    pand(workMask, workMask, nonLargeMask, workMask);
+    Int64CompareEqRegs(largeResultOne, absLhsLow, absLhsHigh, minAbsLow, minAbsHigh, largeDivisor);
 
     vector_u32 zeroWord;
     vector_s32 reciprocalLow, reciprocalHigh;
@@ -154,6 +158,8 @@ PTO_INTERNAL void Int64DivSignedRegs(
     Int64AddRegs(tLow, tHigh, qLow, qHigh, oneLow, oneHigh, geMask);
     Int64SelectRegs(qLow, qHigh, tLow, tHigh, qLow, qHigh, geMask);
     Int64SelectRegs(qLow, qHigh, absLhsLow, absLhsHigh, qLow, qHigh, oneMask);
+    Int64SelectRegs(qLow, qHigh, zeroLow, zeroHigh, qLow, qHigh, largeDivisor);
+    Int64SelectRegs(qLow, qHigh, oneLow, oneHigh, qLow, qHigh, largeResultOne);
 
     Int64DivSignedRestoreSign(dstLow, dstHigh, qLow, qHigh, lhsHigh, rhsHigh, zeroLow, zeroHigh, zeroMask, nonZeroMask);
 }
