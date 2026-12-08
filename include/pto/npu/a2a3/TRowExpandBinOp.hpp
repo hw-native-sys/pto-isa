@@ -228,5 +228,49 @@ __tf__ PTO_INTERNAL void TRowExpandBin(
     TRowExpandBinaryInstr<Op, T, U, TileDataDst::Rows, TileDataDst::RowStride, TileDataSrc0::RowStride>(
         dstPtr, src0Ptr, src1Ptr, tmpPtr, tmpPtr_, validRow, validCol);
 }
+
+template <
+    typename DirectOp, typename SwapOp, typename TileDataDst, typename TileDataSrc0, typename TileDataSrc1,
+    bool DirectOrder>
+PTO_INTERNAL void TRowExpandBinDispatch(TileDataDst& dst, TileDataSrc0& src0, TileDataSrc1& src1)
+{
+    if constexpr (DirectOrder) {
+        PTO_ASSERT(
+            ((TileDataSrc1::isRowMajor && src1.GetValidCol() == 32 / sizeof(typename TileDataDst::DType)) ||
+             (!TileDataSrc1::isRowMajor && src1.GetValidCol() == 1)) &&
+                src1.GetValidRow() == dst.GetValidRow(),
+            "%s: invalid src1 shape.", DirectOp::instrName);
+        TRowExpandBin<DirectOp, TileDataDst, TileDataSrc0, TileDataSrc1>(
+            dst.data(), src0.data(), src1.data(), dst.GetValidRow(), dst.GetValidCol());
+    } else {
+        PTO_ASSERT(
+            ((TileDataSrc0::isRowMajor && src0.GetValidCol() == 32 / sizeof(typename TileDataDst::DType)) ||
+             (!TileDataSrc0::isRowMajor && src0.GetValidCol() == 1)) &&
+                src0.GetValidRow() == dst.GetValidRow(),
+            "%s: invalid src0 shape.", SwapOp::instrName);
+        TRowExpandBin<SwapOp, TileDataDst, TileDataSrc1, TileDataSrc0>(
+            dst.data(), src1.data(), src0.data(), dst.GetValidRow(), dst.GetValidCol());
+    }
+}
+
+template <
+    typename DirectOp, typename SwapOp, typename TileDataDst, typename TileDataSrc0, typename TileDataSrc1,
+    typename TileDataTmp, bool DirectOrder>
+PTO_INTERNAL void TRowExpandBinDispatchTmp(TileDataDst& dst, TileDataSrc0& src0, TileDataSrc1& src1, TileDataTmp& tmp)
+{
+    if constexpr (DirectOrder) {
+        PTO_ASSERT(
+            (!TileDataSrc1::isRowMajor && src1.GetValidCol() == 1) && src1.GetValidRow() == dst.GetValidRow(),
+            "%s: invalid src1 shape.", DirectOp::instrName);
+        TRowExpandBin<DirectOp, TileDataDst, TileDataSrc0, TileDataSrc1, TileDataTmp>(
+            dst.data(), src0.data(), src1.data(), tmp.data(), dst.GetValidRow(), dst.GetValidCol());
+    } else {
+        PTO_ASSERT(
+            (!TileDataSrc0::isRowMajor && src0.GetValidCol() == 1) && src0.GetValidRow() == dst.GetValidRow(),
+            "%s: invalid src0 shape.", SwapOp::instrName);
+        TRowExpandBin<SwapOp, TileDataDst, TileDataSrc1, TileDataSrc0, TileDataTmp>(
+            dst.data(), src1.data(), src0.data(), tmp.data(), dst.GetValidRow(), dst.GetValidCol());
+    }
+}
 } // namespace pto
 #endif

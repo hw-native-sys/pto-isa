@@ -1037,45 +1037,57 @@ __tf__ AICORE void TGather_b8_eq(
 }
 
 template <typename TileDataD, typename TileDataS, typename TileDataS1, typename TileDataC, CmpMode cmpMode>
-AICORE void TGather_cmp(
+AICORE void TGather_cmp_gt(
     typename TileDataD::TileDType dst, typename TileDataS::TileDType src0, typename TileDataC::TileDType cdst,
     typename TileDataS1::TileDType k_value, uint32_t offset, unsigned srcValidCol, unsigned srcValidRow,
     unsigned dstValidCol, unsigned dstValidRow)
 {
-    if constexpr (sizeof(typename TileDataS::DType) == 1 && cmpMode == CmpMode::GT) {
+    if constexpr (sizeof(typename TileDataS::DType) == 1) {
         TGather_b8_gt<TileDataD, TileDataS, TileDataS1, TileDataC, cmpMode>(
             dst, src0, k_value, offset, cdst, srcValidCol, srcValidRow, dstValidCol, dstValidRow);
-    } else if constexpr (sizeof(typename TileDataS::DType) == 1 && cmpMode == CmpMode::EQ) {
-        TGather_b8_eq<TileDataD, TileDataS, TileDataS1, TileDataC, cmpMode>(
-            dst, src0, k_value, offset, cdst, srcValidCol, srcValidRow, dstValidCol, dstValidRow);
-    } else if constexpr (std::is_same_v<typename TileDataS::DType, float> && cmpMode == CmpMode::GT) {
+    } else if constexpr (std::is_same_v<typename TileDataS::DType, float>) {
         TGather_float_gt<TileDataD, TileDataS, TileDataS1, TileDataC, cmpMode>(
             dst, src0, k_value, offset, cdst, srcValidCol, srcValidRow, dstValidCol, dstValidRow);
-    } else if constexpr (std::is_same_v<typename TileDataS::DType, float> && cmpMode == CmpMode::EQ) {
-        TGather_float_eq<TileDataD, TileDataS, TileDataS1, TileDataC, cmpMode>(
-            dst, src0, k_value, offset, cdst, srcValidCol, srcValidRow, dstValidCol, dstValidRow);
-    } else if constexpr (sizeof(typename TileDataS::DType) == 4 && cmpMode == CmpMode::GT) {
+    } else if constexpr (sizeof(typename TileDataS::DType) == 4) {
         TGather_b32_gt<TileDataD, TileDataS, TileDataS1, TileDataC, cmpMode>(
             dst, src0, k_value, offset, cdst, srcValidCol, srcValidRow, dstValidCol, dstValidRow);
-    } else if constexpr (sizeof(typename TileDataS::DType) == 4 && cmpMode == CmpMode::EQ) {
-        TGather_b32_eq<TileDataD, TileDataS, TileDataS1, TileDataC, cmpMode>(
-            dst, src0, k_value, offset, cdst, srcValidCol, srcValidRow, dstValidCol, dstValidRow);
-    } else if constexpr (std::is_same_v<typename TileDataS::DType, half> && cmpMode == CmpMode::GT) {
+    } else if constexpr (std::is_same_v<typename TileDataS::DType, half>) {
         TGather_half_gt<TileDataD, TileDataS, TileDataS1, TileDataC, cmpMode>(
             dst, src0, k_value, offset, cdst, srcValidCol, srcValidRow, dstValidCol, dstValidRow);
-    } else if constexpr (std::is_same_v<typename TileDataS::DType, half> && cmpMode == CmpMode::EQ) {
-        TGather_half_eq<TileDataD, TileDataS, TileDataS1, TileDataC, cmpMode>(
-            dst, src0, k_value, offset, cdst, srcValidCol, srcValidRow, dstValidCol, dstValidRow);
     } else if constexpr (
-        (std::is_same_v<typename TileDataS::DType, int16_t> || std::is_same_v<typename TileDataS::DType, uint16_t>) &&
-        cmpMode == CmpMode::GT) {
+        std::is_same_v<typename TileDataS::DType, int16_t> || std::is_same_v<typename TileDataS::DType, uint16_t>) {
         // b16 GT compares zero-extended lanes in the u32 domain, which is exact for uint16
         // (issue #13: uint16 GT used to fall into the EQ catch-all and silently return EQ results).
         TGather_b16_gt<TileDataD, TileDataS, TileDataS1, TileDataC, cmpMode>(
             dst, src0, k_value, offset, cdst, srcValidCol, srcValidRow, dstValidCol, dstValidRow);
+    } else {
+        // Unreachable for every dtype x cmpMode pair allowed by TGATHER_IMPL's static_asserts; a hard
+        // error here keeps new combinations from silently degrading to EQ again.
+        static_assert(
+            sizeof(typename TileDataS::DType) == 0, "Fix: TGATHER unsupported src dtype x cmpMode combination.");
+    }
+}
+
+template <typename TileDataD, typename TileDataS, typename TileDataS1, typename TileDataC, CmpMode cmpMode>
+AICORE void TGather_cmp_eq(
+    typename TileDataD::TileDType dst, typename TileDataS::TileDType src0, typename TileDataC::TileDType cdst,
+    typename TileDataS1::TileDType k_value, uint32_t offset, unsigned srcValidCol, unsigned srcValidRow,
+    unsigned dstValidCol, unsigned dstValidRow)
+{
+    if constexpr (sizeof(typename TileDataS::DType) == 1) {
+        TGather_b8_eq<TileDataD, TileDataS, TileDataS1, TileDataC, cmpMode>(
+            dst, src0, k_value, offset, cdst, srcValidCol, srcValidRow, dstValidCol, dstValidRow);
+    } else if constexpr (std::is_same_v<typename TileDataS::DType, float>) {
+        TGather_float_eq<TileDataD, TileDataS, TileDataS1, TileDataC, cmpMode>(
+            dst, src0, k_value, offset, cdst, srcValidCol, srcValidRow, dstValidCol, dstValidRow);
+    } else if constexpr (sizeof(typename TileDataS::DType) == 4) {
+        TGather_b32_eq<TileDataD, TileDataS, TileDataS1, TileDataC, cmpMode>(
+            dst, src0, k_value, offset, cdst, srcValidCol, srcValidRow, dstValidCol, dstValidRow);
+    } else if constexpr (std::is_same_v<typename TileDataS::DType, half>) {
+        TGather_half_eq<TileDataD, TileDataS, TileDataS1, TileDataC, cmpMode>(
+            dst, src0, k_value, offset, cdst, srcValidCol, srcValidRow, dstValidCol, dstValidRow);
     } else if constexpr (
-        (std::is_same_v<typename TileDataS::DType, int16_t> || std::is_same_v<typename TileDataS::DType, uint16_t>) &&
-        cmpMode == CmpMode::EQ) {
+        std::is_same_v<typename TileDataS::DType, int16_t> || std::is_same_v<typename TileDataS::DType, uint16_t>) {
         TGather_b16_eq<TileDataD, TileDataS, TileDataS1, TileDataC, cmpMode>(
             dst, src0, k_value, offset, cdst, srcValidCol, srcValidRow, dstValidCol, dstValidRow);
     } else {
@@ -1083,6 +1095,21 @@ AICORE void TGather_cmp(
         // error here keeps new combinations from silently degrading to EQ again.
         static_assert(
             sizeof(typename TileDataS::DType) == 0, "Fix: TGATHER unsupported src dtype x cmpMode combination.");
+    }
+}
+
+template <typename TileDataD, typename TileDataS, typename TileDataS1, typename TileDataC, CmpMode cmpMode>
+AICORE void TGather_cmp(
+    typename TileDataD::TileDType dst, typename TileDataS::TileDType src0, typename TileDataC::TileDType cdst,
+    typename TileDataS1::TileDType k_value, uint32_t offset, unsigned srcValidCol, unsigned srcValidRow,
+    unsigned dstValidCol, unsigned dstValidRow)
+{
+    if constexpr (cmpMode == CmpMode::GT) {
+        TGather_cmp_gt<TileDataD, TileDataS, TileDataS1, TileDataC, cmpMode>(
+            dst, src0, cdst, k_value, offset, srcValidCol, srcValidRow, dstValidCol, dstValidRow);
+    } else {
+        TGather_cmp_eq<TileDataD, TileDataS, TileDataS1, TileDataC, cmpMode>(
+            dst, src0, cdst, k_value, offset, srcValidCol, srcValidRow, dstValidCol, dstValidRow);
     }
 }
 
