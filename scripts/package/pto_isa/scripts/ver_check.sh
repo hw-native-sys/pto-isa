@@ -129,7 +129,10 @@ show_relation() {
     logandprint "[WARNING]: Relationship of pto_isa with ${req_pkg_name_val} in path ${req_pkg_path} check failed. \
 do you want to continue.  [y/n] "
     while true; do
-      read yn
+      if ! read -r yn; then
+        echo "[ERROR]: EOF reached while waiting for input (non-interactive stdin); aborting check."
+        exit 1
+      fi
       if [ "$yn" == "n" ]; then
         echo "stop check!"
         exit 1
