@@ -27,8 +27,8 @@ def gen_golden_data(case_name, param):
         input1 = np.random.randint(1, 1000, size=[src0_tile_row, src0_tile_col]).astype(dtype)
         input2 = np.random.randint(1, 20, size=[src1_tile_row, src1_tile_col]).astype(dtype)
         if dtype == np.int64:
-            input1.flat[:4] = [np.iinfo(np.int64).min, -7, 7, np.iinfo(np.int64).max]
-            input2.flat[:4] = [-1, 3, -3, 0]
+            input1.flat[:5] = [np.iinfo(np.int64).min, -7, 7, np.iinfo(np.int64).max, np.iinfo(np.int64).min]
+            input2.flat[:5] = [np.iinfo(np.int64).min, 3, -3, 0, -1]
         else:
             input1.flat[:3] = [np.iinfo(np.uint64).max, 7, 0]
             input2.flat[:3] = [3, 0, np.iinfo(np.uint64).max]

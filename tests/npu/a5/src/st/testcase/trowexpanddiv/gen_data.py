@@ -11,11 +11,19 @@
 # --------------------------------------------------------------------------------
 
 import os
-import struct
-import ctypes
 import numpy as np
 
 np.random.seed(2025)
+
+
+def trunc_divide(lhs, rhs):
+    shape = np.broadcast(lhs, rhs).shape
+    quotient = np.zeros(shape, dtype=np.result_type(lhs, rhs))
+    remainder = np.zeros(shape, dtype=quotient.dtype)
+    np.floor_divide(lhs, rhs, out=quotient, where=rhs != 0)
+    np.remainder(lhs, rhs, out=remainder, where=rhs != 0)
+    negative = (np.signbit(lhs) ^ np.signbit(rhs)) & (rhs != 0)
+    return np.where(negative & (remainder != 0), quotient + 1, quotient).astype(lhs.dtype)
 
 
 def gen_golden_data(params):
@@ -49,7 +57,7 @@ def gen_golden_data(params):
         reps = (dst_col + src1_col - 1) // src1_col
         src1_expand = np.tile(src1, (1, reps))[:, :dst_col]
 
-        golden = np.floor_divide(src0, src1_expand) if is_int else src0 / src1_expand
+        golden = trunc_divide(src0, src1_expand) if is_int else src0 / src1_expand
     else:
         src0 = rand_src0((src1_row, src1_col))
         src0.tofile("input0.bin")
@@ -59,7 +67,7 @@ def gen_golden_data(params):
         reps = (dst_col + src0_col - 1) // src0_col
         src1_expand = np.tile(src1, (1, reps))[:, :dst_col]
 
-        golden = np.floor_divide(src1_expand, src0) if is_int else src1_expand / src0
+        golden = trunc_divide(src1_expand, src0) if is_int else src1_expand / src0
 
     golden.tofile("golden.bin")
 
@@ -78,6 +86,7 @@ class TrowexpandParams:
         self.src1_col = src1_col
         self.src0eqdst = src0eqdst
         self.is_rowmajor = is_rowmajor
+        self.min_divisor = False
 
 
 def generate_case_name(param):
@@ -91,6 +100,8 @@ def generate_case_name(param):
         np.int64: "int64",
         np.uint64: "uint64",
     }[param.dtype]
+    if param.min_divisor:
+        return f"TRowExpandDivTest.case_{dtype_str}_{param.dst_row}_{param.dst_col}_min_divisor"
     return f"TRowExpandDivTest.case_{dtype_str}_{param.dst_row}_{param.dst_col}"
 
 
@@ -123,7 +134,15 @@ if __name__ == "__main__":
         TrowexpandParams(np.int64, 16, 32, 16, 32, 16, 1, True, False),
         TrowexpandParams(np.int64, 24, 64, 24, 64, 24, 4, True, True),
         TrowexpandParams(np.uint64, 16, 32, 16, 32, 16, 1, True, False),
+        TrowexpandParams(np.int64, 16, 32, 16, 32, 16, 1, True, False),
     ]
+
+    large_divisor_case = case_params_list[-1]
+    large_divisor_case.min_divisor = True
+    int64_min = np.iinfo(np.int64).min
+    int64_max = np.iinfo(np.int64).max
+    src0_values = [int64_min, int64_max, -1, 0, 123456789]
+    src1_values = [int64_min, int64_min, int64_min, int64_min, int64_min]
 
     for _, param in enumerate(case_params_list):
         case_name = generate_case_name(param)
@@ -132,4 +151,17 @@ if __name__ == "__main__":
         original_dir = os.getcwd()
         os.chdir(case_name)
         gen_golden_data(param)
+        if param is large_divisor_case:
+            src0 = np.tile(np.asarray(src0_values, dtype=np.int64), (param.src0_row, param.src0_col))[
+                : param.src0_row, : param.src0_col
+            ]
+            src1 = np.tile(np.asarray(src1_values, dtype=np.int64), (param.src1_row, param.src1_col))[
+                : param.src1_row, : param.src1_col
+            ]
+            src0.tofile("input0.bin")
+            src1.tofile("input1.bin")
+            reps = (param.dst_col + param.src1_col - 1) // param.src1_col
+            src1_expand = np.tile(src1, (1, reps))[:, : param.dst_col]
+            golden = trunc_divide(src0, src1_expand)
+            golden.tofile("golden.bin")
         os.chdir(original_dir)
