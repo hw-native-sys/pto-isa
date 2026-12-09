@@ -15,6 +15,7 @@ See LICENSE in the root of the software repository for the full text of the Lice
 #include <cstring>
 #include <iostream>
 #include <dlfcn.h>
+#include "pto/comm/logger/host_log.hpp"
 
 // ============================================================================
 // MPI dynamic loading infrastructure (following PyPTO's approach).
@@ -52,7 +53,7 @@ inline void* LoadMpiLibrary()
     if (envPath) {
         h = dlopen(envPath, RTLD_NOW);
         if (h) {
-            std::cerr << "[MPI] Loaded from MPI_LIB_PATH: " << envPath << std::endl;
+            PTO_HOST_LOG_INFO("MPI", "Loaded from MPI_LIB_PATH: " << envPath);
             return h;
         }
     }
@@ -69,11 +70,11 @@ inline void* LoadMpiLibrary()
     for (int i = 0; candidates[i]; ++i) {
         h = dlopen(candidates[i], RTLD_NOW);
         if (h) {
-            std::cerr << "[MPI] Loaded: " << candidates[i] << std::endl;
+            PTO_HOST_LOG_INFO("MPI", "Loaded: " << candidates[i]);
             return h;
         }
     }
-    std::cerr << "[ERROR] Cannot find MPI library. Set MPI_LIB_PATH to the path of libmpi.so" << std::endl;
+    PTO_HOST_LOG_ERROR("MPI", "Cannot find MPI library. Set MPI_LIB_PATH to the path of libmpi.so");
     return nullptr;
 }
 
@@ -95,7 +96,7 @@ inline bool CommMpiInit(int* argc, char*** argv)
         return false;
     int ret = fn(argc, argv);
     if (ret != 0) {
-        std::cerr << "[ERROR] MPI_Init failed: " << ret << std::endl;
+        PTO_HOST_LOG_ERROR("MPI", "MPI_Init failed: " << ret);
         return false;
     }
     return true;

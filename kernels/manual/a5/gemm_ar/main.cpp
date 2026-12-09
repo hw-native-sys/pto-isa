@@ -23,6 +23,8 @@ See LICENSE in the root of the software repository for the full text of the Lice
 #include <cstdlib>
 #include <cstring>
 #include <cstdint>
+#include "pto/comm/logger/host_log.hpp"
+
 #include "securec.h"
 #include <cmath>
 #include <vector>
@@ -361,15 +363,16 @@ struct GemmHcclContext {
         }
 
         if (topoRet == COMM_TOPO_MESH) {
-            std::cerr << "[WARN] Rank " << rankId
-                      << ": direct A5 HCCL context decode failed under mesh topology, falling back to mesh-compatible"
-                         " memcpy path"
-                      << std::endl;
+            PTO_HOST_LOG_WARN(
+                "GEMM_AR",
+                "Rank " << rankId
+                        << ": direct A5 HCCL context decode failed under mesh topology, falling back to mesh-compatible"
+                           " memcpy path");
             return InitMeshPath(rankId, ctxPtr);
         }
 
-        std::cerr << "[WARN] Rank " << rankId << ": direct A5 HCCL context decode failed, falling back to ring bridge"
-                  << std::endl;
+        PTO_HOST_LOG_WARN(
+            "GEMM_AR", "Rank " << rankId << ": direct A5 HCCL context decode failed, falling back to ring bridge");
         return InitRingPath(rankId, nRanks, ctxPtr);
     }
 
@@ -394,13 +397,15 @@ private:
             hret = HcclCommInitRootInfo(static_cast<uint32_t>(nRanks), rootInfo, static_cast<uint32_t>(rankId), &comm);
             if (hret == HCCL_SUCCESS)
                 break;
-            std::cerr << "[WARN] Rank " << rankId << ": HcclCommInitRootInfo failed: " << hret << " (attempt "
-                      << (attempt + 1) << "/" << kMaxRetries << "), retrying in 5s..." << std::endl;
+            PTO_HOST_LOG_WARN(
+                "GEMM_AR", "Rank " << rankId << ": HcclCommInitRootInfo failed: " << hret << " (attempt "
+                                   << (attempt + 1) << "/" << kMaxRetries << "), retrying in 5s...");
             sleep(5);
         }
         if (hret != HCCL_SUCCESS) {
-            std::cerr << "[ERROR] Rank " << rankId << ": HcclCommInitRootInfo failed after " << kMaxRetries
-                      << " attempts: " << hret << std::endl;
+            PTO_HOST_LOG_ERROR(
+                "GEMM_AR",
+                "Rank " << rankId << ": HcclCommInitRootInfo failed after " << kMaxRetries << " attempts: " << hret);
             return false;
         }
         return true;
@@ -410,19 +415,19 @@ private:
     {
         HcclResult hret = HcclGetCommName(comm, group);
         if (hret != HCCL_SUCCESS) {
-            std::cerr << "[ERROR] Rank " << rankId << ": HcclGetCommName failed: " << hret << std::endl;
+            PTO_HOST_LOG_ERROR("GEMM_AR", "Rank " << rankId << ": HcclGetCommName failed: " << hret);
             return false;
         }
 
         hret = HcomGetL0TopoTypeEx(group, &topoRet, COMM_IS_NOT_SET_DEVICE);
         if (hret != HCCL_SUCCESS) {
-            std::cerr << "[ERROR] Rank " << rankId << ": HcomGetL0TopoTypeEx failed: " << hret << std::endl;
+            PTO_HOST_LOG_ERROR("GEMM_AR", "Rank " << rankId << ": HcomGetL0TopoTypeEx failed: " << hret);
             return false;
         }
 
         hret = HcomGetCommHandleByGroup(group, &commHandle);
         if (hret != HCCL_SUCCESS) {
-            std::cerr << "[ERROR] Rank " << rankId << ": HcomGetCommHandleByGroup failed: " << hret << std::endl;
+            PTO_HOST_LOG_ERROR("GEMM_AR", "Rank " << rankId << ": HcomGetCommHandleByGroup failed: " << hret);
             return false;
         }
         return true;
@@ -437,8 +442,8 @@ private:
         tilingRet |= tilingConfig.GetTiling(tiling.mc2InitTiling);
         tilingRet |= tilingConfig.GetTiling(tiling.mc2CcTiling);
         if (tilingRet != HCCL_SUCCESS) {
-            std::cerr << "[ERROR] Rank " << rankId << ": official Mc2CcTilingConfig build failed: " << tilingRet
-                      << std::endl;
+            PTO_HOST_LOG_ERROR(
+                "GEMM_AR", "Rank " << rankId << ": official Mc2CcTilingConfig build failed: " << tilingRet);
             return false;
         }
 
@@ -1378,8 +1383,8 @@ static void LaunchComm(const DeviceBuffers& buf, uint8_t* hcclCtxPtr, int rank_i
     DebugLog(rank_id, "launch-comm", -1, "sync comm stream begin");
     const aclError sync_ret = WaitStreamWithWatchdog("launch-comm", "sync comm stream", rank_id, n_ranks, s, buf);
     if (sync_ret != ACL_SUCCESS) {
-        std::cerr << "[ERROR] Rank " << rank_id << ": launch-comm stream sync failed: " << static_cast<int>(sync_ret)
-                  << std::endl;
+        PTO_HOST_LOG_ERROR(
+            "GEMM_AR", "Rank " << rank_id << ": launch-comm stream sync failed: " << static_cast<int>(sync_ret));
     }
     DebugLog(rank_id, "launch-comm", -1, "sync comm stream done");
     DebugDumpState("after-launch-comm", rank_id, n_ranks, buf);
@@ -1397,7 +1402,7 @@ static bool RunGemmAllReducePerRank(
 
     GemmHcclContext hctx;
     if (!hctx.Init(rank_id, n_ranks, rootInfo, commStream)) {
-        std::cerr << "[ERROR] Rank " << rank_id << ": HCCL init failed!\n";
+        PTO_HOST_LOG_ERROR("GEMM_AR", "Rank " << rank_id << ": HCCL init failed!");
         status |= aclrtDestroyStream(computeStream);
         status |= aclrtDestroyStream(commStream);
         return false;
@@ -1423,8 +1428,9 @@ static bool RunGemmAllReducePerRank(
         const aclError comm_sync_ret =
             WaitStreamWithWatchdog("sync-all", "sync comm stream", rank_id, n_ranks, commStream, buf);
         if (comm_sync_ret != ACL_SUCCESS) {
-            std::cerr << "[ERROR] Rank " << rank_id
-                      << ": sync-all comm stream sync failed: " << static_cast<int>(comm_sync_ret) << std::endl;
+            PTO_HOST_LOG_ERROR(
+                "GEMM_AR",
+                "Rank " << rank_id << ": sync-all comm stream sync failed: " << static_cast<int>(comm_sync_ret));
         }
         DebugLog(rank_id, "sync-all", -1, "comm stream sync done");
         DebugLog(rank_id, "sync-all", -1, "hccl host barrier begin");
@@ -1468,11 +1474,12 @@ static bool InitHcclRootInfoWithRetry(HcclRootInfo& rootInfo)
         hret = HcclGetRootInfo(&rootInfo);
         if (hret == HCCL_SUCCESS)
             return true;
-        std::cerr << "[WARN] HcclGetRootInfo failed: " << hret << " (attempt " << (attempt + 1) << "/" << kMaxRetries
-                  << "), retrying in 5s..." << std::endl;
+        PTO_HOST_LOG_WARN(
+            "GEMM_AR", "HcclGetRootInfo failed: " << hret << " (attempt " << (attempt + 1) << "/" << kMaxRetries
+                                                  << "), retrying in 5s...");
         sleep(5);
     }
-    std::cerr << "[ERROR] HcclGetRootInfo failed after " << kMaxRetries << " attempts: " << hret << std::endl;
+    PTO_HOST_LOG_ERROR("GEMM_AR", "HcclGetRootInfo failed after " << kMaxRetries << " attempts: " << hret);
     return false;
 }
 
@@ -1480,7 +1487,7 @@ static bool RunGemmAllReduce(
     int n_ranks, int first_device_id, const uint16_t* a_parts, const uint16_t* b_data, const float* golden)
 {
     if (n_ranks <= 0 || n_ranks > 8) {
-        std::cerr << "[ERROR] Invalid n_ranks: " << n_ranks << " (must be 1-8)\n";
+        PTO_HOST_LOG_ERROR("GEMM_AR", "Invalid n_ranks: " << n_ranks << " (must be 1-8)");
         return false;
     }
 
@@ -1493,7 +1500,7 @@ static bool RunGemmAllReduce(
     constexpr int kAclRepeatInit = 100002;
     aclError aRet = aclInit(nullptr);
     if (aRet != ACL_SUCCESS && static_cast<int>(aRet) != kAclRepeatInit) {
-        std::cerr << "[ERROR] Rank " << mpiRank << ": aclInit failed: " << (int)aRet << std::endl;
+        PTO_HOST_LOG_ERROR("GEMM_AR", "Rank " << mpiRank << ": aclInit failed: " << (int)aRet);
         return false;
     }
 
@@ -1687,15 +1694,15 @@ static bool loadInputFiles(
     printf("Loading cached input from: %s_*.bin\n", prefix.c_str());
 
     if (!loadBinary(aFile, a_parts.data(), a_total)) {
-        fprintf(stderr, "[ERROR] Failed to load %s\n", aFile.c_str());
+        PTO_HOST_LOG_ERROR("GEMM_AR", "Failed to load " << aFile.c_str());
         return false;
     }
     if (!loadBinary(bFile, b_data.data(), b_total)) {
-        fprintf(stderr, "[ERROR] Failed to load %s\n", bFile.c_str());
+        PTO_HOST_LOG_ERROR("GEMM_AR", "Failed to load " << bFile.c_str());
         return false;
     }
     if (!loadBinary(gFile, golden.data(), g_total)) {
-        fprintf(stderr, "[ERROR] Failed to load %s\n", gFile.c_str());
+        PTO_HOST_LOG_ERROR("GEMM_AR", "Failed to load " << gFile.c_str());
         return false;
     }
 
@@ -1720,15 +1727,15 @@ static bool saveInputFiles(
     printf("Saving input data to: %s_*.bin\n", prefix.c_str());
 
     if (!saveBinary(aFile, a_parts.data(), a_total)) {
-        fprintf(stderr, "[WARN] Failed to save %s\n", aFile.c_str());
+        PTO_HOST_LOG_WARN("GEMM_AR", "Failed to save " << aFile);
         return false;
     }
     if (!saveBinary(bFile, b_data.data(), b_total)) {
-        fprintf(stderr, "[WARN] Failed to save %s\n", bFile.c_str());
+        PTO_HOST_LOG_WARN("GEMM_AR", "Failed to save " << bFile);
         return false;
     }
     if (!saveBinary(gFile, golden.data(), g_total)) {
-        fprintf(stderr, "[WARN] Failed to save %s\n", gFile.c_str());
+        PTO_HOST_LOG_WARN("GEMM_AR", "Failed to save " << gFile);
         return false;
     }
 
@@ -1848,11 +1855,11 @@ static bool PrepareInputData(
     int data_ok = 0;
     if (CommMpiRank() == 0) {
         if (inputFilesExist(n_ranks)) {
-            printf("[INFO] Found cached input files, loading...\n");
+            PTO_HOST_LOG_INFO("GEMM_AR", "Found cached input files, loading...");
             if (!loadInputFiles(n_ranks, a_parts, b_data, golden))
                 data_ok = 1;
         } else {
-            printf("[INFO] No cached input files, generating...\n");
+            PTO_HOST_LOG_INFO("GEMM_AR", "No cached input files, generating...");
             if (!generateData(n_ranks, a_parts, b_data, golden)) {
                 data_ok = 1;
             } else {
@@ -1880,7 +1887,7 @@ int main(int argc, char* argv[])
     InitCachedEnv();
 
     if (!CommMpiInit(&argc, &argv)) {
-        fprintf(stderr, "[ERROR] MPI_Init failed. Launch with: mpirun -n <NRANKS> ./gemm_allreduce\n");
+        PTO_HOST_LOG_ERROR("GEMM_AR", "MPI_Init failed. Launch with: mpirun -n <NRANKS> ./gemm_allreduce");
         return 1;
     }
 

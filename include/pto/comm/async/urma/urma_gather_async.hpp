@@ -376,9 +376,12 @@ AICORE inline AsyncEvent SubmitUrmaGatherSequential(
     UrmaGatherSubmissionPlan submissionPlan{};
     if (!BuildUrmaGatherSubmissionPlan(
             destinations, destinationCount, sourceSegments, sourceSegmentCount, session, runtime, submissionPlan,
-            peerScope) ||
-        !ReserveUrmaGatherSubmissionResources(session, runtime, submissionPlan, peerScope)) {
-        PTO_ASSERT(false, "URMA gather: validation or resource reservation failed.");
+            peerScope)) {
+        PTO_ASSERT(false, "URMA gather sequential: submission-plan validation failed.");
+        return AsyncEvent::Failed(DmaEngine::URMA);
+    }
+    if (!ReserveUrmaGatherSubmissionResources(session, runtime, submissionPlan, peerScope)) {
+        PTO_ASSERT(false, "URMA gather sequential: submission resource reservation failed.");
         return AsyncEvent::Failed(DmaEngine::URMA);
     }
     if (!FillUrmaGatherSqes<opcode>(destinations, destinationCount, sourceSegments, session, runtime, submissionPlan)) {
@@ -420,7 +423,7 @@ AICORE inline bool TrySubmitUrmaGatherSimt(
     }
     if (built) {
         if (!ReserveUrmaGatherSubmissionResources(session, runtime, submissionPlan, peerScope)) {
-            PTO_ASSERT(false, "URMA gather: validation or resource reservation failed.");
+            PTO_ASSERT(false, "URMA gather SIMT: submission resource reservation failed.");
             event = AsyncEvent::Failed(DmaEngine::URMA);
             return true;
         }
@@ -492,9 +495,12 @@ AICORE inline AsyncEvent SubmitUrmaGatherPut(
 {
     static_assert(engine == DmaEngine::URMA, "Gather TPUT_ASYNC is supported only by URMA.");
     UrmaGatherRuntimeView runtime{};
-    if (!GetUrmaGatherRuntime(session, runtime) ||
-        peer >= reinterpret_cast<__gm__ const UrmaInfo*>(session.contextGm)->rankCount) {
-        PTO_ASSERT(false, "URMA gather: validation or resource reservation failed.");
+    if (!GetUrmaGatherRuntime(session, runtime)) {
+        PTO_ASSERT(false, "URMA gather PUT: session or per-AIV gather runtime is invalid.");
+        return AsyncEvent::Failed(DmaEngine::URMA);
+    }
+    if (peer >= reinterpret_cast<__gm__ const UrmaInfo*>(session.contextGm)->rankCount) {
+        PTO_ASSERT(false, "URMA gather PUT: peer is outside the communicator rank range.");
         return AsyncEvent::Failed(DmaEngine::URMA);
     }
     const uint32_t destinationCount = segCount == 0U ? 0U : 1U;

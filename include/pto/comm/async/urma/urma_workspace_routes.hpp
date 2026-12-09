@@ -67,7 +67,7 @@ public:
     bool BuildRailPlan()
     {
         if (rankCount_ <= 1) {
-            PTO_HOST_LOG_ERROR("URMA", "shared pool needs at least one peer, rankCount=" << rankCount_);
+            PTO_HOST_LOG_ERROR("URMA", "Rail planning: shared pool needs at least one peer, rankCount=" << rankCount_);
             return false;
         }
 
@@ -327,7 +327,8 @@ private:
     bool SelectUniformLocalEndpoint(std::vector<PeerLink>& links) const
     {
         if (rankCount_ <= 1) {
-            PTO_HOST_LOG_ERROR("URMA", "shared pool needs at least one peer, rankCount=" << rankCount_);
+            PTO_HOST_LOG_ERROR(
+                "URMA", "Local endpoint selection: shared pool needs at least one peer, rankCount=" << rankCount_);
             return false;
         }
 

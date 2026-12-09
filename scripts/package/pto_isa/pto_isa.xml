@@ -43,6 +43,13 @@
         <file value="cpu" install_mod="550" entity="true"/>
         <file value="npu" install_mod="550" entity="true"/>
     </file_info>
+    <file_info copy_type="source" src_path="cmake/" dst_path="$(TARGET_ENV)/lib64/cmake/pto-isa" install_path="$(TARGET_ENV)/lib64/cmake/pto-isa" install_type="all">
+        <file value="pto-isa-config.cmake" install_mod="550" entity="true"/>
+        <file value="pto_ccu_fusion.cmake" install_mod="550" entity="true"/>
+    </file_info>
+    <file_info copy_type="source" src_path="tools/ccu/" dst_path="$(TARGET_ENV)/lib64/cmake/pto-isa" install_path="$(TARGET_ENV)/lib64/cmake/pto-isa" install_type="all">
+        <file value="extract_ccu_fusion.py" install_mod="550" entity="true"/>
+    </file_info>
     <block_info dependtree="false" dst_path="" block_conf_path="ascend">
         <block name="EngineeringCommon"/>
     </block_info>
@@ -65,5 +72,8 @@
         <path value="$(TARGET_ENV)/pkg_inc/pto/costmodel"/>
         <path value="$(TARGET_ENV)/pkg_inc/pto/cpu"/>
         <path value="$(TARGET_ENV)/pkg_inc/pto/npu"/>
+        <path value="$(TARGET_ENV)/lib64"/>
+        <path value="$(TARGET_ENV)/lib64/cmake"/>
+        <path value="$(TARGET_ENV)/lib64/cmake/pto-isa"/>
     </dir_info>
 </config>

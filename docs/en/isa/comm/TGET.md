@@ -49,6 +49,15 @@ PTO_INST RecordEvent TGET(GlobalDstData &dstGlobalData, GlobalSrcData &srcGlobal
                           TileData &pingTile, TileData &pongTile, WaitEvents&... events);
 ```
 
+### CCU
+
+```cpp
+template <CollEngine Engine, typename Dst, typename Src, typename... Events>
+PTO_INST RecordEvent TGET(Dst& dst, Src& src, CcuExecContext& ctx, uint32_t peer, Events&... events);
+```
+
+On A5, `TGET<CollEngine::CCU>` reads `src` on `peer` into local `dst` and waits before returning. A failure raises a device error. See [CCU transfer requirements](TPUT_ASYNC.md#ccu).
+
 ## Constraints
 
 - **Type constraints**:

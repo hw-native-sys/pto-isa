@@ -147,9 +147,10 @@ if(NOT TARGET ccu_gtest)
 endif()
 
 
-# CCU collective tests: same kernel build as pto_comm_st, but host additionally
+# CCU tests: same kernel build as pto_comm_st, but host additionally
 # links hccl and probes for hcomm CCU headers.  Source is main.cc (not main.cpp).
 function(pto_comm_ccu_st NAME)
+    cmake_parse_arguments(CCU_ST "P2P;COLLECTIVE;TRIGGER" "" "HOST_SOURCES" ${ARGN})
     if(NOT TARGET ccu_gtest)
         message(FATAL_ERROR
             "CCU ST test '${NAME}' requires an old-ABI gtest. "
@@ -159,7 +160,11 @@ function(pto_comm_ccu_st NAME)
             "for the build recipe.")
     endif()
     # --- kernel (identical to pto_comm_st) ---
-    add_library(${NAME}_kernel SHARED ${NAME}_kernel.cpp)
+    set(_PTO_CCU_KERNEL_SOURCES "${NAME}_kernel.cpp")
+    if(CCU_ST_UNPARSED_ARGUMENTS)
+        set(_PTO_CCU_KERNEL_SOURCES ${CCU_ST_UNPARSED_ARGUMENTS})
+    endif()
+    add_library(${NAME}_kernel SHARED ${_PTO_CCU_KERNEL_SOURCES})
 
     if(NOT DEFINED CCE_AICORE_ARCH)
         set(CCE_AICORE_ARCH "dav-c310-vec")
@@ -207,7 +212,7 @@ function(pto_comm_ccu_st NAME)
     # --- host (main.cc, extra: hccl + hcomm CCU headers) ---
     # Probe hcomm CCU include directory
     find_path(_HCOMM_CCU_PROBE
-        NAMES hcomm/ccu/ccu_kernel.h
+        NAMES hcomm/ccu/ccu_primitives.hpp
         PATHS
             ${ASCEND_HOME_PATH}/pkg_inc
             ${ASCEND_HOME_PATH}/include
@@ -215,15 +220,20 @@ function(pto_comm_ccu_st NAME)
         NO_DEFAULT_PATH
     )
 
-    add_executable(${NAME} main.cc)
-    # libhcomm.so / libhccl.so ship pre-C++11 std ABI (no `_ZNSt7__cxx11`
-    # symbols).  HcclCcuKernelRegister takes a CcuKernelArg* with an embedded
-    # std::vector<ChannelHandle>; if the caller uses the new ABI the layout
-    # mismatch corrupts ref counters and segfaults in
-    # __gnu_cxx::__exchange_and_add.  Force old ABI here.  The matching
-    # old-ABI gtest is provided by the `ccu_gtest` imported target (see
-    # CCU_GTEST_ROOT discovery above this function).  Do NOT use conda /
-    # system `GTest::gtest`, which is built with the new ABI.
+    if(NOT CCU_ST_HOST_SOURCES)
+        set(CCU_ST_HOST_SOURCES main.cc)
+    endif()
+    add_executable(${NAME} ${CCU_ST_HOST_SOURCES})
+    if(CCU_ST_TRIGGER)
+        target_compile_definitions(${NAME} PRIVATE PTO_CCU_TRIGGER_ST)
+    endif()
+    if(CCU_ST_COLLECTIVE)
+        target_compile_definitions(${NAME} PRIVATE PTO_CCU_COLLECTIVE_ST)
+    endif()
+    if(CCU_ST_P2P)
+        target_compile_definitions(${NAME} PRIVATE PTO_CCU_P2P_ST)
+    endif()
+    # Match the pre-C++11 ABI of the CANN libraries and CCU GTest.
     target_compile_options(${NAME} PRIVATE ${CMAKE_CPP_COMPILE_OPTIONS}
         -Wno-non-c-typedef-for-linkage -Wno-braced-scalar-init
         -D_GLIBCXX_USE_CXX11_ABI=0)
@@ -232,6 +242,9 @@ function(pto_comm_ccu_st NAME)
         ${PROJECT_SOURCE_DIR}/../../../../../../include
         ${PROJECT_SOURCE_DIR}/../../../../../common
         ${_HCOMM_CCU_PROBE}
+        ${_HCOMM_CCU_PROBE}/hcomm/ccu
+        ${PTO_TOOLKIT_DIR}/pkg_inc
+        ${PTO_TOOLKIT_DIR}/pkg_inc/hcomm/ccu
     )
     target_link_directories(${NAME} PUBLIC
         ${ASCEND_HOME_PATH}/lib64
@@ -247,16 +260,26 @@ function(pto_comm_ccu_st NAME)
 endfunction()
 
 
+function(pto_comm_ccu_collective_st NAME)
+    pto_comm_ccu_st(${NAME} COLLECTIVE TRIGGER ${NAME}_kernel.cpp ${NAME}_direct_kernel.cpp
+                    HOST_SOURCES main.cc direct.cc)
+endfunction()
+
 # Test case list - add new test directories here
 # Aligned with SPEC: docs/en/isa/comm/README.md
 set(ALL_TESTCASES
 # Point-to-Point Communication (Synchronous)
 tput
 tget
+tput_ccu
+tget_ccu
 # Point-to-Point Communication (Asynchronous)
 tget_async
 tput_async
 tput_async_notify
+tput_async_ccu
+tget_async_ccu
+tput_async_notify_ccu
 tput_async_urma
 tput_async_urma_gather
 tput_async_urma_batch
@@ -266,6 +289,9 @@ tget_async_urma
 tnotify
 twait
 ttest
+tnotify_ccu
+twait_ccu
+ttest_ccu
 # Collective Communication
 tgather
 tscatter
@@ -276,6 +302,9 @@ treduce_ccu
 tscatter_ccu
 tbroadcast_ccu
 tgather_ccu
+# CCU fusion and benchmarks
+tccu_fusion
+tccu_p2p_bench
 )
 
 set(RDMA_TESTCASES tput_async_rdma tget_async_rdma tput_async_notify_rdma)
@@ -285,15 +314,13 @@ elseif(TEST_CASE IN_LIST RDMA_TESTCASES)
     message(FATAL_ERROR "RDMA ST requires PTO_RDMA_BACKEND=HNS_1825; use run_st.py -rb hns1825")
 endif()
 
-if(TEST_CASE IN_LIST ALL_TESTCASES)
+if(NOT TEST_CASE STREQUAL "all" AND NOT TEST_CASE IN_LIST ALL_TESTCASES)
+    message(FATAL_ERROR "not found TEST_CASE: ${TEST_CASE}, support case is : ${ALL_TESTCASES}")
+endif()
 message(STATUS "run : ${TEST_CASE}")
-else()
-message(FATAL_ERROR "not found TEST_CASE: ${TEST_CASE}, support case is : ${ALL_TESTCASES}")
-endif()
 
-
-foreach(TESTCASE ${ALL_TESTCASES})
-if((DEFINED TEST_CASE AND TEST_CASE STREQUAL TESTCASE) OR (NOT DEFINED TEST_CASE))
-    add_subdirectory(${TESTCASE})
-endif()
+foreach(TESTCASE IN LISTS ALL_TESTCASES)
+    if(TEST_CASE STREQUAL "all" OR TEST_CASE STREQUAL TESTCASE)
+        add_subdirectory(${TESTCASE})
+    endif()
 endforeach()

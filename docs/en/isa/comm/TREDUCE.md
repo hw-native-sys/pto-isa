@@ -55,7 +55,15 @@ PTO_INST RecordEvent TREDUCE(ParallelGroupType &parallelGroup, GlobalDstData &ds
                               ReduceOp op, Args&... args);
 ```
 
-When `engine == CollEngine::CCU`, the first variadic argument must be a `CcuTriggerContext` containing the CKE slot VA and gate mask. The AIV kernel triggers the CKE gate; the actual reduce data path runs on the CCU engine.
+### CCU
+
+```cpp
+template <CollEngine Engine, typename Gm, typename... Events>
+PTO_INST CcuEvent TREDUCE(
+    ParallelGroup<Gm>& input, ParallelGroup<Gm>& output, ReduceOp op, CcuExecContext& ctx, Events&... events);
+```
+
+Use `<CollEngine::CCU>` with `CcuExecContext` for the asynchronous A5 overload. Register `ccu::CcuReduceKernel<HCCL_REDUCE_SUM, Root>` on the host. Tile overloads take `CcuTriggerContext` as the first variadic argument. See [A5 CCU setup](#a5-ccu).
 
 ## Constraints
 
@@ -73,9 +81,17 @@ When `engine == CollEngine::CCU`, the first variadic argument must be a `CcuTrig
     - If `TileData` has static `ValidRow`, `GetShape(DIM_3)` must be divisible by `ValidRow`. Use a Tile with `DYNAMIC` ValidRow for partial row support.
     - If `TileData` has static `ValidCol`, `GetShape(DIM_4)` must be divisible by `ValidCol`. Use a Tile with `DYNAMIC` ValidCol for partial column support.
 
-> **CCU path**: Unlike the AIV path where only root calls `TREDUCE`, the CCU path requires all ranks to register and launch the CCU kernel via host-side `HcclCcuKernelRegister` / `HcclCcuKernelLaunch`. See `tests/npu/a5/comm/st/testcase/treduce_ccu/` for a complete example.
-
 ## Examples
+
+### A5 CCU
+
+Pass `mission.Context()` from the host launch as `ctx`.
+
+```cpp
+auto event = TREDUCE<CollEngine::CCU>(input, output, ReduceOp::Sum, ctx);
+```
+
+Use the same call order on each rank and set `workItemCount` to its number of calls. See the [A5 CCU test](../../../../tests/npu/a5/comm/st/testcase/treduce_ccu/) for host setup.
 
 ### Basic Reduce Sum
 

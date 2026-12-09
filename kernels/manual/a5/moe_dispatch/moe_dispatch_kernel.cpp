@@ -717,7 +717,7 @@ bool LaunchMoeDispatchK128(
         (__gm__ int32_t*)preSumBeforeRank, (__gm__ uint8_t*)shmemBase, (__gm__ CommDeviceContext*)hcclCtx,
         (__gm__ int32_t*)syncWorkspace, EP, expertPerRank, maxOutputSize, offsetA);
     aclError err = aclrtSynchronizeStream((aclrtStream)stream);
-    fprintf(stderr, "[KERNEL] aclrtSynchronizeStream returned: %d\n", (int)err);
+    fprintf(stderr, "[KERNEL] LaunchMoeDispatchK128: aclrtSynchronizeStream returned: %d\n", (int)err);
     return (err == ACL_SUCCESS);
 }
 
@@ -734,7 +734,7 @@ bool LaunchMoeDispatchViaGM_K128(
         (__gm__ int32_t*)tokenPerExpert, (__gm__ int32_t*)preSumBeforeRank, (__gm__ uint8_t*)shmemBase,
         (__gm__ CommDeviceContext*)hcclCtx, (__gm__ int32_t*)syncWorkspace, EP, expertPerRank, maxOutputSize, offsetA);
     aclError err = aclrtSynchronizeStream((aclrtStream)stream);
-    fprintf(stderr, "[KERNEL] aclrtSynchronizeStream returned: %d\n", (int)err);
+    fprintf(stderr, "[KERNEL] LaunchMoeDispatchViaGM_K128: aclrtSynchronizeStream returned: %d\n", (int)err);
     return (err == ACL_SUCCESS);
 }
 
@@ -750,6 +750,6 @@ bool LaunchMoeDispatchWithSync_K128(
         (__gm__ CommDeviceContext*)hcclCtx, (__gm__ int32_t*)workspace, (__gm__ int32_t*)syncGmWorkspace, EP,
         expertPerRank, maxOutputSize, offsetA, offsetTPE);
     aclError err = aclrtSynchronizeStream((aclrtStream)stream);
-    fprintf(stderr, "[KERNEL] aclrtSynchronizeStream returned: %d\n", (int)err);
+    fprintf(stderr, "[KERNEL] LaunchMoeDispatchWithSync_K128: aclrtSynchronizeStream returned: %d\n", (int)err);
     return (err == ACL_SUCCESS);
 }

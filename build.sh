@@ -17,7 +17,7 @@ COLOR_GREEN="\033[32m"
 COLOR_RED="\033[31m"
 
 export BASE_PATH=$(
-  cd "$(dirname $0)"
+  cd "$(dirname "$0")"
   pwd
 )
 
@@ -210,15 +210,11 @@ checkopts() {
 build_only() {
   echo $dotted_line
   echo "build only"
-  if [ "$ENABLE_A3" = "TRUE" ] && [ "$ENABLE_A5" = "FALSE" ]; then
-    python3 tests/script/build_st.py -r npu -v a3 -t all
-  elif [ "$ENABLE_A3" = "FALSE" ] && [ "$ENABLE_A5" = "TRUE" ]; then
-    python3 tests/script/build_st.py -r npu -v a5 -t all
-  elif [ "$ENABLE_A3" = "TRUE" ] && [ "$ENABLE_A5" = "TRUE" ]; then
-    python3 tests/script/build_st.py -r npu -v a3 -t all
-    python3 tests/script/build_st.py -r npu -v a5 -t all
-  else
-    python3 tests/script/build_st.py -r npu -v a5 -t all
+  if [ "$ENABLE_A3" = "TRUE" ]; then
+    python3 "${BASE_PATH}/tests/script/build_st.py" -r npu -v a3 -t all
+  fi
+  if [ "$ENABLE_A5" = "TRUE" ] || [ "$ENABLE_A3" = "FALSE" ]; then
+    python3 "${BASE_PATH}/tests/script/build_st.py" -r npu -v a5 -t all
   fi
   echo "build end"
 }

@@ -77,10 +77,10 @@ inline void* LoadMpiLibrary()
         } else {
             handle = dlopen(envPath, RTLD_NOW);
             if (handle != nullptr) {
-                std::cerr << "[MPI] Loaded from MPI_LIB_PATH: " << envPath << "\n";
+                PTO_HOST_LOG_INFO("MPI", "Loaded from MPI_LIB_PATH: " << envPath);
                 return handle;
             }
-            std::cerr << "[MPI] dlopen failed for MPI_LIB_PATH=" << envPath << ": " << dlerror() << "\n";
+            PTO_HOST_LOG_WARN("MPI", "dlopen failed for MPI_LIB_PATH=" << envPath << ": " << dlerror());
         }
     }
 
@@ -96,7 +96,7 @@ inline void* LoadMpiLibrary()
     for (uint32_t i = 0; candidates[i] != nullptr; ++i) {
         handle = dlopen(candidates[i], RTLD_NOW);
         if (handle != nullptr) {
-            std::cerr << "[MPI] Loaded: " << candidates[i] << "\n";
+            PTO_HOST_LOG_INFO("MPI", "Loaded: " << candidates[i]);
             return handle;
         }
     }

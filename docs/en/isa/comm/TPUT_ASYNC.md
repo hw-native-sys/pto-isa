@@ -76,12 +76,22 @@ confirmed by a later `Final` call.
 
 `AsyncSession` is an engine-agnostic session object. Build once with
 `BuildAsyncSession<engine>()`, then pass to all async calls and event waits.
-The template `engine` parameter selects the DMA backend at compile time, making the
-code forward-compatible with future engines (CCU, etc.).
+The template `engine` parameter selects the DMA backend at compile time.
 
 `events` is a possibly empty variadic list; each event must expose a no-argument `Wait()`, and the
 instruction waits on them in order before issuing the transfer. `AsyncEvent` uses `Wait(session)` and
 cannot be passed as one of `events`.
+
+### CCU
+
+```cpp
+template <CollEngine Engine, typename Dst, typename Src, typename... Events>
+PTO_INST CcuEvent TPUT_ASYNC(Dst& dst, Src& src, CcuExecContext& ctx, uint32_t peer, Events&... events);
+```
+
+On A5, `TPUT_ASYNC<CollEngine::CCU>` writes local `src` to `dst` on `peer`. Use same-type contiguous ND GM views and 8-byte-aligned addresses and transfer size. Size the destination for the source and keep both buffers valid until completion.
+
+Pass `mission.Context()` to one AIV submitter. Peer channels on each rank must share one CCU die. End each launch with `FinishCcu(ctx)` and call `mission.Synchronize(timeoutMs)` before reusing completion records. See the [P2P test](../../../../tests/npu/a5/comm/st/testcase/tget_async_ccu/main.cc) for host setup.
 
 ## AsyncSession Construction
 

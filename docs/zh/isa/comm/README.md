@@ -100,7 +100,7 @@ comm::TTEST(signal, 1, comm::WaitCmp::GE);
 
 ### AsyncEvent
 
-由 `TPUT_ASYNC` / `TPUT_ASYNC_NOTIFY` / `TGET_ASYNC` 返回，用于同步传输完成状态：
+`TPUT_ASYNC`、`TPUT_ASYNC_NOTIFY` 和 `TGET_ASYNC` 的 DMA 重载返回此类型。
 
 ```cpp
 struct AsyncEvent {
@@ -168,6 +168,34 @@ struct ParallelGroup {
     int rootIdx;  // 根 NPU 的 rank 索引
 
     // 工厂函数（推荐）：从已有 tensor 数组构建。
-    static ParallelGroup Create(GlobalData *tensorArray, int size, int rank_id);
+    static ParallelGroup Create(GlobalData *tensorArray, int size, int rootIdx);
 };
 ```
+
+### CcuExecContext
+
+A5 CCU 指令的 Launch 上下文。
+
+```cpp
+struct CcuExecContext {
+    uint64_t stateVA{0};
+};
+```
+
+通过 `mission.Context()` 获取。见 [点对点用法](TPUT_ASYNC.md#ccu) 和 [集合指令用法](TREDUCE.md#a5-ccu)。
+
+### CcuEvent
+
+A5 CCU 异步指令返回的完成事件。
+
+```cpp
+struct CcuEvent {
+    uint64_t recordVA{0};   // 完成记录地址
+    uint64_t seq{0};        // 请求序号
+
+    bool valid() const;    // 检查地址和请求序号是否非零
+    bool Wait() const;     // 等待并检查执行结果
+};
+```
+
+见 [完成信号](TWAIT.md#等待-ccu-完成信号)。

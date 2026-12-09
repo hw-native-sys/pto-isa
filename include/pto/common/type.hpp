@@ -39,6 +39,15 @@ See LICENSE in the root of the software repository for the full text of the Lice
 // for pto internal implementation
 #define PTO_INTERNAL AICORE PTO_INLINE
 
+// Marker for __ccu__ fusion entry functions (must appear first on the function declaration).
+#if defined(PTO_CCU_EXTRACTING)
+#define __ccu__ [[clang::annotate("pto_ccu")]] __aicore__
+#elif !defined(__CPU_SIM) && !defined(__COSTMODEL)
+#define __ccu__                                                                              \
+    static_assert(false, "__ccu__ requires CCU fusion preprocessing (set PTO_AUTO_CCU=ON)"); \
+    __aicore__
+#endif
+
 #if defined(__CPU_SIM) || defined(__COSTMODEL)
 #define OP_NAME(Name)
 #define OP_TYPE(TypeName)

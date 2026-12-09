@@ -22,9 +22,12 @@ See LICENSE in the root of the software repository for the full text of the Lice
 #include <iomanip>
 #include <iostream>
 #include <numeric>
+#include <sstream>
 #include <stdexcept>
 #include <string>
 #include <vector>
+
+#include "pto/comm/logger/host_log.hpp"
 
 #include "acl/acl.h"
 
@@ -187,7 +190,7 @@ void PrintProfileSummary(
 
 void PrintStage(uint32_t rank, const char* stage, const char* state)
 {
-    std::cout << "rank=" << rank << " stage=" << stage << " " << state << std::endl;
+    PTO_HOST_LOG_INFO("MOE_COMBINE", "rank=" << rank << " stage=" << stage << " " << state);
 }
 
 void InitRankInfo(const MoeCombineArgs& args, int* argc, char*** argv, RuntimeState* state)
@@ -225,18 +228,20 @@ void RunHostGoldenOnly(const MoeCombineArgs& args, RuntimeState* state)
     CpuGoldenData golden = ComputeCpuGolden(args, inputs, state->rank);
     CompareResult compare = CompareOutputs(args, golden, golden.outputC, state->rank);
 
-    std::cout << "rank=" << state->rank << " golden_owner_rows=";
+    std::ostringstream ownerRowsLog;
+    ownerRowsLog << "rank=" << state->rank << " golden_owner_rows=";
     for (uint32_t rank = 0; rank < golden.ownerRows.size(); ++rank) {
         if (rank != 0) {
-            std::cout << ",";
+            ownerRowsLog << ",";
         }
-        std::cout << rank << ":" << golden.ownerRows[rank];
+        ownerRowsLog << rank << ":" << golden.ownerRows[rank];
     }
-    std::cout << "\n";
-    std::cout << "rank=" << state->rank << " golden_total_routes=" << golden.totalRoutes
-              << " golden_invalid_routes=" << golden.invalidRoutes << " compare_elements=" << compare.elementCount
-              << " compare_mismatches=" << compare.mismatchCount << "\n";
-    std::cout << "rank=" << state->rank << " golden_rank_done" << std::endl;
+    PTO_HOST_LOG_INFO("MOE_COMBINE", ownerRowsLog.str());
+    PTO_HOST_LOG_INFO(
+        "MOE_COMBINE", "rank=" << state->rank << " golden_total_routes=" << golden.totalRoutes
+                               << " golden_invalid_routes=" << golden.invalidRoutes << " compare_elements="
+                               << compare.elementCount << " compare_mismatches=" << compare.mismatchCount);
+    PTO_HOST_LOG_INFO("MOE_COMBINE", "rank=" << state->rank << " golden_rank_done");
     MpiBarrier(&state->mpi);
 }
 
@@ -254,8 +259,9 @@ void PrepareHostData(const MoeCombineArgs& args, RuntimeState* state)
     state->golden = ComputeCpuGolden(args, state->inputs, state->rank);
     state->dataReady = true;
     if (verbose) {
-        std::cout << "rank=" << state->rank << " golden_total_routes=" << state->golden.totalRoutes
-                  << " golden_invalid_routes=" << state->golden.invalidRoutes << std::endl;
+        PTO_HOST_LOG_INFO(
+            "MOE_COMBINE", "rank=" << state->rank << " golden_total_routes=" << state->golden.totalRoutes
+                                   << " golden_invalid_routes=" << state->golden.invalidRoutes);
         PrintStage(state->rank, "host_data", "done");
     }
 }
@@ -316,10 +322,11 @@ void InitHccl(RuntimeState* state, const MoeCombineArgs& args, const PeerWindowL
         InitHcclWindowContext(args.shape, peerWindowLayout, state->rank, state->size, &rootInfo, state->hcclStream);
     state->hcclActive = true;
     if (verbose) {
-        std::cout << "rank=" << state->rank << " size=" << state->size << " device=" << state->device
-                  << " window_base=" << state->hccl.hostDeviceContext.windowsIn[state->rank]
-                  << " peer_window=" << reinterpret_cast<uint64_t>(state->hccl.peerWindow)
-                  << " win_size=" << state->hccl.hostDeviceContext.winSize << std::endl;
+        PTO_HOST_LOG_INFO(
+            "MOE_COMBINE", "rank=" << state->rank << " size=" << state->size << " device=" << state->device
+                                   << " window_base=" << state->hccl.hostDeviceContext.windowsIn[state->rank]
+                                   << " peer_window=" << reinterpret_cast<uint64_t>(state->hccl.peerWindow)
+                                   << " win_size=" << state->hccl.hostDeviceContext.winSize);
         PrintStage(state->rank, "hccl_window", "done");
     }
 }
@@ -446,11 +453,17 @@ uint64_t CompareFloatBuffer(
             ++mismatches;
         }
     }
-    std::cout << "rank=" << rank << " buffer=" << name << " elements=" << actual.size() << " mismatches=" << mismatches;
+    std::ostringstream comparisonLog;
+    comparisonLog << "rank=" << rank << " buffer=" << name << " elements=" << actual.size()
+                  << " mismatches=" << mismatches;
     if (mismatches != 0) {
-        std::cout << " first_index=" << firstMismatch << " actual=" << firstActual << " expected=" << firstExpected;
+        comparisonLog << " first_index=" << firstMismatch << " actual=" << firstActual << " expected=" << firstExpected;
     }
-    std::cout << std::endl;
+    if (mismatches != 0) {
+        PTO_HOST_LOG_ERROR("MOE_COMBINE", comparisonLog.str());
+    } else {
+        PTO_HOST_LOG_INFO("MOE_COMBINE", comparisonLog.str());
+    }
     return mismatches;
 }
 
@@ -644,8 +657,10 @@ void PrintCombineReturnSegments(const MoeCombineArgs& args, RuntimeState* state)
                 globalExpert == 0 ?
                     0 :
                     state->golden.cumsumPerExpert[static_cast<size_t>(dst) * expertNumPadded + globalExpert - 1];
-            std::cout << "rank=" << state->rank << " combine_return dst=" << dst << " local_expert=" << localExpert
-                      << " rows=" << rows << " src_start=" << srcStart << " dst_start=" << dstStart << std::endl;
+            PTO_HOST_LOG_INFO(
+                "MOE_COMBINE", "rank=" << state->rank << " combine_return dst=" << dst
+                                       << " local_expert=" << localExpert << " rows=" << rows
+                                       << " src_start=" << srcStart << " dst_start=" << dstStart);
         }
     }
 }
@@ -675,14 +690,15 @@ void DumpAndCheckCombineReturn(
         CombineReturnDump dump;
         CopyCombineReturnToHost(args, peerWindowLayout, state, &dump);
         if (args.runtime.debug != 0) {
-            std::cout << "rank=" << state->rank << " combine_done_signal=";
+            std::ostringstream doneSignalLog;
+            doneSignalLog << "rank=" << state->rank << " combine_done_signal=";
             for (size_t i = 0; i < dump.combineDoneSignal.size(); ++i) {
                 if (i != 0) {
-                    std::cout << ",";
+                    doneSignalLog << ",";
                 }
-                std::cout << dump.combineDoneSignal[i];
+                doneSignalLog << dump.combineDoneSignal[i];
             }
-            std::cout << std::endl;
+            PTO_HOST_LOG_INFO("MOE_COMBINE", doneSignalLog.str());
             WriteBinaryFile(RankBinaryFile(args, state->rank, "actual_ptrD_head"), FloatVectorToHalfBits(dump.ptrD));
         }
         uint64_t ptrDMismatches = CompareFloatBuffer(args, "ptrD", dump.ptrD, state->golden.ptrD, state->rank);
@@ -694,15 +710,14 @@ void DumpAndCheckCombineReturn(
 
 void PrintCombineCompletionLogs(const MoeCombineArgs& args, RuntimeState* state)
 {
-    bool verbose = VerboseRuntimeLogs(args);
-    if (verbose && args.runtime.combineReturnOnly != 0) {
-        std::cout << "rank=" << state->rank << " combine_return_done" << std::endl;
-        std::cout << "rank=" << state->rank << " combine_wait_done peers=" << args.shape.ep << std::endl;
-    } else if (verbose) {
-        std::cout << "rank=" << state->rank << " combine_return_done" << std::endl;
-        std::cout << "rank=" << state->rank << " combine_wait_done peers=" << args.shape.ep << std::endl;
-        std::cout << "rank=" << state->rank << " restore_done" << std::endl;
+    if (!VerboseRuntimeLogs(args)) {
+        return;
     }
+    const bool combineReturnOnly = args.runtime.combineReturnOnly != 0;
+    PTO_HOST_LOG_INFO(
+        "MOE_COMBINE", "rank=" << state->rank << " mode=" << (combineReturnOnly ? "combine_return_only" : "restore")
+                               << " combine_return_done combine_wait_done peers=" << args.shape.ep
+                               << (combineReturnOnly ? "" : " restore_done"));
 }
 
 void RunCombine(const MoeCombineArgs& args, const PeerWindowLayout& peerWindowLayout, RuntimeState* state)
@@ -731,7 +746,7 @@ void VerifyAndDump(const MoeCombineArgs& args, RuntimeState* state)
     std::vector<float> actualOutputC = CopyDeviceHalfToFloat(state->buffers.outputC, elements, state->rank, "outputC");
     if (args.runtime.verify == 0) {
         if (verbose) {
-            std::cout << "rank=" << state->rank << " verify=SKIP mismatch_count=0" << std::endl;
+            PTO_HOST_LOG_INFO("MOE_COMBINE", "rank=" << state->rank << " verify=SKIP mismatch_count=0");
             PrintStage(state->rank, "verify", "done");
         }
         return;
@@ -741,17 +756,20 @@ void VerifyAndDump(const MoeCombineArgs& args, RuntimeState* state)
     }
     CompareResult compare = CompareOutputs(args, state->golden, actualOutputC, state->rank);
     if (verbose || compare.mismatchCount != 0) {
-        std::cout << "rank=" << state->rank << " buffer=outputC elements=" << compare.elementCount
-                  << " mismatch_count=" << compare.mismatchCount;
-    }
-    if (compare.mismatchCount != 0) {
-        uint64_t row = compare.firstMismatchIndex / args.shape.k;
-        uint64_t col = compare.firstMismatchIndex % args.shape.k;
-        std::cout << " first_index=" << compare.firstMismatchIndex << " row=" << row << " col=" << col
-                  << " actual=" << compare.actual << " expected=" << compare.expected;
-    }
-    if (verbose || compare.mismatchCount != 0) {
-        std::cout << std::endl;
+        std::ostringstream outputComparisonLog;
+        outputComparisonLog << "rank=" << state->rank << " buffer=outputC elements=" << compare.elementCount
+                            << " mismatch_count=" << compare.mismatchCount;
+        if (compare.mismatchCount != 0) {
+            uint64_t row = compare.firstMismatchIndex / args.shape.k;
+            uint64_t col = compare.firstMismatchIndex % args.shape.k;
+            outputComparisonLog << " first_index=" << compare.firstMismatchIndex << " row=" << row << " col=" << col
+                                << " actual=" << compare.actual << " expected=" << compare.expected;
+        }
+        if (compare.mismatchCount != 0) {
+            PTO_HOST_LOG_ERROR("MOE_COMBINE", outputComparisonLog.str());
+        } else {
+            PTO_HOST_LOG_INFO("MOE_COMBINE", outputComparisonLog.str());
+        }
     }
     if (compare.mismatchCount != 0) {
         std::cout << "rank=" << state->rank << " verify=FAIL mismatch_count=" << compare.mismatchCount << std::endl;
@@ -909,7 +927,7 @@ bool RunOneIteration(
     RunCombine(args, peerWindowLayout, state);
     if (args.runtime.combineReturnOnly != 0) {
         MpiBarrier(&state->mpi);
-        std::cout << "rank=" << state->rank << " run_done" << std::endl;
+        std::cout << "rank=" << state->rank << " run_done mode=combine_return_only" << std::endl;
         return true;
     }
     VerifyAndDump(args, state);
@@ -971,7 +989,7 @@ int RunMoeCombine(int argc, char** argv, RuntimeState* state)
     }
     int ret = RunIterations(args, workspaceLayout, routeMetaLayout, peerWindowLayout, state);
     if (VerboseRuntimeLogs(args) && args.runtime.combineReturnOnly == 0) {
-        std::cout << "rank=" << state->rank << " run_done" << std::endl;
+        std::cout << "rank=" << state->rank << " run_done mode=iterations_completed" << std::endl;
     }
     Cleanup(state);
     return ret;

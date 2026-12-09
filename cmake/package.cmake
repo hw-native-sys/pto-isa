@@ -101,6 +101,24 @@ function(pack_built_in)
       REGEX "pkg_inc/pto/README_en\\.md$" EXCLUDE
   )
 
+  install(FILES
+      ${CMAKE_CURRENT_SOURCE_DIR}/cmake/pto-isa-config.cmake
+      ${CMAKE_CURRENT_SOURCE_DIR}/cmake/pto_ccu_fusion.cmake
+      DESTINATION ${CMAKE_SYSTEM_PROCESSOR}-linux/lib64/cmake/pto-isa
+      COMPONENT pto-isa
+      PERMISSIONS
+      OWNER_READ OWNER_WRITE
+      GROUP_READ GROUP_EXECUTE
+  )
+  install(FILES
+      ${CMAKE_CURRENT_SOURCE_DIR}/tools/ccu/extract_ccu_fusion.py
+      DESTINATION ${CMAKE_SYSTEM_PROCESSOR}-linux/lib64/cmake/pto-isa
+      COMPONENT pto-isa
+      PERMISSIONS
+      OWNER_READ OWNER_WRITE OWNER_EXECUTE
+      GROUP_READ GROUP_EXECUTE
+  )
+
   string(FIND "${ASCEND_COMPUTE_UNIT}" ";" SEMICOLON_INDEX)
   if (SEMICOLON_INDEX GREATER -1)
       # 截取分号前的字串

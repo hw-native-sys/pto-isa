@@ -25,6 +25,7 @@ See LICENSE in the root of the software repository for the full text of the Lice
 #include "hccl_context.h"
 #include "pto/comm/async/sdma/sdma_workspace_manager.hpp"
 #include "pto/comm/async/urma/urma_workspace_manager.hpp"
+#include "pto/common/pto_tile.hpp"
 
 // ============================================================================
 // Debug logging helpers. Enabled by cmake -DDEBUG_MODE=ON (defines COMM_DEBUG).
@@ -714,3 +715,32 @@ inline bool RunUrmaTestMpiLaunch(
     aclFinalize();
     return result;
 }
+
+namespace pto::comm::st {
+
+using PayloadShape = Shape<1, 1, 1, 1, DYNAMIC>;
+using PayloadStride = pto::Stride<DYNAMIC, DYNAMIC, DYNAMIC, DYNAMIC, 1>;
+
+template <typename T = uint64_t>
+AICORE inline GlobalTensor<T, PayloadShape, PayloadStride, Layout::ND> MakePayload(uint64_t va, uint32_t elements)
+{
+    const int size = static_cast<int>(elements);
+    return GlobalTensor<T, PayloadShape, PayloadStride, Layout::ND>(
+        reinterpret_cast<__gm__ T*>(va), PayloadShape(1, 1, 1, 1, size), PayloadStride(size, size, size, size, 1));
+}
+
+AICORE inline void StoreResult(uint64_t va, uint32_t result)
+{
+    *reinterpret_cast<volatile __gm__ uint32_t*>(va) = result;
+    dcci(reinterpret_cast<__gm__ void*>(va), cache_line_t::SINGLE_CACHE_LINE);
+    dsb(DSB_DDR);
+}
+
+AICORE inline uint64_t ReadWord(uint64_t va)
+{
+    dcci(reinterpret_cast<__gm__ void*>(va), cache_line_t::SINGLE_CACHE_LINE);
+    dsb(DSB_DDR);
+    return *reinterpret_cast<volatile __gm__ uint64_t*>(va);
+}
+
+} // namespace pto::comm::st

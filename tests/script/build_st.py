@@ -16,61 +16,13 @@ import shutil
 import argparse
 
 
-def run_command(command, cwd=None, check=True):
-    try:
-        print(f"run command: {' '.join(command)}")
-        result = subprocess.run(command, cwd=cwd, check=check, stdout=None, stderr=None, text=True)
-        return ""
-    except subprocess.CalledProcessError as e:
-        print(f"run command failed with return code {e.returncode}")
-        raise
+def build_project(source_dir, build_dir, cmake_options):
+    subprocess.run(["cmake", "-S", source_dir, "-B", build_dir, *cmake_options], check=True)
 
-
-def build_project(run_mode, soc_version, auto_enable=False, testcase="all"):
-    original_dir = os.getcwd()
-    # 清理并创建build目录
-    build_dir = "build"
-    if os.path.exists(build_dir):
-        print(f"clean build: {build_dir}")
-        shutil.rmtree(build_dir)
-    os.makedirs(build_dir, exist_ok=True)
-
-    try:
-        cmake_cmd = ["cmake", f"-DRUN_MODE={run_mode}", f"-DSOC_VERSION={soc_version}", f"-DTEST_CASE={testcase}", ".."]
-
-        if auto_enable:
-            cmake_cmd.append("-DAUTO_MODE=ON")
-
-        cmake_result = subprocess.run(
-            cmake_cmd, cwd=build_dir, check=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True
-        )
-        if cmake_result.stdout:
-            print(cmake_result.stdout, end="" if cmake_result.stdout.endswith("\n") else "\n")
-
-        # make_cmd = ["make", "VERBOSE=1"] # print compile log for debug
-        make_cmd = ["make"]
-        cpu_count = os.cpu_count() or 4
-        make_cmd.extend(["-j", str(cpu_count)])
-
-        result = subprocess.Popen(make_cmd, cwd=build_dir, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
-        while result.poll() is None:
-            line = result.stdout.readline()
-            line.strip()
-            if line:
-                print(line)
-        if result.returncode == 0:
-            print("build success")
-        else:
-            raise RuntimeError("build failed")
-
-    except subprocess.CalledProcessError as e:
-        print(f"build failed: {e.stdout}")
-        raise
-    except RuntimeError:
-        print("build failed")
-        raise
-    finally:
-        os.chdir(original_dir)
+    build_cmd = ["cmake", "--build", build_dir]
+    if "CMAKE_BUILD_PARALLEL_LEVEL" not in os.environ:
+        build_cmd.extend(["--parallel", str(os.cpu_count() or 4)])
+    subprocess.run(build_cmd, check=True)
 
 
 def main():
@@ -110,7 +62,6 @@ def main():
     if args.gtest_filter != None:
         default_cases = args.gtest_filter
 
-    original_dir = os.getcwd()
     try:
         # 获取当前脚本（run_st.py）的绝对路径
         script_path = os.path.abspath(__file__)
@@ -135,15 +86,27 @@ def main():
         print(f"target_dir: {target_dir}")
         if not os.path.isdir(target_dir):
             raise FileNotFoundError(f"ST tree not found for soc-version={args.soc_version}: {target_dir}")
-        os.chdir(target_dir)
+        build_dir = os.environ.get("PTO_BUILD_DIR")
+        if not build_dir:
+            build_dir = os.path.join(target_dir, "build")
+            if os.path.isdir(build_dir):
+                shutil.rmtree(build_dir)
+        elif not os.path.isabs(build_dir):
+            build_dir = os.path.join(target_dir, build_dir)
 
-        # 执行构建
-        build_project(args.run_mode, default_soc_version, args.auto_mode_enable, args.testcase)
+        st_options = [
+            f"-DRUN_MODE={args.run_mode}",
+            f"-DSOC_VERSION={default_soc_version}",
+            f"-DTEST_CASE={args.testcase}",
+        ]
+        if args.auto_mode_enable:
+            st_options.append("-DAUTO_MODE=ON")
+        build_project(target_dir, build_dir, st_options)
+        print("build success")
 
     except Exception as e:
         print(f"run failed: {str(e)}", file=sys.stderr)
         sys.exit(1)
-    os.chdir(original_dir)
 
 
 if __name__ == "__main__":

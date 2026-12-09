@@ -42,6 +42,15 @@ template <typename GlobalSignalData, typename... WaitEvents>
 PTO_INST bool TTEST(GlobalSignalData &signalData, int32_t cmpValue, WaitCmp cmp, WaitEvents&... events);
 ```
 
+### CCU
+
+```cpp
+template <CollEngine Engine, typename... Events>
+PTO_INST bool TTEST(Signal& signal, int32_t value, WaitCmp cmp, CcuExecContext& ctx, Events&... events);
+```
+
+On A5, `TTEST<CollEngine::CCU>` samples a local [signal slot](TNOTIFY.md#ccu) once and returns the comparison result. It supports `WaitCmp::EQ` and `WaitCmp::NE`. A failure raises a device error.
+
 ## Constraints
 
 - **Type constraints**:

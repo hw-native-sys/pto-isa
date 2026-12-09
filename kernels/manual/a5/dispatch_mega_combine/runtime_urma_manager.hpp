@@ -16,6 +16,8 @@ See LICENSE in the root of the software repository for the full text of the Lice
 #include <memory>
 #include <map>
 #include <vector>
+#include "pto/comm/logger/host_log.hpp"
+
 #include "acl/acl.h"
 #include "hccl/hccl.h"
 #include "pto/comm/async/urma/urma_types.hpp"
@@ -129,7 +131,7 @@ private:
                 cq.data(), cq.size() * sizeof(pto::comm::urma::UrmaCqCtx), reinterpret_cast<void*>(info.scqPtr),
                 cq.size() * sizeof(pto::comm::urma::UrmaCqCtx), ACL_MEMCPY_DEVICE_TO_HOST) != ACL_SUCCESS ||
             !IndependentQueues(sq, cq)) {
-            std::cerr << "MegaMoE SharedPool: SQ/CQ resources are invalid or alias across AIVs" << std::endl;
+            PTO_HOST_LOG_ERROR("URMA", "MegaMoE SharedPool: SQ/CQ resources are invalid or alias across AIVs");
             return false;
         }
         return true;

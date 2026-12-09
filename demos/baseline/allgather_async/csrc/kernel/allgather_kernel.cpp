@@ -212,9 +212,18 @@ static bool RunAllgatherPutAsyncMCKernel(
     SdmaWorkspaceManager::GetWorkspaceSize(&workspaceSize);
     void* workspaceAddr = nullptr;
     SdmaWorkspaceManager sdmaMgr;
-    if ((workspaceSize > 0 && aclrtMalloc(&workspaceAddr, workspaceSize, ACL_MEM_MALLOC_HUGE_FIRST) != ACL_SUCCESS) ||
-        !sdmaMgr.Init(workspaceAddr, workspaceSize)) {
-        std::cerr << "[ERROR] SdmaWorkspaceManager Init failed" << std::endl;
+    const aclError workspaceAllocRet =
+        workspaceSize > 0 ? aclrtMalloc(&workspaceAddr, workspaceSize, ACL_MEM_MALLOC_HUGE_FIRST) : ACL_SUCCESS;
+    if (workspaceAllocRet != ACL_SUCCESS) {
+        std::cerr << "[ERROR] TPUT_ASYNC_MC: aclrtMalloc workspace failed: ret=" << workspaceAllocRet << std::endl;
+        sdmaMgr.Finalize();
+        if (workspaceAddr != nullptr) {
+            aclrtFree(workspaceAddr);
+        }
+        return false;
+    }
+    if (!sdmaMgr.Init(workspaceAddr, workspaceSize)) {
+        std::cerr << "[ERROR] TPUT_ASYNC_MC: SdmaWorkspaceManager Init failed" << std::endl;
         sdmaMgr.Finalize();
         if (workspaceAddr != nullptr) {
             aclrtFree(workspaceAddr);
@@ -291,9 +300,18 @@ static bool RunAllgatherGetAsyncMCKernel(
     SdmaWorkspaceManager::GetWorkspaceSize(&workspaceSize);
     void* workspaceAddr = nullptr;
     SdmaWorkspaceManager sdmaMgr;
-    if ((workspaceSize > 0 && aclrtMalloc(&workspaceAddr, workspaceSize, ACL_MEM_MALLOC_HUGE_FIRST) != ACL_SUCCESS) ||
-        !sdmaMgr.Init(workspaceAddr, workspaceSize)) {
-        std::cerr << "[ERROR] SdmaWorkspaceManager Init failed" << std::endl;
+    const aclError workspaceAllocRet =
+        workspaceSize > 0 ? aclrtMalloc(&workspaceAddr, workspaceSize, ACL_MEM_MALLOC_HUGE_FIRST) : ACL_SUCCESS;
+    if (workspaceAllocRet != ACL_SUCCESS) {
+        std::cerr << "[ERROR] TGET_ASYNC_MC: aclrtMalloc workspace failed: ret=" << workspaceAllocRet << std::endl;
+        sdmaMgr.Finalize();
+        if (workspaceAddr != nullptr) {
+            aclrtFree(workspaceAddr);
+        }
+        return false;
+    }
+    if (!sdmaMgr.Init(workspaceAddr, workspaceSize)) {
+        std::cerr << "[ERROR] TGET_ASYNC_MC: SdmaWorkspaceManager Init failed" << std::endl;
         sdmaMgr.Finalize();
         if (workspaceAddr != nullptr) {
             aclrtFree(workspaceAddr);
@@ -440,9 +458,18 @@ static bool RunAllgatherRingKernel(
     SdmaWorkspaceManager::GetWorkspaceSize(&workspaceSize);
     void* workspaceAddr = nullptr;
     SdmaWorkspaceManager sdmaMgr;
-    if ((workspaceSize > 0 && aclrtMalloc(&workspaceAddr, workspaceSize, ACL_MEM_MALLOC_HUGE_FIRST) != ACL_SUCCESS) ||
-        !sdmaMgr.Init(workspaceAddr, workspaceSize)) {
-        std::cerr << "[ERROR] SdmaWorkspaceManager Init failed" << std::endl;
+    const aclError workspaceAllocRet =
+        workspaceSize > 0 ? aclrtMalloc(&workspaceAddr, workspaceSize, ACL_MEM_MALLOC_HUGE_FIRST) : ACL_SUCCESS;
+    if (workspaceAllocRet != ACL_SUCCESS) {
+        std::cerr << "[ERROR] RING_TPUT_ASYNC: aclrtMalloc workspace failed: ret=" << workspaceAllocRet << std::endl;
+        sdmaMgr.Finalize();
+        if (workspaceAddr != nullptr) {
+            aclrtFree(workspaceAddr);
+        }
+        return false;
+    }
+    if (!sdmaMgr.Init(workspaceAddr, workspaceSize)) {
+        std::cerr << "[ERROR] RING_TPUT_ASYNC: SdmaWorkspaceManager Init failed" << std::endl;
         sdmaMgr.Finalize();
         if (workspaceAddr != nullptr) {
             aclrtFree(workspaceAddr);

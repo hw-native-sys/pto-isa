@@ -22,6 +22,9 @@ See LICENSE in the root of the software repository for the full text of the Lice
 #include "pto/comm/async/urma/urma_async_batch.hpp"
 #endif
 #include "pto/common/event.hpp"
+#if defined(PTO_NPU_ARCH_A5) && defined(__CCE_AICORE__) && !defined(__CPU_SIM) && !defined(__COSTMODEL)
+#include "pto/comm/async/ccu/ccu_p2p_submit.hpp"
+#endif
 
 namespace pto {
 namespace comm {
@@ -143,6 +146,109 @@ PTO_INST bool TTEST(GlobalSignalData& signalData, int32_t cmpValue, WaitCmp cmp,
     WaitAllEvents(events...);
     return ::pto::comm::TTEST_IMPL(signalData, cmpValue, cmp);
 }
+
+#if defined(PTO_NPU_ARCH_A5) && defined(__CCE_AICORE__) && !defined(__CPU_SIM) && !defined(__COSTMODEL)
+template <CollEngine Engine, typename Dst, typename Src, typename... Events>
+PTO_INST CcuEvent TPUT_ASYNC(Dst& dst, Src& src, CcuExecContext& ctx, uint32_t peer, Events&... events)
+{
+    static_assert(Engine == CollEngine::CCU, "The context-taking TPUT_ASYNC requires the CCU backend");
+    return ccu::SubmitCcuP2pTransfer<ccu::CcuP2pOp::Put>(dst, src, ctx, peer, nullptr, 0, NotifyOp::Set, events...);
+}
+
+template <CollEngine Engine, typename Dst, typename Src, typename... Events>
+PTO_INST CcuEvent TGET_ASYNC(Dst& dst, Src& src, CcuExecContext& ctx, uint32_t peer, Events&... events)
+{
+    static_assert(Engine == CollEngine::CCU, "The context-taking TGET_ASYNC requires the CCU backend");
+    return ccu::SubmitCcuP2pTransfer<ccu::CcuP2pOp::Get>(dst, src, ctx, peer, nullptr, 0, NotifyOp::Set, events...);
+}
+
+template <CollEngine Engine, typename Dst, typename Src, typename... Events>
+PTO_INST RecordEvent TPUT(Dst& dst, Src& src, CcuExecContext& ctx, uint32_t peer, Events&... events)
+{
+    static_assert(Engine == CollEngine::CCU, "The context-taking TPUT requires the CCU backend");
+    if (!TPUT_ASYNC<Engine>(dst, src, ctx, peer, events...).Wait()) {
+        trap();
+    }
+    return {};
+}
+
+template <CollEngine Engine, typename Dst, typename Src, typename... Events>
+PTO_INST RecordEvent TGET(Dst& dst, Src& src, CcuExecContext& ctx, uint32_t peer, Events&... events)
+{
+    static_assert(Engine == CollEngine::CCU, "The context-taking TGET requires the CCU backend");
+    if (!TGET_ASYNC<Engine>(dst, src, ctx, peer, events...).Wait()) {
+        trap();
+    }
+    return {};
+}
+
+template <CollEngine Engine, typename Dst, typename Src, typename... Events>
+PTO_INST CcuEvent TPUT_ASYNC_NOTIFY(
+    Dst& dst, Src& src, Signal& signal, int32_t value, NotifyOp op, CcuExecContext& ctx, uint32_t peer,
+    Events&... events)
+{
+    static_assert(Engine == CollEngine::CCU, "The context-taking TPUT_ASYNC_NOTIFY requires the CCU backend");
+    return ccu::SubmitCcuP2pTransfer<ccu::CcuP2pOp::PutNotify>(dst, src, ctx, peer, &signal, value, op, events...);
+}
+
+template <CollEngine Engine, typename... Events>
+PTO_INST void TNOTIFY(Signal& signal, int32_t value, NotifyOp op, CcuExecContext& ctx, uint32_t peer, Events&... events)
+{
+    static_assert(Engine == CollEngine::CCU, "The context-taking TNOTIFY requires the CCU backend");
+    if (op != NotifyOp::Set) {
+        trap();
+        return;
+    }
+    const auto event = ccu::SubmitCcuP2pSignal(signal, value, ctx, peer, ccu::CcuP2pOp::Notify, false, events...);
+    if (!event.Wait()) {
+        trap();
+    }
+}
+
+template <CollEngine Engine, typename... Events>
+PTO_INST void TWAIT(Signal& signal, int32_t value, WaitCmp cmp, CcuExecContext& ctx, Events&... events)
+{
+    static_assert(Engine == CollEngine::CCU, "The context-taking TWAIT requires the CCU backend");
+    TWAIT_CCU_IMPL(signal, value, cmp, ctx, events...);
+}
+
+template <CollEngine Engine, typename... Events>
+PTO_INST bool TTEST(Signal& signal, int32_t value, WaitCmp cmp, CcuExecContext& ctx, Events&... events)
+{
+    static_assert(Engine == CollEngine::CCU, "The context-taking TTEST requires the CCU backend");
+    return TTEST_CCU_IMPL(signal, value, cmp, ctx, events...);
+}
+
+template <CollEngine Engine, typename Gm, typename... Events>
+PTO_INST CcuEvent
+TREDUCE(ParallelGroup<Gm>& input, ParallelGroup<Gm>& output, ReduceOp op, CcuExecContext& ctx, Events&... events)
+{
+    static_assert(Engine == CollEngine::CCU, "The context-taking TREDUCE requires the CCU backend");
+    return TREDUCE_CCU_IMPL(input, output, op, ctx, events...);
+}
+
+template <CollEngine Engine, typename Gm, typename... Events>
+PTO_INST CcuEvent
+TBROADCAST(ParallelGroup<Gm>& output, ParallelGroup<Gm>& input, CcuExecContext& ctx, Events&... events)
+{
+    static_assert(Engine == CollEngine::CCU, "The context-taking TBROADCAST requires the CCU backend");
+    return TBROADCAST_CCU_IMPL(output, input, ctx, events...);
+}
+
+template <CollEngine Engine, typename Gm, typename... Events>
+PTO_INST CcuEvent TGATHER(ParallelGroup<Gm>& input, ParallelGroup<Gm>& output, CcuExecContext& ctx, Events&... events)
+{
+    static_assert(Engine == CollEngine::CCU, "The context-taking TGATHER requires the CCU backend");
+    return TGATHER_CCU_IMPL(input, output, ctx, events...);
+}
+
+template <CollEngine Engine, typename Gm, typename... Events>
+PTO_INST CcuEvent TSCATTER(ParallelGroup<Gm>& output, ParallelGroup<Gm>& input, CcuExecContext& ctx, Events&... events)
+{
+    static_assert(Engine == CollEngine::CCU, "The context-taking TSCATTER requires the CCU backend");
+    return TSCATTER_CCU_IMPL(output, input, ctx, events...);
+}
+#endif
 
 // ============================================================================
 // TGATHER: Gather operation - root collects data from all ranks

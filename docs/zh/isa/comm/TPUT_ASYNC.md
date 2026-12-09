@@ -67,9 +67,20 @@ PTO_INST AsyncEvent TPUT_ASYNC(
 
 该重载将多个非连续本地GM段聚合后写入一个远端连续区间，仅支持 `DmaEngine::URMA`。参数校验或资源预留失败时返回失败 Event，其 `Wait`/`Test` 返回 `false`。须以 `Wait`/`Test` 的返回值判断结果，不能用 `event.valid()`：失败 Event 与空调用的 `valid()` 均为 `false`；含负载的 `NoCqe` Event 的 `valid()` 为 `true`，但其 `Wait`/`Test` 恒返回 `false`，须由后续 `Final` 调用确认。
 
-`AsyncSession` 是引擎无关的会话对象。使用 `BuildAsyncSession<engine>()` 构建一次后，传递给所有异步调用和事件等待。模板参数 `engine` 在编译期选择DMA后端，使代码对未来引擎（CCU等）保持前向兼容。
+`AsyncSession` 是引擎无关的会话对象。使用 `BuildAsyncSession<engine>()` 构建一次后，传递给所有异步调用和事件等待。模板参数 `engine` 在编译期选择DMA后端。
 
 `events` 为可空的变参列表，每个事件需提供无参 `Wait()`，指令在发起传输前依次等待。`AsyncEvent` 使用 `Wait(session)`，不能作为 `events` 传入。
+
+### CCU
+
+```cpp
+template <CollEngine Engine, typename Dst, typename Src, typename... Events>
+PTO_INST CcuEvent TPUT_ASYNC(Dst& dst, Src& src, CcuExecContext& ctx, uint32_t peer, Events&... events);
+```
+
+A5 上用 `TPUT_ASYNC<CollEngine::CCU>` 将本卡 `src` 写到 `peer` 的 `dst`。使用同类型的连续 ND GM 视图，地址和长度按 8 字节对齐。`dst` 须能容纳 `src`，两端缓冲区须保持有效直到完成。
+
+将 `mission.Context()` 传给一个 AIV 提交者。本 rank 的对端通道须归属同一个 CCU die。每轮用 `FinishCcu(ctx)` 收尾，复用完成记录前调用 `mission.Synchronize(timeoutMs)`。Host 用法见 [P2P 用例](../../../../tests/npu/a5/comm/st/testcase/tget_async_ccu/main.cc)。
 
 ## AsyncSession构建
 

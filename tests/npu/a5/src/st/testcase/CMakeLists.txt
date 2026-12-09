@@ -9,7 +9,11 @@
 # --------------------------------------------------------------------------------
 
 function(pto_vec_st NAME)
-    add_library(${NAME}_kernel SHARED ${NAME}_kernel.cpp)
+    set(kernel_sources ${ARGN})
+    if(NOT kernel_sources)
+        set(kernel_sources ${NAME}_kernel.cpp)
+    endif()
+    add_library(${NAME}_kernel SHARED ${kernel_sources})
     target_compile_options(${NAME}_kernel PRIVATE ${CMAKE_CCE_COMPILE_OPTIONS} --cce-aicore-arch=dav-c310-vec -DREGISTER_BASE -std=c++17)
 
     target_include_directories(${NAME}_kernel PRIVATE 

@@ -51,6 +51,15 @@ template <typename GlobalSignalData, typename... WaitEvents>
 PTO_INST void TWAIT(GlobalSignalData &signalData, int32_t cmpValue, WaitCmp cmp, WaitEvents&... events);
 ```
 
+### CCU
+
+```cpp
+template <CollEngine Engine, typename... Events>
+PTO_INST void TWAIT(Signal& signal, int32_t value, WaitCmp cmp, CcuExecContext& ctx, Events&... events);
+```
+
+On A5, `TWAIT<CollEngine::CCU>` waits on a local [signal slot](TNOTIFY.md#ccu) with `WaitCmp::EQ` or `WaitCmp::NE`. The writer must be able to make progress independently. A rejected submission or timeout raises a device error.
+
 ## Constraints
 
 - **Type constraints**:
@@ -71,6 +80,10 @@ PTO_INST void TWAIT(GlobalSignalData &signalData, int32_t cmpValue, WaitCmp cmp,
   | `LE` | `signal <= cmpValue` |
 
 ## Examples
+
+### Wait for a CCU Event
+
+After a successful submission, construct a `Signal` from `event.recordVA`. Use the AIV `TWAIT` to wait or `TTEST` to poll. Compare a per-request status with `0` using `WaitCmp::NE`. Compare a collective counter with `static_cast<int32_t>(event.seq)` using `WaitCmp::GE` when the sequence fits in a positive `int32_t`.
 
 ### Wait for Single Signal
 
