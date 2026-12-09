@@ -96,7 +96,7 @@ Conditional rescaling holds a row basis until the maximum increase exceeds
 of the prior PV segment before the current PV. The final segment is always
 exported. BF16 P rounding and FP32 accumulation order can differ from full
 rescaling. Finite Q/cache data and finite intermediate scores are required.
-See the [recurrence](docs/design.md#conditional-rescaling).
+See the [recurrence](docs/design_en.md#conditional-rescaling).
 
 ## Build and run
 
@@ -305,7 +305,7 @@ configuring a separate **NPU build** (`--run-mode npu`). Simulator builds
 reject either stamp option at compile time because stamps can deadlock the
 simulator; this also applies to kernel-only builds and `--validate-only`.
 Data stamps add same-pipe barriers and affect timing.
-The [stamp map](docs/design.md#profiling-stamps) explains stage parts
+The [stamp map](docs/design_en.md#profiling-stamps) explains stage parts
 and ownership across persistent job boundaries.
 
 ### Onboard benchmark
@@ -417,7 +417,7 @@ The default uses N128 token tiles and paired gathers with 32-token slices.
 Independent operand credits, QK/PV unit flags and three L1 KV banks coordinate
 the persistent schedule across logical jobs.
 
-The [instruction interface guide](docs/instructions.md) describes the custom
+The [instruction interface guide](docs/instructions_en.md) describes the custom
 tile-based metadata, gather, softmax and global-update entries, and the
 `TPUSH`/`TPOP` data/control handoffs used by the AIC/AIV schedule.
 Each custom instruction has its own header under `custom/`. Gather, store and
@@ -425,7 +425,7 @@ compile-time scalar fill use the namespaced PTO names `custom::MGATHER`,
 `custom::TSTORE` and `custom::TEXPANDS`. Loads and push/pop dispatch use the
 standard PTO entries.
 
-The [design reference](docs/design.md#pipeline-and-memory-ownership) describes
+The [design reference](docs/design_en.md#pipeline-and-memory-ownership) describes
 the persistent schedule, L1/UB allocation, local and cross-core flag maps,
 regional KV releases, query reuse and output completion credits. At the
 default geometry, application storage is 480 KiB L1 and 250.875 KiB UB per AIV.

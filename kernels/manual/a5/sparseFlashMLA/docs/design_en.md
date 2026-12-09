@@ -1,7 +1,7 @@
 # FlashMLA BF16 numerical and pipeline design
 
 This reference describes the kernel's numerical behavior and pipeline ownership.
-See the [build/run guide](../README.md) and [instruction interfaces](instructions.md)
+See the [build/run guide](../README_en.md) and [instruction interfaces](instructions_en.md)
 for usage and tile contracts.
 
 ## Conditional rescaling

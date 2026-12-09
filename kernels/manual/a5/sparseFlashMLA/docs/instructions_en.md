@@ -149,5 +149,5 @@ events request handoffs; the default call issues the transfer directly.
 
 The AIC/AIV files bind tile views, invoke instructions and implement the explicit
 event protocol. Vector implementation details and raw transfer intrinsics live
-in the custom instruction headers. See [design.md](design.md) for the complete
+in the custom instruction headers. See [design_en.md](design_en.md) for the complete
 memory map, event IDs and conditional-rescale recurrence.

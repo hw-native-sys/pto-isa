@@ -258,7 +258,7 @@ ptoas 生成的 C++ 调用这些模板时遵循相同行为。
 `NDEBUG` 不控制它。调试断言与原生/回退路径选择相互独立，未定义 `_DEBUG` 时回退判断仍然生效，
 编译期断言也仍然有效。发布构建的调用者同样必须满足接口约束。
 
-各后端注册用例见[步长 ST 覆盖说明](../../../tests/npu/a2a3/src/st/testcase/tload_large_stride/README.md)。
+各后端注册用例见[步长 ST 覆盖说明](../../../tests/npu/a2a3/src/st/testcase/tload_large_stride/README_en.md)。
 
 ## 示例
 

@@ -1,88 +1,88 @@
-# Dhrystone Benchmark Report
+# Dhrystone 基准测试报告
 
-## Introduction
+## 简介
 
-Dhrystone is a synthetic benchmark program designed to measure a processor's integer performance. It was developed by Reinhold P. Weicker in 1984 and is commonly used to evaluate CPU performance in terms of integer operations, logical operations, and system calls.
+Dhrystone 是一种用于测量处理器整数运算性能的基准测试程序。它由 Reinhold P. Weicker 于 1984 年开发，主要用于评估 CPU 在整数运算、逻辑运算和系统调用等方面的性能表现。
 
-This test is executed on Huawei Ascend AI processors to assess their integer computation capabilities and overall performance.
+本测试在华为昇腾 AI 处理器上运行，用于评估处理器的整数运算能力和整体性能表现。
 
-## Test Methodology
+## 测试方法
 
-### Test Environment
-- **Configuration**: Single-core test with kernel warmup
+### 测试环境
+- **测试配置**: 单核测试，有kernel warmup
 
-### Implementation
-This test is implemented using CCE programming language with the following features:
-- Functions marked with AICORE execute on AI Cores
-- Template parameters enable testing with different iteration counts
-- Precise timing measurement using `get_sys_cnt()` function
+### 实现方式
+主要特点包括：
+- 使用 AICORE 标记的函数在 AI Core 上执行
+- 通过模板参数实现不同迭代次数的测试
+- 使用 `get_sys_cnt()` 函数精确测量执行时间
 
-### Test Commands
+### 测试命令
 
-**A2/A3 Platform:**
+**A2/A3 平台:**
 ```bash
 python3 tests/script/run_st.py -r npu -v a3 -t t_dhrystone -g TDHRYSTONETest.case_1000i -d
 ```
 
-**A5 Platform:**
+**A5 平台:**
 ```bash
 python3 tests/script/run_st.py -r npu -v a5 -t t_dhrystone -g TDHRYSTONETest.case_1000i -d
 ```
 
 ---
 
-## A2 Platform Test Results (Ascend910B @ 1800MHz)
+## A2 平台测试结果 (Ascend910B @ 1800MHz)
 
-### Test Environment
-- **Processor**: Ascend910B
-- **Frequency**: 1800 MHz
+### 测试环境
+- **处理器**: Ascend910B
+- **主频**: 1800 MHz
 
-### Test Data
+### 测试数据
 
-| Iterations | Execution Time (μs) | Dhrystones/sec | DMIPS | DMIPS/MHz |
-|-----------|-------------------|----------------|-------|-----------|
-| 1000      | 330               | 3,030,303      | 1,724.31 | 0.958     |
-| 2000      | 657               | 3,044,138      | 1,732.42 | 0.962     |
-| 3000      | 989               | 3,033,367      | 1,726.22 | 0.959     |
-| 4000      | 1316              | 3,039,514      | 1,729.72 | 0.961     |
+| 迭代次数 | 执行时间 (μs) | Dhrystones/秒 | DMIPS | DMIPS/MHz |
+|---------|-------------|---------------|-------|-----------|
+| 1000    | 330         | 3,030,303     | 1,724.31 | 0.958     |
+| 2000    | 657         | 3,044,138     | 1,732.42 | 0.962     |
+| 3000    | 989         | 3,033,367     | 1,726.22 | 0.959     |
+| 4000    | 1316        | 3,039,514     | 1,729.72 | 0.961     |
 
-### Calculation Notes
-- **Dhrystones/sec** = Iterations / (Execution Time / 1,000,000)
-- **DMIPS** = Dhrystones/sec / 1757 (Baseline value)
-- **DMIPS/MHz** = DMIPS / 1800 (Processor frequency)
+### 计算说明
+- **Dhrystones/秒** = 迭代次数 / (执行时间 / 1,000,000)
+- **DMIPS** = Dhrystones/秒 / 1757 (基准值)
+- **DMIPS/MHz** = DMIPS / 1800 (处理器主频)
 
-### Performance Analysis
+### 性能分析
 
-**Average Performance:**
-- **Average Dhrystones/sec**: 3,036,831
-- **Average DMIPS**: 1,728.17
-- **Average DMIPS/MHz**: 0.960
+**平均性能:**
+- **平均 Dhrystones/秒**: 3,036,831
+- **平均 DMIPS**: 1,728.17
+- **平均 DMIPS/MHz**: 0.960
 
 ---
 
-## A5 Platform Test Results (Ascend910_9599 @ 1650MHz)
+## A5 平台测试结果 (Ascend910_9599 @ 1650MHz)
 
-### Test Environment
-- **Processor**: Ascend910_9599
-- **Frequency**: 1650 MHz
+### 测试环境
+- **处理器**: Ascend910_9599
+- **主频**: 1650 MHz
 
-### Test Data
+### 测试数据
 
-| Iterations | Execution Time (μs) | Dhrystones/sec | DMIPS | DMIPS/MHz |
-|-----------|-------------------|----------------|-------|-----------|
-| 1000      | 375               | 2,666,667      | 1,517.25 | 0.920     |
-| 2000      | 719               | 2,781,641      | 1,582.53 | 0.959     |
-| 3000      | 1087              | 2,760,258      | 1,570.88 | 0.952     |
-| 4000      | 1437              | 2,783,577      | 1,584.16 | 0.960     |
+| 迭代次数 | 执行时间 (μs) | Dhrystones/秒 | DMIPS | DMIPS/MHz |
+|---------|-------------|---------------|-------|-----------|
+| 1000    | 375         | 2,666,667     | 1,517.25 | 0.920     |
+| 2000    | 719         | 2,781,641     | 1,582.53 | 0.959     |
+| 3000    | 1087        | 2,760,258     | 1,570.88 | 0.952     |
+| 4000    | 1437        | 2,783,577     | 1,584.16 | 0.960     |
 
-### Calculation Notes
-- **Dhrystones/sec** = Iterations / (Execution Time / 1,000,000)
-- **DMIPS** = Dhrystones/sec / 1757 (Baseline value)
-- **DMIPS/MHz** = DMIPS / 1650 (Processor frequency)
+### 计算说明
+- **Dhrystones/秒** = 迭代次数 / (执行时间 / 1,000,000)
+- **DMIPS** = Dhrystones/秒 / 1757 (基准值)
+- **DMIPS/MHz** = DMIPS / 1650 (处理器主频)
 
-### Performance Analysis
+### 性能分析
 
-**Average Performance:**
-- **Average Dhrystones/sec**: 2,748,036
-- **Average DMIPS**: 1,563.71
-- **Average DMIPS/MHz**: 0.948
+**平均性能:**
+- **平均 Dhrystones/秒**: 2,748,036
+- **平均 DMIPS**: 1,563.71
+- **平均 DMIPS/MHz**: 0.948
