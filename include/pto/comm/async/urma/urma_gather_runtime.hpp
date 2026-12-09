@@ -374,6 +374,27 @@ constexpr uint32_t kUrmaInlineJettyCountShift = kUrmaInlineJettyBits * kUrmaMaxJ
 static_assert(kUrmaMaxJettiesPerCore <= (1U << kUrmaInlineJettyBits));
 static_assert(kUrmaInlineJettyCountShift <= 28U);
 
+AICORE inline AsyncEvent MakeUrmaGatherSlotEvent(
+    UrmaGatherRuntimeView& runtime, const UrmaGatherSubmissionPlan& submissionPlan)
+{
+    __gm__ auto* slot = reinterpret_cast<__gm__ UrmaGatherCompletionSlotHeader*>(submissionPlan.completionSlotAddress);
+    __gm__ UrmaCompletionTarget* targets = UrmaGatherSlotTargets(slot);
+    for (uint32_t queueIndex = 0U; queueIndex < submissionPlan.completionQueueCount; ++queueIndex) {
+        __gm__ const UrmaGatherQueueSubmission* queueSubmission = runtime.queueSubmissions + queueIndex;
+        targets[queueIndex].peer = queueSubmission->peer;
+        targets[queueIndex].jettyIndex = queueSubmission->jettyIndex;
+        targets[queueIndex].reserved = 0U;
+        targets[queueIndex].targetBbSequence = queueSubmission->endBbSequence;
+        targets[queueIndex].beginCqeSequence = queueSubmission->beginCqeSequence;
+        targets[queueIndex].endCqeSequence = queueSubmission->endCqeSequence;
+    }
+    slot->state = UrmaGatherSlotState::Published;
+    DcciCachelines(reinterpret_cast<__gm__ uint8_t*>(slot), slot->slotBytes);
+    AsyncEvent event(submissionPlan.completionSlotAddress, DmaEngine::URMA, submissionPlan.completionSlotGeneration);
+    event.urmaJettyCount = kUrmaGatherSlotEvent;
+    return event;
+}
+
 AICORE inline AsyncEvent MakeUrmaGatherEvent(
     const AsyncSession& session, UrmaGatherRuntimeView& runtime, const UrmaGatherSubmissionPlan& submissionPlan,
     uint32_t peerScope)
@@ -418,22 +439,7 @@ AICORE inline AsyncEvent MakeUrmaGatherEvent(
         return event;
     }
 
-    __gm__ auto* slot = reinterpret_cast<__gm__ UrmaGatherCompletionSlotHeader*>(submissionPlan.completionSlotAddress);
-    __gm__ UrmaCompletionTarget* targets = UrmaGatherSlotTargets(slot);
-    for (uint32_t queueIndex = 0U; queueIndex < submissionPlan.completionQueueCount; ++queueIndex) {
-        __gm__ const UrmaGatherQueueSubmission* queueSubmission = runtime.queueSubmissions + queueIndex;
-        targets[queueIndex].peer = queueSubmission->peer;
-        targets[queueIndex].jettyIndex = queueSubmission->jettyIndex;
-        targets[queueIndex].reserved = 0U;
-        targets[queueIndex].targetBbSequence = queueSubmission->endBbSequence;
-        targets[queueIndex].beginCqeSequence = queueSubmission->beginCqeSequence;
-        targets[queueIndex].endCqeSequence = queueSubmission->endCqeSequence;
-    }
-    slot->state = UrmaGatherSlotState::Published;
-    DcciCachelines(reinterpret_cast<__gm__ uint8_t*>(slot), slot->slotBytes);
-    AsyncEvent event(submissionPlan.completionSlotAddress, DmaEngine::URMA, submissionPlan.completionSlotGeneration);
-    event.urmaJettyCount = kUrmaGatherSlotEvent;
-    return event;
+    return MakeUrmaGatherSlotEvent(runtime, submissionPlan);
 }
 
 } // namespace detail

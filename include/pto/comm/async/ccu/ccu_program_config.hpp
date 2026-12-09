@@ -11,6 +11,7 @@ See LICENSE in the root of the software repository for the full text of the Lice
 #ifndef PTO_COMM_ASYNC_CCU_CCU_PROGRAM_CONFIG_HPP
 #define PTO_COMM_ASYNC_CCU_CCU_PROGRAM_CONFIG_HPP
 
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <utility>
@@ -83,6 +84,64 @@ struct CcuWorkItemPolicy {
 namespace detail {
 
 template <typename Program>
+bool RequiresFullCcuProgramChunk(const CcuChunkPolicy& chunk)
+{
+    return chunk.chunkBytes > CCU_MS_SIZE && std::any_of(
+                                                 Program::kStages.begin(), Program::kStages.end(),
+                                                 [](const auto& stage) { return stage.op == CcuFusionOpKind::Reduce; });
+}
+
+template <typename Program>
+uint32_t CcuProgramLaunchArrayCount(const uint32_t& msEdges_, const uint32_t& routedStages_)
+{
+    using Fusion = typename Program::Fusion;
+    constexpr int kStageAddressArrays = 2;
+    uint32_t arrays = kStageAddressArrays * Fusion::kStageCount + 1;
+    for (size_t i = 0; i < Fusion::kStageCount; ++i) {
+        arrays -= kStageAddressArrays * (((msEdges_ | routedStages_) >> i) & 1u);
+    }
+    return arrays;
+}
+
+template <typename Program>
+void ConfigureCcuProgramSingleOp(CcuProgramState& state)
+{
+    using Fusion = typename Program::Fusion;
+    constexpr int kSingleOpViewCount = 2;
+    if constexpr (
+        Fusion::kStageCount == 1 && Program::kViewCount == kSingleOpViewCount && Program::kTemporaryCount == 0 &&
+        !Program::kCompact && Program::kStages[0].input == 0 && Program::kStages[0].output == 1) {
+        constexpr int kDeviceReduceMin = 2;
+        state.singleOp = static_cast<uint32_t>(Program::kStages[0].op);
+        // Publish the Device ReduceOp value.
+        switch (Program::kStages[0].reduceOp) {
+            case HCCL_REDUCE_SUM:
+                state.reduceOp = 0;
+                break;
+            case HCCL_REDUCE_MAX:
+                state.reduceOp = 1;
+                break;
+            case HCCL_REDUCE_MIN:
+                state.reduceOp = kDeviceReduceMin;
+                break;
+            default:
+                break;
+        }
+    }
+}
+
+template <typename Program, typename Stage>
+void ConfigureCcuProgramMsEdge(size_t i, bool tryMs, const Stage& stage, CcuWorkItemPolicy& policy)
+{
+    using Fusion = typename Program::Fusion;
+    if (tryMs && stage.privateEdge && i + 1 < Fusion::kStageCount &&
+        (i == 0 || ((policy.msEdges >> (i - 1)) & 1u) == 0) && Fusion::kExportsMs[i] && Fusion::kConsumesMs[i + 1] &&
+        Program::kStages[i + 1].dataIn == i && Program::kStages[i + 1].root == stage.root) {
+        policy.msEdges |= 1u << i;
+    }
+}
+
+template <typename Program>
 bool ConfigureCcuProgramStages(
     uint32_t rankId, uint32_t rankSize, const CcuChunkPolicy& chunk, CcuWorkItemPolicy& policy,
     std::array<uint32_t, Program::kViewCount>& roots)
@@ -119,12 +178,7 @@ bool ConfigureCcuProgramStages(
         if (stage.root != kCcuLocalRoot) {
             policy.fixedRootStages |= 1u << i;
         }
-        if (tryMs && stage.privateEdge && i + 1 < Fusion::kStageCount &&
-            (i == 0 || ((policy.msEdges >> (i - 1)) & 1u) == 0) && Fusion::kExportsMs[i] &&
-            Fusion::kConsumesMs[i + 1] && Program::kStages[i + 1].dataIn == i &&
-            Program::kStages[i + 1].root == stage.root) {
-            policy.msEdges |= 1u << i;
-        }
+        ConfigureCcuProgramMsEdge<Program>(i, tryMs, stage, policy);
     }
     return true;
 }

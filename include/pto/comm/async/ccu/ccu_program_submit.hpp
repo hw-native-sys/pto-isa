@@ -44,41 +44,33 @@ PTO_INTERNAL bool IsCcuProgramRange(uint64_t va, uint64_t len, uint64_t base, ui
     return base != 0 && va >= base && len <= bytes && va - base <= bytes - len;
 }
 
+namespace detail {
+
 template <typename Gm>
-PTO_INTERNAL CcuEvent SubmitCcuProgram(ParallelGroup<Gm>& input, ParallelGroup<Gm>& output, CcuExecContext ctx)
+PTO_INTERNAL bool ValidateCcuProgramSubmission(
+    ParallelGroup<Gm>& input, ParallelGroup<Gm>& output, __gm__ CcuProgramState* state,
+    __gm__ CcuProgramLaunchState* launch, uint32_t ranks, uint64_t issued)
 {
-    if (ctx.stateVA == 0 || (ctx.stateVA & kCcuP2pContextTag) != 0) {
-        return {};
-    }
-    auto* state = reinterpret_cast<__gm__ CcuProgramState*>(ctx.stateVA);
-    auto* launch = &state->launch;
-    auto* launchLine = reinterpret_cast<__gm__ void*>(launch);
-    dcci(launchLine, cache_line_t::SINGLE_CACHE_LINE);
-    const uint32_t ranks = state->rankSize;
-    const uint64_t issued = launch->issued;
     if (ranks == 0 || ranks > kCcuProgramMaxRanks || input.GetSize() != static_cast<int>(ranks) ||
         output.GetSize() != static_cast<int>(ranks) || input.GetRootIdx() != static_cast<int>(state->rankId) ||
         output.GetRootIdx() != input.GetRootIdx() ||
         static_cast<uint32_t>(get_block_idx()) != launch->submitterBlockId || issued >= launch->workItemCount ||
         input.tensors == nullptr || output.tensors == nullptr) {
-        return {};
+        return false;
     }
 
     if (issued != 0 && ::pto::comm::detail::ReadCcuCompletion(CcuEvent{state->completedVA, issued}) < issued) {
-        return {};
+        return false;
     }
 
-    if (issued == 0) {
-        for (uint32_t rank = 0; rank < ranks; rank += 64 / sizeof(CcuProgramPeerBase)) {
-            dcci(reinterpret_cast<__gm__ void*>(&launch->bases[rank]), cache_line_t::SINGLE_CACHE_LINE);
-        }
-    }
-    uint64_t bytes = 0;
-    if (!GetCcuProgramBytes(input[0], bytes) || bytes == 0 || bytes > state->payloadCapacity) {
-        return {};
-    }
-    const uint64_t inOff = reinterpret_cast<uint64_t>(input[0].data()) - launch->bases[0].input;
-    const uint64_t outOff = reinterpret_cast<uint64_t>(output[0].data()) - launch->bases[0].output;
+    return true;
+}
+
+template <typename Gm>
+PTO_INTERNAL bool ValidateCcuProgramTensorRanges(
+    ParallelGroup<Gm>& input, ParallelGroup<Gm>& output, __gm__ CcuProgramState* state,
+    __gm__ CcuProgramLaunchState* launch, uint32_t ranks, uint64_t bytes, uint64_t inOff, uint64_t outOff)
+{
     for (uint32_t rank = 0; rank < ranks; ++rank) {
         uint64_t inBytes = 0;
         uint64_t outBytes = 0;
@@ -89,24 +81,15 @@ PTO_INTERNAL CcuEvent SubmitCcuProgram(ParallelGroup<Gm>& input, ParallelGroup<G
             !IsCcuProgramRange(inVA, bytes, launch->bases[rank].input, launch->inputBytes) ||
             !IsCcuProgramRange(outVA, bytes, launch->bases[rank].output, launch->outputBytes) ||
             inVA - launch->bases[rank].input != inOff || outVA - launch->bases[rank].output != outOff) {
-            return {};
+            return false;
         }
     }
-    GoSize go{};
-    if (!TryCalcCcuProgramGoSize(
-            bytes, {state->loopCount, CCU_MS_INTERLEAVE, state->chunkBytes}, state->requiresFullChunk, go)) {
-        return {};
-    }
+    return true;
+}
 
-    const uint64_t words[kCcuProgramWords] = {
-        inOff,
-        bytes,
-        go.addrOffset,
-        go.loopIterNum,
-        go.parallelParam,
-        go.residual,
-        issued + 1 == launch->workItemCount ? uint64_t{1} : uint64_t{0},
-        outOff};
+PTO_INTERNAL void WriteCcuProgramWords(
+    __gm__ CcuProgramState* state, uint64_t issued, const uint64_t (&words)[kCcuProgramWords])
+{
     if (state->parameterXN[0] != 0) {
         for (uint32_t i = 0; i < kCcuProgramWords; ++i) {
             auto* dst = reinterpret_cast<volatile __gm__ uint64_t*>(state->parameterXN[i]);
@@ -126,6 +109,69 @@ PTO_INTERNAL CcuEvent SubmitCcuProgram(ParallelGroup<Gm>& input, ParallelGroup<G
         }
         dcci(reinterpret_cast<__gm__ void*>(rowVA), cache_line_t::SINGLE_CACHE_LINE);
     }
+}
+
+PTO_INTERNAL bool ValidateCcuProgramViewsState(
+    __gm__ CcuProgramState* state, __gm__ CcuProgramLaunchState* launch, uint32_t ranks, uint64_t issued,
+    uint32_t viewCount, uint32_t stageCount)
+{
+    if (ranks == 0 || ranks > kCcuProgramMaxRanks || state->viewsVA == 0 || state->viewCount != viewCount ||
+        state->stageCount != stageCount || static_cast<uint32_t>(get_block_idx()) != launch->submitterBlockId ||
+        issued >= launch->workItemCount ||
+        (issued != 0 && ::pto::comm::detail::ReadCcuCompletion(CcuEvent{state->completedVA, issued}) < issued)) {
+        return false;
+    }
+
+    return true;
+}
+
+} // namespace detail
+
+template <typename Gm>
+PTO_INTERNAL CcuEvent SubmitCcuProgram(ParallelGroup<Gm>& input, ParallelGroup<Gm>& output, CcuExecContext ctx)
+{
+    if (ctx.stateVA == 0 || (ctx.stateVA & kCcuP2pContextTag) != 0) {
+        return {};
+    }
+    auto* state = reinterpret_cast<__gm__ CcuProgramState*>(ctx.stateVA);
+    auto* launch = &state->launch;
+    auto* launchLine = reinterpret_cast<__gm__ void*>(launch);
+    dcci(launchLine, cache_line_t::SINGLE_CACHE_LINE);
+    const uint32_t ranks = state->rankSize;
+    const uint64_t issued = launch->issued;
+    if (!detail::ValidateCcuProgramSubmission(input, output, state, launch, ranks, issued)) {
+        return {};
+    }
+    if (issued == 0) {
+        for (uint32_t rank = 0; rank < ranks; rank += 64 / sizeof(CcuProgramPeerBase)) {
+            dcci(reinterpret_cast<__gm__ void*>(&launch->bases[rank]), cache_line_t::SINGLE_CACHE_LINE);
+        }
+    }
+    uint64_t bytes = 0;
+    if (!GetCcuProgramBytes(input[0], bytes) || bytes == 0 || bytes > state->payloadCapacity) {
+        return {};
+    }
+    const uint64_t inOff = reinterpret_cast<uint64_t>(input[0].data()) - launch->bases[0].input;
+    const uint64_t outOff = reinterpret_cast<uint64_t>(output[0].data()) - launch->bases[0].output;
+    if (!detail::ValidateCcuProgramTensorRanges(input, output, state, launch, ranks, bytes, inOff, outOff)) {
+        return {};
+    }
+    GoSize go{};
+    if (!TryCalcCcuProgramGoSize(
+            bytes, {state->loopCount, CCU_MS_INTERLEAVE, state->chunkBytes}, state->requiresFullChunk, go)) {
+        return {};
+    }
+
+    const uint64_t words[kCcuProgramWords] = {
+        inOff,
+        bytes,
+        go.addrOffset,
+        go.loopIterNum,
+        go.parallelParam,
+        go.residual,
+        issued + 1 == launch->workItemCount ? uint64_t{1} : uint64_t{0},
+        outOff};
+    detail::WriteCcuProgramWords(state, issued, words);
     launch->issued = issued + 1;
     dcci(launchLine, cache_line_t::SINGLE_CACHE_LINE);
     dsb(DSB_DDR);
@@ -214,13 +260,9 @@ PTO_INTERNAL CcuEvent SubmitCcuProgramViews(CcuExecContext ctx, ParallelGroup<Gm
     dcci(launchLine, cache_line_t::SINGLE_CACHE_LINE);
     const uint32_t ranks = state->rankSize;
     const uint64_t issued = launch->issued;
-    if (ranks == 0 || ranks > kCcuProgramMaxRanks || state->viewsVA == 0 || state->viewCount != viewCount ||
-        state->stageCount != stageCount || static_cast<uint32_t>(get_block_idx()) != launch->submitterBlockId ||
-        issued >= launch->workItemCount ||
-        (issued != 0 && ::pto::comm::detail::ReadCcuCompletion(CcuEvent{state->completedVA, issued}) < issued)) {
+    if (!detail::ValidateCcuProgramViewsState(state, launch, ranks, issued, viewCount, stageCount)) {
         return {};
     }
-
     auto* views = reinterpret_cast<__gm__ CcuProgramViewState*>(state->viewsVA);
     ParallelGroup<Gm>* groups[] = {&first, &rest...};
     uint64_t offsets[viewCount]{};

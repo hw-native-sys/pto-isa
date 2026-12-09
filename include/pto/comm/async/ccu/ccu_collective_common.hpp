@@ -52,6 +52,7 @@ inline bool ValidRootedArg(uint32_t rankId, uint32_t rankSize, uint32_t rootId)
 
 inline uint32_t DataTypeSize(HcclDataType dataType)
 {
+    constexpr uint32_t kInt128Bytes = 16U;
     switch (dataType) {
         case HcclDataType::HCCL_DATA_TYPE_INT8:
         case HcclDataType::HCCL_DATA_TYPE_UINT8:
@@ -64,17 +65,17 @@ inline uint32_t DataTypeSize(HcclDataType dataType)
         case HcclDataType::HCCL_DATA_TYPE_UINT16:
         case HcclDataType::HCCL_DATA_TYPE_FP16:
         case HcclDataType::HCCL_DATA_TYPE_BFP16:
-            return 2;
+            return sizeof(uint16_t);
         case HcclDataType::HCCL_DATA_TYPE_INT32:
         case HcclDataType::HCCL_DATA_TYPE_UINT32:
         case HcclDataType::HCCL_DATA_TYPE_FP32:
-            return 4;
+            return sizeof(uint32_t);
         case HcclDataType::HCCL_DATA_TYPE_INT64:
         case HcclDataType::HCCL_DATA_TYPE_UINT64:
         case HcclDataType::HCCL_DATA_TYPE_FP64:
-            return 8;
+            return sizeof(uint64_t);
         case HcclDataType::HCCL_DATA_TYPE_INT128:
-            return 16;
+            return kInt128Bytes;
         default:
             return 0;
     }
@@ -342,8 +343,8 @@ private:
     uint32_t rankSize_{1};
     uint32_t peerCount_{0};
     bool selfCopy_{true};
-    std::array<accu::LocalAddr, 2> selfDst_;
-    std::array<std::vector<accu::RemoteAddr>, 2> peerDst_;
+    std::array<accu::LocalAddr, kCcuBufferSlots> selfDst_;
+    std::array<std::vector<accu::RemoteAddr>, kCcuBufferSlots> peerDst_;
 };
 
 class CcuGmSourceStep {
@@ -364,7 +365,7 @@ public:
 
 private:
     uint32_t rankId_{0};
-    std::array<accu::LocalAddr, 2> src_;
+    std::array<accu::LocalAddr, kCcuBufferSlots> src_;
 };
 
 struct CcuMsChunkSink {
@@ -445,7 +446,7 @@ private:
     Producer producer_;
     Publisher publisher_;
     CcuLoopGroupExecutor executor_;
-    std::array<accu::Variable, 2> lengths_;
+    std::array<accu::Variable, kCcuBufferSlots> lengths_;
 };
 
 } // namespace pto::comm::ccu

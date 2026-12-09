@@ -21,6 +21,9 @@ namespace pto {
 namespace comm {
 namespace ccu {
 
+inline constexpr uint32_t kCcuBufferSlots = 2U;
+inline constexpr std::size_t kCcuRequestAlignment = 64U;
+
 // Gate descriptor: minimal ABI struct describing one CKE-based gate that a
 // CCU stream is waiting on. Produced by the CCU kernel (GeneArgs → Publish)
 // and consumed by the AIV trigger entry (pto::comm::CkeTrigger) or

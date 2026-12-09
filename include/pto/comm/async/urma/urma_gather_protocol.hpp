@@ -14,11 +14,57 @@ See LICENSE in the root of the software repository for the full text of the Lice
 #ifdef PTO_URMA_SUPPORTED
 
 #include "pto/comm/async/urma/urma_gather_runtime.hpp"
+#include "pto/comm/async/urma/urma_gather_completion.hpp"
 
 namespace pto {
 namespace comm {
 namespace urma {
 namespace detail {
+
+// Source segments, or a slice of a single segment, described by one SQE.
+struct UrmaGatherSqeGroup {
+    uint32_t firstSegmentIndex;
+    uint32_t firstSegmentByteOffset;
+    uint32_t segmentCount = 0U;
+    uint64_t byteCount = 0U;
+};
+
+template <typename RemoteList, typename LocalList>
+AICORE inline bool CollectUrmaGatherSqeGroup(
+    const LocalList& sourceSegments, uint32_t endSegment, uint32_t& segmentIndex, uint32_t& segmentOffset,
+    UrmaGatherSqeGroup& group, bool validateLocalAddress = false)
+{
+    while (segmentIndex < endSegment && group.segmentCount < RemoteList::kMaxSges) {
+        const uint64_t segmentBytes = sourceSegments.GetLengthBytes(segmentIndex);
+        if (segmentOffset >= segmentBytes) {
+            return false;
+        }
+        const uint64_t remaining = segmentBytes - segmentOffset;
+        if (group.segmentCount != 0U && remaining > kUrmaMaxWqeTransferBytes - group.byteCount) {
+            break;
+        }
+        if (validateLocalAddress && segmentOffset == 0U &&
+            !UrmaLocalSegmentValid(
+                reinterpret_cast<uint64_t>(sourceSegments.GetLocalAddress(segmentIndex)), segmentBytes)) {
+            return false;
+        }
+
+        // Keep chunks of an oversized descriptor in single-SGE WQEs.
+        ++group.segmentCount;
+        if (remaining > kUrmaMaxWqeTransferBytes) {
+            group.byteCount = kUrmaMaxWqeTransferBytes;
+            segmentOffset += static_cast<uint32_t>(kUrmaMaxWqeTransferBytes);
+            break;
+        }
+        group.byteCount += remaining;
+        ++segmentIndex;
+        segmentOffset = 0U;
+        if (group.firstSegmentByteOffset != 0U) {
+            break;
+        }
+    }
+    return group.segmentCount != 0U;
+}
 
 AICORE inline void InitializeUrmaGatherQueueStage(
     const AsyncSession& session, __gm__ UrmaGatherQueueSubmission* queueSubmission,
@@ -320,6 +366,60 @@ AICORE inline void FillUrmaGatherFinalNop(
     DcciCachelines(firstBb, 64U);
 }
 
+template <UrmaOpcode opcode = UrmaOpcode::WRITE, typename LocalList>
+AICORE inline void WriteUrmaGatherSqe(
+    __gm__ UrmaWQCtx* workQueue, __gm__ UrmaMemInfo* remoteMem, __gm__ uint8_t* remoteAddress,
+    const UrmaGatherSqeGroup& group, uint32_t bbSequence, uint32_t flags, const LocalList& sourceSegments)
+{
+    constexpr uint32_t kWordsPerBb = 8U;
+    const uint32_t bbCount = (kUrmaSqeSizeBytes + group.segmentCount * kUrmaSgeSizeBytes + 63U) / 64U;
+    const uint32_t ringWordCount = workQueue->depth * kWordsPerBb;
+    __gm__ uint64_t* sqWords = reinterpret_cast<__gm__ uint64_t*>(workQueue->bufAddr);
+    for (uint32_t word = 0U; word < bbCount * kWordsPerBb; ++word) {
+        sqWords[(bbSequence * kWordsPerBb + word) & (ringWordCount - 1U)] = 0U;
+    }
+    __gm__ uint8_t* firstBb = reinterpret_cast<__gm__ uint8_t*>(
+        workQueue->bufAddr + static_cast<uint64_t>(bbSequence & (workQueue->depth - 1U)) * 64U);
+    FillSqeCtx(
+        reinterpret_cast<__gm__ UrmaSqeCtx*>(firstBb), remoteMem, remoteAddress, opcode, bbSequence, workQueue->depth);
+    __gm__ UrmaSqeCtx* header = reinterpret_cast<__gm__ UrmaSqeCtx*>(firstBb);
+    header->flag = flags;
+    header->sgeNum = group.segmentCount;
+    for (uint32_t segment = 0U; segment < group.segmentCount; ++segment) {
+        const uint32_t sourceSegmentIndex = group.firstSegmentIndex + segment;
+        const uint64_t length =
+            group.segmentCount == 1U ? group.byteCount : sourceSegments.GetLengthBytes(sourceSegmentIndex);
+        const uint64_t lengthAndToken =
+            (static_cast<uint64_t>(remoteMem->localTokenId) << 32U) | static_cast<uint32_t>(length);
+        const uint32_t firstWord = 6U + 2U * segment;
+        sqWords[(bbSequence * kWordsPerBb + firstWord) & (ringWordCount - 1U)] = lengthAndToken;
+        sqWords[(bbSequence * kWordsPerBb + firstWord + 1U) & (ringWordCount - 1U)] =
+            reinterpret_cast<uint64_t>(sourceSegments.GetLocalAddress(sourceSegmentIndex)) +
+            group.firstSegmentByteOffset;
+    }
+    for (uint32_t bb = 0U; bb < bbCount; ++bb) {
+        __gm__ uint8_t* bbAddress = reinterpret_cast<__gm__ uint8_t*>(
+            workQueue->bufAddr + static_cast<uint64_t>((bbSequence + bb) & (workQueue->depth - 1U)) * 64U);
+        DcciCachelines(bbAddress, 64U);
+    }
+}
+
+AICORE inline void InitializeUrmaGatherSqeFill(
+    const AsyncSession& session, UrmaGatherRuntimeView& runtime, const UrmaGatherSubmissionPlan& submissionPlan,
+    __gm__ UrmaInfo* info)
+{
+    for (uint32_t queueIndex = 0U; queueIndex < submissionPlan.queueCount; ++queueIndex) {
+        __gm__ UrmaGatherQueueSubmission* queueSubmission = runtime.queueSubmissions + queueIndex;
+        queueSubmission->nextBbSequence = queueSubmission->beginBbSequence;
+        if (queueSubmission->finalizeOnly != 0U) {
+            __gm__ UrmaWQCtx* workQueue = GetWqContextAt(session, queueSubmission->peer, queueSubmission->jettyIndex);
+            __gm__ UrmaMemInfo* remoteMem = GetRemoteMemInfo(info, queueSubmission->peer, queueSubmission->jettyIndex);
+            FillUrmaGatherFinalNop(workQueue, remoteMem, queueSubmission->beginBbSequence);
+            queueSubmission->nextBbSequence = queueSubmission->endBbSequence;
+        }
+    }
+}
+
 AICORE inline bool PublishUrmaGatherStage(
     const AsyncSession& session, __gm__ UrmaInfo* info, uint32_t stageIndex, __gm__ UrmaGatherQueueStage* queueStage)
 {
@@ -412,218 +512,6 @@ AICORE inline AsyncEvent CommitUrmaGatherSubmission(
     session.rt.urma.nextWqeSeq += submissionPlan.payloadSqeCount;
     RefreshUrmaBatchKind(session);
     return MakeUrmaGatherEvent(session, runtime, submissionPlan, peerScope);
-}
-
-AICORE inline bool ValidateUrmaGatherCompletionSlot(
-    const AsyncEvent& event, const AsyncSession& session, __gm__ UrmaGatherCompletionSlotHeader*& slot,
-    UrmaCqePolicy& policy)
-{
-    slot = reinterpret_cast<__gm__ UrmaGatherCompletionSlotHeader*>(event.handle);
-    DcciCachelines(reinterpret_cast<__gm__ uint8_t*>(slot), sizeof(*slot));
-    __gm__ UrmaInfo* info = reinterpret_cast<__gm__ UrmaInfo*>(session.contextGm);
-    policy = static_cast<UrmaCqePolicy>(slot->cqePolicy);
-    if (slot->generation != event.urmaTargetCqe || slot->state != UrmaGatherSlotState::Published ||
-        slot->targetCount == 0U || slot->targetCount > info->gatherQueueStageCapacity ||
-        slot->slotBytes != info->gatherCompletionSlotStride ||
-        (policy != UrmaCqePolicy::OneCqe && policy != UrmaCqePolicy::Final)) {
-        return false;
-    }
-    return true;
-}
-
-AICORE inline bool IsUrmaGatherInlineEvent(const AsyncEvent& event)
-{
-    return event.urmaJettyCount == kUrmaGatherInlineEvent || event.urmaJettyCount == kUrmaGatherMultiJettyEvent;
-}
-
-AICORE inline uint32_t UrmaGatherInlineTargetCount(const AsyncEvent& event)
-{
-    if (event.urmaJettyCount == kUrmaGatherInlineEvent) {
-        return 1U;
-    }
-    const uint32_t count = event.urmaTargetCqe >> kUrmaInlineJettyCountShift;
-    return count <= kUrmaMaxJettiesPerCore ? count : 0U;
-}
-
-AICORE inline UrmaCompletionTarget UrmaGatherInlineTarget(const AsyncEvent& event, uint32_t peer, uint32_t index)
-{
-    UrmaCompletionTarget target{};
-    target.peer = peer;
-    target.targetBbSequence = event.urmaTargetBbPerJetty[index];
-    if (event.urmaJettyCount == kUrmaGatherInlineEvent) {
-        target.jettyIndex = event.urmaJettyBase;
-        target.beginCqeSequence = event.urmaTargetCqePerJetty[0];
-        target.endCqeSequence = event.urmaTargetCqe;
-    } else {
-        constexpr uint32_t slotMask = (1U << kUrmaInlineJettyBits) - 1U;
-        const uint32_t slot = (event.urmaTargetCqe >> (kUrmaInlineJettyBits * index)) & slotMask;
-        target.jettyIndex = event.urmaJettyBase + slot;
-        target.beginCqeSequence = event.urmaBeginCqePerJetty[index];
-        target.endCqeSequence = event.urmaTargetCqePerJetty[index];
-    }
-    return target;
-}
-
-AICORE inline bool UrmaGatherEventComplete(const AsyncEvent& event, const AsyncSession& session, bool blocking)
-{
-    if (event.engine != DmaEngine::URMA || !session.valid || session.engine != DmaEngine::URMA ||
-        session.contextGm == nullptr) {
-        return false;
-    }
-    if (event.urmaJettyCount == kUrmaGatherNoCompletionEvent) {
-        return false;
-    }
-    if (IsUrmaGatherInlineEvent(event)) {
-        uint32_t peer = 0U;
-        UrmaCqePolicy policy = UrmaCqePolicy::NoCqe;
-        const uint32_t count = UrmaGatherInlineTargetCount(event);
-        if (count == 0U || !DecodeUrmaGatherInlineHandle(event.handle, peer, policy)) {
-            return false;
-        }
-        for (uint32_t index = 0U; index < count; ++index) {
-            const UrmaCompletionTarget target = UrmaGatherInlineTarget(event, peer, index);
-            bool completed = false;
-            if (!UrmaPollCqAt(
-                    session, peer, target.jettyIndex, target.targetBbSequence, target.endCqeSequence, blocking,
-                    completed) ||
-                !completed) {
-                return false;
-            }
-        }
-        return true;
-    }
-    if (event.urmaJettyCount != kUrmaGatherSlotEvent) {
-        return false;
-    }
-    __gm__ UrmaGatherCompletionSlotHeader* slot = nullptr;
-    UrmaCqePolicy policy = UrmaCqePolicy::NoCqe;
-    if (!ValidateUrmaGatherCompletionSlot(event, session, slot, policy)) {
-        return false;
-    }
-    __gm__ UrmaCompletionTarget* targets = UrmaGatherSlotTargets(slot);
-    for (uint32_t targetIndex = 0U; targetIndex < slot->targetCount; ++targetIndex) {
-        bool completed = false;
-        __gm__ const UrmaCompletionTarget* target = targets + targetIndex;
-        if (!UrmaPollCqAt(
-                session, target->peer, target->jettyIndex, target->targetBbSequence, target->endCqeSequence, blocking,
-                completed) ||
-            !completed) {
-            return false;
-        }
-    }
-    if (blocking) {
-        slot->state = UrmaGatherSlotState::Retired;
-        DcciCachelines(reinterpret_cast<__gm__ uint8_t*>(slot), sizeof(*slot));
-    }
-    return true;
-}
-
-AICORE inline uint32_t UrmaGatherCompletionRecordCount(const AsyncEvent& event, const AsyncSession& session)
-{
-    if (event.engine != DmaEngine::URMA || !session.valid || session.engine != DmaEngine::URMA ||
-        session.contextGm == nullptr) {
-        return kCompletionRecordCountError;
-    }
-    if (event.urmaJettyCount == kUrmaGatherNoCompletionEvent) {
-        return kCompletionRecordCountError;
-    }
-    if (IsUrmaGatherInlineEvent(event)) {
-        uint32_t peer = 0U;
-        UrmaCqePolicy policy = UrmaCqePolicy::NoCqe;
-        const uint32_t targetCount = UrmaGatherInlineTargetCount(event);
-        if (targetCount == 0U || !DecodeUrmaGatherInlineHandle(event.handle, peer, policy)) {
-            return kCompletionRecordCountError;
-        }
-        uint32_t count = 0U;
-        for (uint32_t index = 0U; index < targetCount; ++index) {
-            const UrmaCompletionTarget target = UrmaGatherInlineTarget(event, peer, index);
-            const uint32_t records =
-                policy == UrmaCqePolicy::Final ? 1U : target.endCqeSequence - target.beginCqeSequence;
-            AsyncCompletionRecord record{};
-            if (records == 0U || count > UINT32_MAX - records ||
-                !GetUrmaCompletionRecordAt(session, peer, target.jettyIndex, target.endCqeSequence, record)) {
-                return kCompletionRecordCountError;
-            }
-            count += records;
-        }
-        return count;
-    }
-    if (event.urmaJettyCount != kUrmaGatherSlotEvent) {
-        return kCompletionRecordCountError;
-    }
-    __gm__ UrmaGatherCompletionSlotHeader* slot = nullptr;
-    UrmaCqePolicy policy = UrmaCqePolicy::NoCqe;
-    if (!ValidateUrmaGatherCompletionSlot(event, session, slot, policy)) {
-        return kCompletionRecordCountError;
-    }
-    uint32_t count = 0U;
-    __gm__ UrmaCompletionTarget* targets = UrmaGatherSlotTargets(slot);
-    for (uint32_t targetIndex = 0U; targetIndex < slot->targetCount; ++targetIndex) {
-        const uint32_t targetCount = policy == UrmaCqePolicy::Final ?
-                                         1U :
-                                         targets[targetIndex].endCqeSequence - targets[targetIndex].beginCqeSequence;
-        AsyncCompletionRecord record{};
-        if (targetCount == 0U || count > UINT32_MAX - targetCount ||
-            !GetUrmaCompletionRecordAt(
-                session, targets[targetIndex].peer, targets[targetIndex].jettyIndex,
-                targets[targetIndex].endCqeSequence, record)) {
-            return kCompletionRecordCountError;
-        }
-        count += targetCount;
-    }
-    return count;
-}
-
-AICORE inline AsyncCompletionRecord UrmaGatherCompletionRecordAt(
-    const AsyncEvent& event, const AsyncSession& session, uint32_t recordIndex)
-{
-    AsyncCompletionRecord record{};
-    if (event.engine != DmaEngine::URMA || !session.valid || session.engine != DmaEngine::URMA ||
-        session.contextGm == nullptr) {
-        return record;
-    }
-    if (IsUrmaGatherInlineEvent(event)) {
-        uint32_t peer = 0U;
-        UrmaCqePolicy policy = UrmaCqePolicy::NoCqe;
-        if (!DecodeUrmaGatherInlineHandle(event.handle, peer, policy)) {
-            return record;
-        }
-        const uint32_t targetCount = UrmaGatherInlineTargetCount(event);
-        for (uint32_t index = 0U; index < targetCount; ++index) {
-            const UrmaCompletionTarget target = UrmaGatherInlineTarget(event, peer, index);
-            const uint32_t count =
-                policy == UrmaCqePolicy::Final ? 1U : target.endCqeSequence - target.beginCqeSequence;
-            if (recordIndex < count) {
-                const uint32_t cqe =
-                    policy == UrmaCqePolicy::Final ? target.endCqeSequence : target.beginCqeSequence + recordIndex + 1U;
-                (void)GetUrmaCompletionRecordAt(session, peer, target.jettyIndex, cqe, record);
-                return record;
-            }
-            recordIndex -= count;
-        }
-        return record;
-    }
-    if (event.urmaJettyCount != kUrmaGatherSlotEvent) {
-        return record;
-    }
-    __gm__ UrmaGatherCompletionSlotHeader* slot = nullptr;
-    UrmaCqePolicy policy = UrmaCqePolicy::NoCqe;
-    if (!ValidateUrmaGatherCompletionSlot(event, session, slot, policy)) {
-        return record;
-    }
-    __gm__ UrmaCompletionTarget* targets = UrmaGatherSlotTargets(slot);
-    for (uint32_t targetIndex = 0U; targetIndex < slot->targetCount; ++targetIndex) {
-        __gm__ const UrmaCompletionTarget* target = targets + targetIndex;
-        const uint32_t count = policy == UrmaCqePolicy::Final ? 1U : target->endCqeSequence - target->beginCqeSequence;
-        if (recordIndex < count) {
-            const uint32_t targetCqe =
-                policy == UrmaCqePolicy::Final ? target->endCqeSequence : target->beginCqeSequence + recordIndex + 1U;
-            (void)GetUrmaCompletionRecordAt(session, target->peer, target->jettyIndex, targetCqe, record);
-            return record;
-        }
-        recordIndex -= count;
-    }
-    return record;
 }
 
 } // namespace detail

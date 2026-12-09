@@ -130,7 +130,8 @@ PTO_CCU_GO_INLINE GoSize CalcGoSize(uint64_t totalBytes, const GoConfig& cfg)
         result.parallelParam = EncodeParallelParam(0, 0, 1);
         result.residual = p;
     } else {
-        result.parallelParam = EncodeParallelParam(n - 1, 1, 2);
+        constexpr int kMixedLoopCount = 2;
+        result.parallelParam = EncodeParallelParam(n - 1, 1, kMixedLoopCount);
         result.residual = p;
     }
 

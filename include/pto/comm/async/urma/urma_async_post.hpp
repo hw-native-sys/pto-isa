@@ -14,6 +14,19 @@ See LICENSE in the root of the software repository for the full text of the Lice
 // Included from urma_async_intrin.hpp inside namespace detail.
 // Advances CQ progress for backpressure and posts WRITE/READ and WRITE+notify WQEs.
 
+AICORE inline __gm__ UrmaNotifyResourceRegion* GetUrmaNotifyResourceRegionAt(
+    const AsyncSession& session, uint32_t peer, uint32_t jettyIdx)
+{
+    __gm__ UrmaInfo* info = reinterpret_cast<__gm__ UrmaInfo*>(session.contextGm);
+    __gm__ UrmaNotifyResourceRegion* regions = reinterpret_cast<__gm__ UrmaNotifyResourceRegion*>(info->notifyPoolPtr);
+    return regions + UrmaTargetRow(info, peer, jettyIdx);
+}
+
+AICORE inline __gm__ UrmaNotifyResourceRegion* GetUrmaNotifyResourceRegion(const AsyncSession& session, uint32_t peer)
+{
+    return GetUrmaNotifyResourceRegionAt(session, peer, session.qpIdxBase);
+}
+
 AICORE inline __gm__ UrmaJfcCqeCtx* GetUrmaCqe(__gm__ UrmaCqCtx* cq, uint32_t sequence, uint32_t cqeSize)
 {
     return reinterpret_cast<__gm__ UrmaJfcCqeCtx*>(cq->bufAddr + cqeSize * (sequence & (cq->depth - 1U)));
@@ -480,8 +493,9 @@ AICORE inline bool PostNotifyPayload(
 }
 
 AICORE inline UrmaPostResult FinishUrmaNotifyPost(
-    const AsyncSession& session, uint32_t peer, uint32_t targetBb, UrmaNotifyPostState& state, UrmaPostResult& result)
+    const AsyncSession& session, uint32_t peer, uint32_t signalBb, UrmaNotifyPostState& state, UrmaPostResult& result)
 {
+    const uint32_t targetBb = state.pendingHead + signalBb;
     state.submittedWqeCount += 1U; // the signal contributes exactly one completion (FAA's second BB carries no CQE)
     CommitPostedWqes(state.wq, targetBb, state.submittedWqeCount);
     session.rt.urma.nextWqeSeq += 1U;
@@ -546,8 +560,7 @@ AICORE inline UrmaPostResult UrmaPostNotify(
     }
     FillNotifySignalAt(
         state.wq, state.remoteMem, region, remoteSignal, signalValue, isAtomicAdd, setSlotIndex, state.pendingHead);
-    const uint32_t targetBb = state.pendingHead + signalBb;
-    return FinishUrmaNotifyPost(session, peer, targetBb, state, result);
+    return FinishUrmaNotifyPost(session, peer, signalBb, state, result);
 }
 
 #endif // PTO_COMM_ASYNC_URMA_POST_HPP

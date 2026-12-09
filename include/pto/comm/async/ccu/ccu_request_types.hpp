@@ -48,6 +48,7 @@ enum class CcuP2pOp : uint64_t {
 inline constexpr uint64_t kP2pFailure = 1;
 inline constexpr uint64_t kP2pSuccess = 2;
 inline constexpr uint64_t kP2pMatched = 3;
+inline constexpr uint32_t kCcuP2pTaskArgCount = 4U;
 inline constexpr uint32_t kP2pPayloadAlignment = 8;
 inline constexpr uint32_t kP2pSignalBytes = sizeof(uint64_t);
 inline constexpr uint32_t kSignalWaitSampleLimit = 1024;
@@ -58,12 +59,12 @@ struct CcuP2pWindow {
     uint64_t token{0};
 };
 
-struct alignas(64) CcuP2pPeerWindows {
+struct alignas(kCcuRequestAlignment) CcuP2pPeerWindows {
     CcuP2pWindow payload{};
     CcuP2pWindow signal{};
 };
 
-struct alignas(64) CcuP2pRequest {
+struct alignas(kCcuRequestAlignment) CcuP2pRequest {
     CcuP2pOp op{CcuP2pOp::Stop};
     uint64_t srcOffset{0};
     uint64_t dstOffset{0};
@@ -75,7 +76,7 @@ struct alignas(64) CcuP2pRequest {
 };
 static_assert(sizeof(CcuP2pRequest) == 64);
 
-struct alignas(64) CcuP2pRoutedRequest {
+struct alignas(kCcuRequestAlignment) CcuP2pRoutedRequest {
     CcuP2pRequest request;
     uint64_t peer{0};
     uint64_t localToken{0};
@@ -85,7 +86,7 @@ struct alignas(64) CcuP2pRoutedRequest {
 static_assert(sizeof(CcuP2pRoutedRequest) == 128);
 static_assert(offsetof(CcuP2pRoutedRequest, peer) == sizeof(CcuP2pRequest));
 
-struct alignas(64) CcuP2pState {
+struct alignas(kCcuRequestAlignment) CcuP2pState {
     uint64_t requestVA{0};
     uint64_t completionVA{0};
     uint64_t gateVA{0};
@@ -97,7 +98,7 @@ struct alignas(64) CcuP2pState {
     bool closed{false};
     uint8_t queueDepth{1};
 
-    alignas(64) uint64_t peersVA{0};
+    alignas(kCcuRequestAlignment) uint64_t peersVA{0};
     uint64_t maxPayloadBytes{0};
     uint32_t rankSize{0};
 };
@@ -131,7 +132,7 @@ inline constexpr uint32_t kCcuRoutedProgramRowStride = CcuRoutedProgramRowStride
 
 constexpr bool IsCcuRoutedStage(CcuFusionOpKind op) { return op >= CcuFusionOpKind::Put; }
 
-struct alignas(64) CcuProgramViewState {
+struct alignas(kCcuRequestAlignment) CcuProgramViewState {
     uint64_t bytes{0};
     uint32_t root{kCcuUnboundRoot};
     uint64_t base[kCcuProgramMaxRanks]{};
@@ -142,17 +143,17 @@ struct CcuProgramPeerBase {
     uint64_t output{0};
 };
 
-struct alignas(64) CcuCompletionState {
+struct alignas(kCcuRequestAlignment) CcuCompletionState {
     uint64_t completed{0};
 };
 
-struct alignas(64) CcuProgramLaunchState {
+struct alignas(kCcuRequestAlignment) CcuProgramLaunchState {
     uint64_t issued{0};
     uint64_t inputBytes{0};
     uint64_t outputBytes{0};
     uint32_t workItemCount{0};
     uint32_t submitterBlockId{0};
-    alignas(64) CcuProgramPeerBase bases[kCcuProgramMaxRanks]{};
+    alignas(kCcuRequestAlignment) CcuProgramPeerBase bases[kCcuProgramMaxRanks]{};
     CcuCompletionState completion{};
 };
 
@@ -160,7 +161,7 @@ static_assert(offsetof(CcuProgramLaunchState, issued) < 64);
 static_assert(offsetof(CcuProgramLaunchState, bases) == 64);
 static_assert(offsetof(CcuProgramLaunchState, completion) % 64 == 0);
 
-struct alignas(64) CcuProgramState {
+struct alignas(kCcuRequestAlignment) CcuProgramState {
     CcuProgramLaunchState launch{};
     uint64_t entryVA{0};
     uint64_t rowsVA{0};

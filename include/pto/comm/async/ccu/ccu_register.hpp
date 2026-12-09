@@ -134,7 +134,7 @@ public:
         }
 
         const uint64_t taskArgs[] = {slot.requestVA, slot.completionVA, slot.publishedVA, slot.requestToken};
-        const auto result = HcommCcuKernelLaunch(thread_, kernel_, taskArgs, 4);
+        const auto result = HcommCcuKernelLaunch(thread_, kernel_, taskArgs, kCcuP2pTaskArgCount);
         if (result == CcuResult::CCU_SUCCESS) {
             ++submitted_;
         } else {
@@ -223,7 +223,7 @@ private:
         const auto end = HcommCcuKernelRegisterEnd(instance);
         uint32_t count = 0;
         return result == CcuResult::CCU_SUCCESS && end == CcuResult::CCU_SUCCESS &&
-               HcommCcuGetTaskArgsNum(kernel_, &count) == CcuResult::CCU_SUCCESS && count == 4;
+               HcommCcuGetTaskArgsNum(kernel_, &count) == CcuResult::CCU_SUCCESS && count == kCcuP2pTaskArgCount;
     }
 
     uint32_t maxRequests_{0};

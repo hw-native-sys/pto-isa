@@ -251,11 +251,14 @@ public:
             executor_accu::Variable offsetCfg;
             offsetCfg = EncodeOffsetParam(chunkBytes_, ccuBufferStride_, 1);
             std::vector<executor_accu::Loop> loops{residualLoop, fullChunkLoop};
-            executor_accu::LoopGroup remainderGroup(transferParallelParam, offsetCfg, /*maxLoopNum=*/2, loops);
+            executor_accu::LoopGroup remainderGroup(
+                transferParallelParam, offsetCfg, /*maxLoopNum=*/kRemainderLoopCount, loops);
         }
     }
 
 private:
+    static constexpr auto kRemainderLoopCount = 2;
+
     uint32_t parallelChunks_{0};
     uint32_t ccuBufferStride_{0};
     uint32_t chunkBytes_{CCU_MS_SIZE};

@@ -29,8 +29,8 @@ public:
     {
         accu::Variable& status = *sv.routeStatus;
         const auto& descriptor = *sv.routeAddr;
-        accu::Array<accu::Variable> words(12);
-        detail::RequireCcuSuccess(accu::Load(descriptor, words, 12), "CCU route Load descriptor");
+        accu::Array<accu::Variable> words(kDescriptorWordCount);
+        detail::RequireCcuSuccess(accu::Load(descriptor, words, kDescriptorWordCount), "CCU route Load descriptor");
         auto& peer = words[8];
         if constexpr (Kind == CcuFusionOpKind::SignalWait || Kind == CcuFusionOpKind::SignalTest) {
             status = words[3];
@@ -45,6 +45,8 @@ public:
     }
 
 private:
+    static constexpr auto kDescriptorWordCount = 12;
+
     void EmitTransfer(
         CcuStageRuntimeVars& sv, const std::vector<ChannelHandle>& channels, accu::Array<accu::Variable>& words,
         accu::Variable& peer)

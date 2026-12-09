@@ -135,8 +135,9 @@ public:
 
     bool Alloc(uint64_t bytes, uint64_t& address)
     {
+        constexpr int kMemoryModuleId = 3;
         aclrtMallocAttrValue value{};
-        value.moduleId = 3;
+        value.moduleId = kMemoryModuleId;
         aclrtMallocAttribute attr{ACL_RT_MEM_ATTR_MODULE_ID, value};
         aclrtMallocConfig config{&attr, 1};
         void* ptr = nullptr;
@@ -173,6 +174,26 @@ public:
             return ranks == 1 || channelDie_.has_value();
         }
         std::vector<HcclChannelDesc> descs;
+        if (!BuildChannelDescs(self, ranks, descs)) {
+            return false;
+        }
+        channels_.resize(descs.size());
+        if (HcclChannelAcquire(comm_, COMM_ENGINE_CCU, descs.data(), descs.size(), channels_.data()) != HCCL_SUCCESS) {
+            std::fprintf(stderr, "[CCU_FUSION] rank=%u HcclChannelAcquire failed\n", self);
+            channels_.clear();
+            return false;
+        }
+        const auto status = QueryCcuChannelsDie(channels_, channelDie_);
+        if (status != CcuResult::CCU_SUCCESS) {
+            std::fprintf(stderr, "[CCU] rank=%u channel die query failed: %d\n", self, static_cast<int>(status));
+            return false;
+        }
+        return true;
+    }
+
+private:
+    bool BuildChannelDescs(uint32_t self, uint32_t ranks, std::vector<HcclChannelDesc>& descs)
+    {
         for (uint32_t peer = 0; peer < ranks; ++peer) {
             if (peer == self) {
                 continue;
@@ -203,21 +224,9 @@ public:
             desc.remoteEndpoint = link->dstEndpointDesc;
             descs.push_back(desc);
         }
-        channels_.resize(descs.size());
-        if (HcclChannelAcquire(comm_, COMM_ENGINE_CCU, descs.data(), descs.size(), channels_.data()) != HCCL_SUCCESS) {
-            std::fprintf(stderr, "[CCU_FUSION] rank=%u HcclChannelAcquire failed\n", self);
-            channels_.clear();
-            return false;
-        }
-        const auto status = QueryCcuChannelsDie(channels_, channelDie_);
-        if (status != CcuResult::CCU_SUCCESS) {
-            std::fprintf(stderr, "[CCU] rank=%u channel die query failed: %d\n", self, static_cast<int>(status));
-            return false;
-        }
         return true;
     }
 
-private:
     HcclComm comm_{};
     uint32_t rankId_{0};
     uint32_t rankSize_{0};

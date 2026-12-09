@@ -361,19 +361,6 @@ AICORE inline bool GetUrmaCompletionRecord(
     return GetUrmaCompletionRecordAt(session, peer, session.qpIdxBase, targetCqe, record);
 }
 
-AICORE inline __gm__ UrmaNotifyResourceRegion* GetUrmaNotifyResourceRegionAt(
-    const AsyncSession& session, uint32_t peer, uint32_t jettyIdx)
-{
-    __gm__ UrmaInfo* info = reinterpret_cast<__gm__ UrmaInfo*>(session.contextGm);
-    __gm__ UrmaNotifyResourceRegion* regions = reinterpret_cast<__gm__ UrmaNotifyResourceRegion*>(info->notifyPoolPtr);
-    return regions + UrmaTargetRow(info, peer, jettyIdx);
-}
-
-AICORE inline __gm__ UrmaNotifyResourceRegion* GetUrmaNotifyResourceRegion(const AsyncSession& session, uint32_t peer)
-{
-    return GetUrmaNotifyResourceRegionAt(session, peer, session.qpIdxBase);
-}
-
 AICORE inline void PublishCqAndWqTails(
     uint32_t targetBb, uint32_t targetCqe, __gm__ UrmaCqCtx* cq, __gm__ UrmaWQCtx* wq)
 {

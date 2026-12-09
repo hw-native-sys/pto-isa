@@ -24,51 +24,6 @@ namespace comm {
 namespace urma {
 namespace detail {
 
-// Source segments, or a slice of a single segment, described by one SQE.
-struct UrmaGatherSqeGroup {
-    uint32_t firstSegmentIndex;
-    uint32_t firstSegmentByteOffset;
-    uint32_t segmentCount = 0U;
-    uint64_t byteCount = 0U;
-};
-
-template <typename RemoteList, typename LocalList>
-AICORE inline bool CollectUrmaGatherSqeGroup(
-    const LocalList& sourceSegments, uint32_t endSegment, uint32_t& segmentIndex, uint32_t& segmentOffset,
-    UrmaGatherSqeGroup& group, bool validateLocalAddress = false)
-{
-    while (segmentIndex < endSegment && group.segmentCount < RemoteList::kMaxSges) {
-        const uint64_t segmentBytes = sourceSegments.GetLengthBytes(segmentIndex);
-        if (segmentOffset >= segmentBytes) {
-            return false;
-        }
-        const uint64_t remaining = segmentBytes - segmentOffset;
-        if (group.segmentCount != 0U && remaining > kUrmaMaxWqeTransferBytes - group.byteCount) {
-            break;
-        }
-        if (validateLocalAddress && segmentOffset == 0U &&
-            !UrmaLocalSegmentValid(
-                reinterpret_cast<uint64_t>(sourceSegments.GetLocalAddress(segmentIndex)), segmentBytes)) {
-            return false;
-        }
-
-        // Keep chunks of an oversized descriptor in single-SGE WQEs.
-        ++group.segmentCount;
-        if (remaining > kUrmaMaxWqeTransferBytes) {
-            group.byteCount = kUrmaMaxWqeTransferBytes;
-            segmentOffset += static_cast<uint32_t>(kUrmaMaxWqeTransferBytes);
-            break;
-        }
-        group.byteCount += remaining;
-        ++segmentIndex;
-        segmentOffset = 0U;
-        if (group.firstSegmentByteOffset != 0U) {
-            break;
-        }
-    }
-    return group.segmentCount != 0U;
-}
-
 AICORE inline bool AppendUrmaGatherSqeToPlan(
     const AsyncSession& session, UrmaGatherRuntimeView& runtime, UrmaGatherSubmissionPlan& submissionPlan,
     __gm__ UrmaInfo* info, uint32_t peer, __gm__ uint8_t* remoteBase, uint32_t groupSegmentCount, uint64_t groupBytes,
@@ -221,60 +176,6 @@ AICORE inline bool BuildUrmaGatherSubmissionPlan(
     }
 
     return FinalizeUrmaGatherPlan(session, runtime, submissionPlan, info, peerScope);
-}
-
-template <UrmaOpcode opcode = UrmaOpcode::WRITE, typename LocalList>
-AICORE inline void WriteUrmaGatherSqe(
-    __gm__ UrmaWQCtx* workQueue, __gm__ UrmaMemInfo* remoteMem, __gm__ uint8_t* remoteAddress,
-    const UrmaGatherSqeGroup& group, uint32_t bbSequence, uint32_t flags, const LocalList& sourceSegments)
-{
-    constexpr uint32_t kWordsPerBb = 8U;
-    const uint32_t bbCount = (kUrmaSqeSizeBytes + group.segmentCount * kUrmaSgeSizeBytes + 63U) / 64U;
-    const uint32_t ringWordCount = workQueue->depth * kWordsPerBb;
-    __gm__ uint64_t* sqWords = reinterpret_cast<__gm__ uint64_t*>(workQueue->bufAddr);
-    for (uint32_t word = 0U; word < bbCount * kWordsPerBb; ++word) {
-        sqWords[(bbSequence * kWordsPerBb + word) & (ringWordCount - 1U)] = 0U;
-    }
-    __gm__ uint8_t* firstBb = reinterpret_cast<__gm__ uint8_t*>(
-        workQueue->bufAddr + static_cast<uint64_t>(bbSequence & (workQueue->depth - 1U)) * 64U);
-    FillSqeCtx(
-        reinterpret_cast<__gm__ UrmaSqeCtx*>(firstBb), remoteMem, remoteAddress, opcode, bbSequence, workQueue->depth);
-    __gm__ UrmaSqeCtx* header = reinterpret_cast<__gm__ UrmaSqeCtx*>(firstBb);
-    header->flag = flags;
-    header->sgeNum = group.segmentCount;
-    for (uint32_t segment = 0U; segment < group.segmentCount; ++segment) {
-        const uint32_t sourceSegmentIndex = group.firstSegmentIndex + segment;
-        const uint64_t length =
-            group.segmentCount == 1U ? group.byteCount : sourceSegments.GetLengthBytes(sourceSegmentIndex);
-        const uint64_t lengthAndToken =
-            (static_cast<uint64_t>(remoteMem->localTokenId) << 32U) | static_cast<uint32_t>(length);
-        const uint32_t firstWord = 6U + 2U * segment;
-        sqWords[(bbSequence * kWordsPerBb + firstWord) & (ringWordCount - 1U)] = lengthAndToken;
-        sqWords[(bbSequence * kWordsPerBb + firstWord + 1U) & (ringWordCount - 1U)] =
-            reinterpret_cast<uint64_t>(sourceSegments.GetLocalAddress(sourceSegmentIndex)) +
-            group.firstSegmentByteOffset;
-    }
-    for (uint32_t bb = 0U; bb < bbCount; ++bb) {
-        __gm__ uint8_t* bbAddress = reinterpret_cast<__gm__ uint8_t*>(
-            workQueue->bufAddr + static_cast<uint64_t>((bbSequence + bb) & (workQueue->depth - 1U)) * 64U);
-        DcciCachelines(bbAddress, 64U);
-    }
-}
-
-AICORE inline void InitializeUrmaGatherSqeFill(
-    const AsyncSession& session, UrmaGatherRuntimeView& runtime, const UrmaGatherSubmissionPlan& submissionPlan,
-    __gm__ UrmaInfo* info)
-{
-    for (uint32_t queueIndex = 0U; queueIndex < submissionPlan.queueCount; ++queueIndex) {
-        __gm__ UrmaGatherQueueSubmission* queueSubmission = runtime.queueSubmissions + queueIndex;
-        queueSubmission->nextBbSequence = queueSubmission->beginBbSequence;
-        if (queueSubmission->finalizeOnly != 0U) {
-            __gm__ UrmaWQCtx* workQueue = GetWqContextAt(session, queueSubmission->peer, queueSubmission->jettyIndex);
-            __gm__ UrmaMemInfo* remoteMem = GetRemoteMemInfo(info, queueSubmission->peer, queueSubmission->jettyIndex);
-            FillUrmaGatherFinalNop(workQueue, remoteMem, queueSubmission->beginBbSequence);
-            queueSubmission->nextBbSequence = queueSubmission->endBbSequence;
-        }
-    }
 }
 
 template <UrmaOpcode opcode, typename LocalList>

@@ -39,6 +39,72 @@ PTO_INTERNAL void LoadSdmaSession(const AsyncSession& async, SdmaSession& sessio
     session.valid = async.valid;
 }
 
+// Resume the committed post counter and the queue prefix that was committed with it, instead of
+// restarting at zero. The caller invalidates this address first, which keeps the read independent of
+// the channel metadata cache range; a fresh workspace still reads zero because it is zeroed when it
+// is allocated.
+PTO_INTERNAL void SeedResumedPostCounters(
+    __gm__ uint8_t* nextPostIdAddr, uint32_t queueNum, UbTmpBuf& tmpBuf, SdmaRuntimeContext& runtimeCtx)
+{
+    uint64_t committedPostId = 0ULL;
+    uint32_t committedQueueCount = 0U;
+    const bool prefixKnown = DecodeCommittedPostId(
+        GetValue<uint64_t>(nextPostIdAddr, tmpBuf), queueNum, committedPostId, committedQueueCount);
+    runtimeCtx.nextPostId = committedPostId;
+    if (committedPostId == 0ULL) {
+        runtimeCtx.lastPostQueueCount = 0U;
+        runtimeCtx.usedQueueCount = 0U;
+        return;
+    }
+    // A resumed session inherits flag payload slots whose per-slot queue prefix is recorded nowhere,
+    // so it has to wait on a prefix that covers them.
+    runtimeCtx.lastPostQueueCount = static_cast<uint8_t>(committedQueueCount);
+    // Continuing this session's own posts from the predecessor's prefix is what keeps the prefix
+    // monotonic across the whole chain of sessions sharing this workspace, and monotonicity is
+    // exactly what the wait above rests on: every queue below the prefix was fenced up to
+    // committedPostId and keeps being fenced, so the wait is both sufficient and reachable. Only a
+    // prefix this encoding actually wrote may do that. Without one the word is not ours, so the wait
+    // falls back to queueNum while the post width stays where a fresh session would start it --
+    // widening posts on the strength of an unrelated word would fence queues for no reason.
+    runtimeCtx.usedQueueCount = prefixKnown ? committedQueueCount : 0U;
+    // confirmedPostId and confirmedQueueCount deliberately stay at zero. The predecessor's SQEs may
+    // still be in flight, so nothing is known to have retired; the first reuse check pays one GM poll.
+}
+
+// Takes the two pieces it actually needs rather than a whole SdmaSession, so a builder holding an
+// AsyncSession can initialize that session's runtime state in place.
+PTO_INTERNAL bool InitializeRuntimeCtx(const SdmaExecContext& execCtx, SdmaRuntimeContext& runtimeCtx)
+{
+    if (execCtx.contextGm == nullptr || !IsValidTmpBuffer(execCtx.tmpBuf)) {
+        return false;
+    }
+
+    UbTmpBuf tmpBuf = execCtx.tmpBuf;
+    runtimeCtx.postDoneBase = ResolvePostDoneBase(execCtx);
+    if (runtimeCtx.postDoneBase == nullptr || execCtx.baseConfig.queue_num == 0U ||
+        execCtx.baseConfig.queue_num > kSdmaMaxChannelGroups) {
+        return false;
+    }
+    static_assert(
+        kPostDoneStrideBytes + sizeof(uint64_t) <= kSdmaFlagLength,
+        "The persistent next post ID must remain inside the per-queue record region.");
+
+    __gm__ uint8_t* nextPostIdAddr = GetNextPostIdAddr(runtimeCtx.postDoneBase, execCtx.baseConfig.queue_num);
+
+    __gm__ BatchWriteChannelInfo* channelBase =
+        reinterpret_cast<__gm__ BatchWriteChannelInfo*>(execCtx.contextGm + sizeof(BatchWriteFlagInfo));
+    __gm__ BatchWriteChannelInfo* channels = channelBase + execCtx.channelGroupIdx * execCtx.baseConfig.queue_num;
+    // ChannelInfo is populated outside AI Core and read through scalar loads during Post.
+    // Invalidate stale metadata once at session build time to keep DCCI out of the Post hot path.
+    __asm__ __volatile__("");
+    dcci((__gm__ void*)channels, cache_line_t::ENTIRE_DATA_CACHE);
+    dcci((__gm__ void*)nextPostIdAddr, cache_line_t::SINGLE_CACHE_LINE);
+    __asm__ __volatile__("");
+    dsb(DSB_DDR);
+    SeedResumedPostCounters(nextPostIdAddr, execCtx.baseConfig.queue_num, tmpBuf, runtimeCtx);
+    return true;
+}
+
 } // namespace detail
 
 // ============================================================================
