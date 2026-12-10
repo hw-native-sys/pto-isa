@@ -66,5 +66,80 @@ PTO_INTERNAL void CheckDynamicMmad(uint16_t aMatrixRow, uint16_t aMatrixCol, uin
         MMAD_MAX_SUPPORT_LENGTH);
 }
 
+template <typename TileRes, typename TileLeft, typename TileRight>
+PTO_INTERNAL void CheckMadValidShape(
+    TileRes& cMatrix, TileLeft& aMatrix, TileRight& bMatrix, uint16_t m, uint16_t k, uint16_t n, bool isGemv = false)
+{
+#if defined(_DEBUG)
+    unsigned aValidCol = aMatrix.GetValidCol();
+    unsigned bValidRow = bMatrix.GetValidRow();
+    unsigned cValidRow = cMatrix.GetValidRow();
+    unsigned cValidCol = cMatrix.GetValidCol();
+    PTO_ASSERT(
+        aValidCol == bValidRow,
+        "TMATMUL: aMatrix valid cols must match bMatrix valid rows. aValidCol=%u, bValidRow=%u.", aValidCol, bValidRow);
+    if (isGemv) {
+        unsigned aValidRow = aMatrix.GetValidRow();
+        PTO_ASSERT(
+            aValidRow == 1 && cValidRow == 1,
+            "TGEMV: aMatrix and cMatrix valid rows must be 1. aValidRow=%u, cValidRow=%u.", aValidRow, cValidRow);
+    }
+    PTO_ASSERT(
+        cValidRow >= 1 && cValidRow <= m,
+        "TMATMUL: cMatrix valid rows must be in [1, m]. cValidRow=%u, m=%u.", cValidRow, m);
+    PTO_ASSERT(
+        cValidCol >= 1 && cValidCol <= n,
+        "TMATMUL: cMatrix valid cols must be in [1, n]. cValidCol=%u, n=%u.", cValidCol, n);
+    if constexpr (TileRes::Rows != DYNAMIC) {
+        PTO_ASSERT(
+            static_cast<uint32_t>(m) <= static_cast<uint32_t>(TileRes::Rows),
+            "TMATMUL: m exceeds cMatrix physical rows. m=%u, cRows=%u.", m, static_cast<uint32_t>(TileRes::Rows));
+    }
+    if constexpr (TileRes::Cols != DYNAMIC) {
+        PTO_ASSERT(
+            static_cast<uint32_t>(n) <= static_cast<uint32_t>(TileRes::Cols),
+            "TMATMUL: n exceeds cMatrix physical cols. n=%u, cCols=%u.", n, static_cast<uint32_t>(TileRes::Cols));
+    }
+    (void)k;
+#else
+    (void)cMatrix;
+    (void)aMatrix;
+    (void)bMatrix;
+    (void)m;
+    (void)k;
+    (void)n;
+    (void)isGemv;
+#endif
+}
+
+template <typename TileRes>
+PTO_INTERNAL void CheckMadAccValidShape(TileRes& cOutMatrix, TileRes& cInMatrix)
+{
+#if defined(_DEBUG)
+    PTO_ASSERT(
+        cOutMatrix.GetValidRow() == cInMatrix.GetValidRow() && cOutMatrix.GetValidCol() == cInMatrix.GetValidCol(),
+        "TMATMUL_ACC: cOutMatrix and cInMatrix valid shape must match. outValidRow=%u, outValidCol=%u, inValidRow=%u, "
+        "inValidCol=%u.",
+        cOutMatrix.GetValidRow(), cOutMatrix.GetValidCol(), cInMatrix.GetValidRow(), cInMatrix.GetValidCol());
+#else
+    (void)cOutMatrix;
+    (void)cInMatrix;
+#endif
+}
+
+template <typename TileBias>
+PTO_INTERNAL void CheckMadBiasValidShape(TileBias& biasData, uint16_t n)
+{
+#if defined(_DEBUG)
+    PTO_ASSERT(
+        biasData.GetValidRow() == 1 && biasData.GetValidCol() >= n,
+        "TMATMUL_BIAS: biasData valid shape must be [1, >=n]. biasValidRow=%u, biasValidCol=%u, n=%u.",
+        biasData.GetValidRow(), biasData.GetValidCol(), n);
+#else
+    (void)biasData;
+    (void)n;
+#endif
+}
+
 } // namespace pto
 #endif // PTO_TMATMUL_COMMON_HPP
