@@ -12,7 +12,6 @@
 - Atlas A2系列产品：支持
 <!-- end id3 -->
 
-
 ## 简介
 
 将低精度量化Tile（`S8` / `S16`）反量化为高精度 `FP32` Tile。对每个元素执行**仿射反量化**（affine dequantization），即 `TQUANT` 整数量化（INT8对称 / 非对称）的逆运算：
