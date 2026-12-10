@@ -12,7 +12,6 @@
 - Atlas A2系列产品：不支持
 <!-- end id3 -->
 
-
 ## 指令示意图
 
 ![TGEMV_MX tile operation](../../figures/isa/TGEMV_MX.svg)
