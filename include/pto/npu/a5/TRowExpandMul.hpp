@@ -61,7 +61,7 @@ __tf__ PTO_INTERNAL OP_NAME(TROWEXPANDMUL) OP_TYPE(broadcast) void TRowExpandMul
 }
 
 template <typename TileDataDst, typename TileDataSrc0, typename TileDataSrc1>
-PTO_INTERNAL void TRowExpandMulTypeCheck()
+PTO_INTERNAL void TROWEXPANDMUL_IMPL(TileDataDst& dst, TileDataSrc0& src0, TileDataSrc1& src1)
 {
     using T = typename TileDataDst::DType;
     static_assert(
@@ -76,49 +76,40 @@ PTO_INTERNAL void TRowExpandMulTypeCheck()
         !std::is_same_v<T, uint8_t> && !std::is_same_v<T, int8_t>,
         "Fix: TROWEXPANDMUL does not support int8_t/uint8_t (issue #828: A5 has no b8 vmul).");
     static_assert(TileDataDst::isRowMajor, "Fix: TROWEXPANDMUL Invalid tile shape.");
-}
 
-template <typename TileDataDst, typename TileDataSrc0, typename TileDataSrc1, bool DirectOrder>
-PTO_INTERNAL void TRowExpandMulDispatch(TileDataDst& dst, TileDataSrc0& src0, TileDataSrc1& src1)
-{
-    using T = typename TileDataDst::DType;
-    constexpr unsigned elementsPerRepeat = CCE_VL / sizeof(T);
-    constexpr unsigned blockSizeElem = BLOCK_BYTE_SIZE / sizeof(T);
-    if constexpr (DirectOrder) {
-        PTO_ASSERT(
-            ((TileDataSrc1::isRowMajor && src1.GetValidCol() == 32 / sizeof(T)) ||
-             (!TileDataSrc1::isRowMajor && src1.GetValidCol() == 1)) &&
-                src1.GetValidRow() == dst.GetValidRow(),
-            "TROWEXPANDMUL: invalid src1 shape.");
-        TRowExpandMul<TileDataDst, TileDataSrc0, TileDataSrc1, elementsPerRepeat, blockSizeElem>(
-            dst.data(), src0.data(), src1.data(), dst.GetValidRow(), dst.GetValidCol());
-    } else {
-        PTO_ASSERT(
-            ((TileDataSrc0::isRowMajor && src0.GetValidCol() == 32 / sizeof(T)) ||
-             (!TileDataSrc0::isRowMajor && src0.GetValidCol() == 1)) &&
-                src0.GetValidRow() == dst.GetValidRow(),
-            "TROWEXPANDMUL: invalid src0 shape.");
-        TRowExpandMul<TileDataDst, TileDataSrc1, TileDataSrc0, elementsPerRepeat, blockSizeElem>(
-            dst.data(), src1.data(), src0.data(), dst.GetValidRow(), dst.GetValidCol());
-    }
-}
-
-template <typename TileDataDst, typename TileDataSrc0, typename TileDataSrc1>
-PTO_INTERNAL void TROWEXPANDMUL_IMPL(TileDataDst& dst, TileDataSrc0& src0, TileDataSrc1& src1)
-{
-    TRowExpandMulTypeCheck<TileDataDst, TileDataSrc0, TileDataSrc1>();
-#ifndef __PTO_AUTO__
     unsigned validRow = dst.GetValidRow();
     unsigned validCol = dst.GetValidCol();
-    bool src0eqdst = (validRow == src0.GetValidRow()) && (validCol == src0.GetValidCol());
-    bool src1eqdst = (validRow == src1.GetValidRow()) && (validCol == src1.GetValidCol());
+    unsigned src0ValidRow = src0.GetValidRow();
+    unsigned src0ValidCol = src0.GetValidCol();
+    unsigned src1ValidRow = src1.GetValidRow();
+    unsigned src1ValidCol = src1.GetValidCol();
+
+    constexpr unsigned blockSizeElem = BLOCK_BYTE_SIZE / sizeof(typename TileDataDst::DType);
+    constexpr unsigned elementsPerRepeat = CCE_VL / sizeof(typename TileDataDst::DType);
+#ifndef __PTO_AUTO__
+    bool src0eqdst = (validRow == src0ValidRow) && (validCol == src0ValidCol);
+    bool src1eqdst = (validRow == src1ValidRow) && (validCol == src1ValidCol);
     PTO_ASSERT(
         (src0eqdst && TileDataSrc0::isRowMajor) || (src1eqdst && TileDataSrc1::isRowMajor),
         "TROWEXPANDMUL: the validShape of src0 or src1 should be equal to dst");
     if (src0eqdst) {
-        TRowExpandMulDispatch<TileDataDst, TileDataSrc0, TileDataSrc1, true>(dst, src0, src1);
+        unsigned src1ValidCol = src1.GetValidCol();
+        PTO_ASSERT(
+            ((TileDataSrc1::isRowMajor && src1ValidCol == 32 / sizeof(T)) ||
+             (!TileDataSrc1::isRowMajor && src1ValidCol == 1)) &&
+                src1.GetValidRow() == validRow,
+            "TROWEXPANDMUL: invalid src1 shape.");
+        TRowExpandMul<TileDataDst, TileDataSrc0, TileDataSrc1, elementsPerRepeat, blockSizeElem>(
+            dst.data(), src0.data(), src1.data(), validRow, validCol);
     } else {
-        TRowExpandMulDispatch<TileDataDst, TileDataSrc0, TileDataSrc1, false>(dst, src0, src1);
+        unsigned src0ValidCol = src0.GetValidCol();
+        PTO_ASSERT(
+            ((TileDataSrc0::isRowMajor && src0ValidCol == 32 / sizeof(T)) ||
+             (!TileDataSrc0::isRowMajor && src0ValidCol == 1)) &&
+                src0.GetValidRow() == validRow,
+            "TROWEXPANDMUL: invalid src0 shape.");
+        TRowExpandMul<TileDataDst, TileDataSrc1, TileDataSrc0, elementsPerRepeat, blockSizeElem>(
+            dst.data(), src1.data(), src0.data(), validRow, validCol);
     }
 #else
     constexpr bool src0eqdst = std::is_same_v<TileDataDst, TileDataSrc0>;
@@ -126,7 +117,25 @@ PTO_INTERNAL void TROWEXPANDMUL_IMPL(TileDataDst& dst, TileDataSrc0& src0, TileD
     PTO_ASSERT(
         (src0eqdst && TileDataSrc0::isRowMajor) || (src1eqdst && TileDataSrc1::isRowMajor),
         "TROWEXPANDMUL: auto mode only supports same-type tiles");
-    TRowExpandMulDispatch<TileDataDst, TileDataSrc0, TileDataSrc1, src0eqdst>(dst, src0, src1);
+    if constexpr (src0eqdst) {
+        unsigned src1ValidCol = src1.GetValidCol();
+        PTO_ASSERT(
+            ((TileDataSrc1::isRowMajor && src1ValidCol == 32 / sizeof(T)) ||
+             (!TileDataSrc1::isRowMajor && src1ValidCol == 1)) &&
+                src1.GetValidRow() == validRow,
+            "TROWEXPANDMUL: invalid src1 shape.");
+        TRowExpandMul<TileDataDst, TileDataSrc0, TileDataSrc1, elementsPerRepeat, blockSizeElem>(
+            dst.data(), src0.data(), src1.data(), validRow, validCol);
+    } else {
+        unsigned src0ValidCol = src0.GetValidCol();
+        PTO_ASSERT(
+            ((TileDataSrc0::isRowMajor && src0ValidCol == 32 / sizeof(T)) ||
+             (!TileDataSrc0::isRowMajor && src0ValidCol == 1)) &&
+                src0.GetValidRow() == validRow,
+            "TROWEXPANDMUL: invalid src0 shape.");
+        TRowExpandMul<TileDataDst, TileDataSrc1, TileDataSrc0, elementsPerRepeat, blockSizeElem>(
+            dst.data(), src1.data(), src0.data(), validRow, validCol);
+    }
 #endif
 }
 // 4-arg overload for cross-architecture portability with A2/A3.

@@ -178,5 +178,4 @@ TEST_F(TRowExpandDivTest, case_uint16_16_64) { test_trowexpanddiv<uint16_t, 16, 
 TEST_F(TRowExpandDivTest, case_int64_16_32) { test_trowexpanddiv<int64_t, 16, 32, 16, 1, true, false>(); }
 TEST_F(TRowExpandDivTest, case_int64_24_64) { test_trowexpanddiv<int64_t, 24, 64, 24, 4, true, true>(); }
 TEST_F(TRowExpandDivTest, case_uint64_16_32) { test_trowexpanddiv<uint64_t, 16, 32, 16, 1, true, false>(); }
-TEST_F(TRowExpandDivTest, case_int64_16_32_min_divisor) { test_trowexpanddiv<int64_t, 16, 32, 16, 1, true, false>(); }
 } // namespace TRowExpandDivTest

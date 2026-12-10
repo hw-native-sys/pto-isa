@@ -129,11 +129,7 @@ clean_before_reinstall() {
  and the version of this package is ${RUN_PKG_VERSION}, do you want to continue? [y/n]"
     fi
     while true; do
-      if ! read -r yn; then
-        logandprint "[ERROR]: EOF reached while waiting for input (non-interactive stdin); aborting installation."
-        exitlog
-        exit 1
-      fi
+      read yn
       if [ "$yn" = "n" ]; then
         logandprint "[INFO]: Exit to install pto module."
         exitlog
@@ -389,10 +385,7 @@ interact_pre_check() {
     else
       logandprint "[WARNING]: Precheck of pto module execute failed! do you want to continue install?  [y/n] "
       while true; do
-        if ! read -r yn; then
-          echo "[ERROR]: EOF reached while waiting for input (non-interactive stdin); aborting installation."
-          exit 1
-        fi
+        read yn
         if [ "$yn" = "n" ]; then
           echo "stop install pto module!"
           exit 1

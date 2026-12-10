@@ -1,4 +1,3 @@
-#!/bin/bash
 # --------------------------------------------------------------------------------
 # coding=utf-8
 # Copyright (c) 2026 Huawei Technologies Co., Ltd.
@@ -9,8 +8,6 @@
 # INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
 # See LICENSE in the root of the software repository for the full text of the License.
 # --------------------------------------------------------------------------------
-
-set -e
 
 # Run each TopK testcase (ITER_SELECT vs RADIX_SELECT) in the simulator and collect
 # camodel performance logs. Same methodology as topk_simdvf_radix/collect_perf.sh.
@@ -70,10 +67,9 @@ for ENTRY in "${CASES[@]}"; do
     DIR="perf/${CASE}"
     rm -rf "$DIR"
     mkdir -p "$DIR"
-    # Collect the case status so later cases can still run.
-    set +e
     (
-        cd "$DIR" || exit 1
+        cd "$DIR"
+        set +e
         OUT=$(timeout "$TMO" "$BIN" --npu=0 --gtest_filter="$FILTER" 2>&1)
         RC=$?
         set -e
@@ -102,7 +98,6 @@ for ENTRY in "${CASES[@]}"; do
     if [[ $? -ne 0 ]]; then
         FAIL=1
     fi
-    set -e
 done
 
 if [[ $FAIL -ne 0 ]]; then
