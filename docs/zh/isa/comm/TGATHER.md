@@ -17,7 +17,7 @@
 
 Gather 操作：调用方 NPU（根节点）从并行组中所有 rank 收集数据，并沿 **DIM_3**（行维度）拼接到本地输出缓冲区。
 
-只有根节点需要执行 `TGATHER`。非根节点只需确保在操作期间其源缓冲区已就绪且保持有效。在非根节点上调用 `TGATHER` 属于未定义行为。
+使用 `CollEngine::AIV` 时，只有根节点调用 `TGATHER`；非根节点须确保源缓冲区已就绪，并在操作期间保持有效。
 
 **大 Tile 支持**：当 GlobalTensor 在行和/或列方向超出 UB Tile 容量时，传输将通过二维滑动自动分块——与其他 PTO-COMM 指令采用相同机制。
 
@@ -43,7 +43,7 @@ tgather %group, %dst : (!pto.group<...>, !pto.memref<...>)
 
 - `engine`：
     - `CollEngine::AIV`（默认）
-    - `CollEngine::CCU`（Ascend950，仅 NPU_ARCH 3510）
+    - `CollEngine::CCU`（Ascend950 硬件，NPU_ARCH 3510；CPU_SIM 也支持）
 
 ## C++ 内建接口
 
@@ -77,7 +77,7 @@ A5 异步重载使用 `<CollEngine::CCU>` 和 `CcuExecContext`，Host 注册 `cc
 
 - **CPU_SIM引擎支持**：
     - CPU实现支持 `CollEngine::AIV`。
-    - CPU_SIM 没有可用的 `CollEngine::CCU` 功能路径，其 deferred-fail 重载会在编译期拒绝不支持的 CCU 调用；CCU 路径应使用 A5 NPU 后端。
+    - 使用 `CollEngine::CCU` 时，`HostManaged` 由调用方预填充输入，仅根节点调用；`AivStored` 由各 rank 各发布一次输入，最后发布的 rank 完成 gather，将结果写入根节点的目标缓冲区。两种缓冲重载均适用；并行组和缓冲区的生命周期要求见 [CPU_SIM 指南](../../coding/cpu_sim.md)。
 - **类型约束**：
     - `ParallelGroup::value_type::RawDType` 必须等于 `GlobalDstData::RawDType`。
     - `TileData::DType` 必须等于 `GlobalDstData::RawDType`。
@@ -87,7 +87,7 @@ A5 异步重载使用 `<CollEngine::CCU>` 和 `CcuExecContext`，Host 注册 `cc
     - `stagingTileData`（或 `pingTile` / `pongTile`）必须预先在 UB 中分配。
 - **ParallelGroup 约束**：
     - `parallelGroup.tensors[r]` 必须指向 rank `r` 的源缓冲区（从根节点视角看到的远端 GM）。
-    - `parallelGroup.GetRootIdx()` 标识调用方 NPU 为 gather 根节点。
+    - `parallelGroup.GetRootIdx()` 标识 gather 的根节点。
     - 所有源 tensor 假定具有相同的形状和步幅；否则行为未定义。
 - **分块模式约束**（源数据超出单个 UB Tile 时）：
     - 若 `TileData` 具有静态 `ValidRow`，则每个 rank 源数据的 `GetShape(DIM_3)` 必须能被 `ValidRow` 整除。如需支持不足一行的情况，请使用 `DYNAMIC` ValidRow 的 Tile。

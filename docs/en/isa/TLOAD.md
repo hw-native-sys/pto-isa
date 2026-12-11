@@ -139,6 +139,9 @@ On A5 all listed values are passed through to DMA. CPU / costmodel accept the te
       backward-convolution dx: the source GlobalTensor H/W still describes the compact input, while the destination
       ConvTile H/W describes expanded space, normally `(H - 1) * strideH + 1` and `(W - 1) * strideW + 1`. The caller
       must keep source shape, destination shape, and stride configuration consistent.
+    - A5 ConvTile `NCHW -> NC1HW1HW0C0` and `NCDHW -> NDC1HW1HW0C0` loads support W slicing in the source GlobalTensor
+      only when `H == 1` (`ShapeW != StrideW` is allowed). When `H != 1`, W is not sliced and `ShapeW == StrideW` is
+      required; `TLOAD` rejects this combination at runtime.
     - In these A5 expansion paths, `TLOAD` writes only positions covered by source data. Holes produced by stride expansion
       are not written and are not automatically zero-filled. Initialize the destination ConvTile backing storage first if a
       later computation requires the holes to be zero. When both `strideH` and `strideW` are 1, expansion placement is disabled

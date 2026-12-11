@@ -414,11 +414,15 @@ AICORE inline void runTLOAD_MIX_NHWC(__gm__ T __out__* out, __gm__ T __in__* src
         gWholeShape1 * gWholeShape2 * gWholeShape3 * gWholeShape4, gWholeShape2 * gWholeShape3 * gWholeShape4,
         gWholeShape3 * gWholeShape4, gWholeShape4, 1};
     constexpr int blockSize = BLOCK_BYTE_SIZE / sizeof(T);
-    constexpr int bufferSize = dstShape0 * dstC1 * dstShape2 * dstShape3 * dstC0 * sizeof(T);
-    constexpr int validRow = dstShape0 * dstC1 * dstShape2 * dstShape3;
+    constexpr bool isFlattenHWLayout = false;
+    constexpr int loadHW = isFlattenHWLayout ? (dstShape2 * dstShape3 + 15) / 16 * 16 : dstShape2 * dstShape3;
+    constexpr int bufferSize = dstShape0 * dstC1 * loadHW * dstC0 * sizeof(T);
+    constexpr int validRow = dstShape0 * dstC1 * loadHW;
     constexpr int validCol = dstC0;
-    constexpr int Rows = dstShape0 * dstC1 * dstShape2 * dstShape3;
+    constexpr int Rows = dstShape0 * dstC1 * loadHW;
     constexpr int Cols = (dstC0 + blockSize - 1) / blockSize * blockSize;
+    constexpr int tileShape2 = isFlattenHWLayout ? loadHW / 16 : dstShape2;
+    constexpr int tileShape3 = isFlattenHWLayout ? 16 : dstShape3;
 
     using ShapeDim5 = pto::Shape < 1, dstShape0, dstShape2, dstShape3,
           gWholeShape4<dstC1 * dstC0 ? gWholeShape4 : dstC1 * dstC0>;
@@ -427,11 +431,23 @@ AICORE inline void runTLOAD_MIX_NHWC(__gm__ T __out__* out, __gm__ T __in__* src
 
     using TileData = ConvTile<
         TileType::Mat, T, bufferSize, Layout::NC1HWC0,
-        pto::ConvTileShape<dstShape0, dstC1, dstShape2, dstShape3, dstC0>>;
+        pto::ConvTileShape<dstShape0, dstC1, tileShape2, tileShape3, dstC0>>;
     TileData srcTile;
 
     TASSIGN(srcTile, 0x0);
     GlobalDataIn srcGlobal(src);
+    if constexpr (isFlattenHWLayout) {
+        constexpr int tileRows = dstShape0 * dstC1 * loadHW;
+        constexpr int tileCols = dstC0;
+        constexpr int validRows = dstShape0 * dstC1 * gWholeShape3 * gWholeShape4;
+        using PadTileData = Tile<
+            TileType::Mat, T, tileRows, tileCols, BLayout::ColMajor, DYNAMIC, tileCols, SLayout::RowMajor,
+            TileConfig::fractalABSize, PadValue::Zero>;
+        PadTileData padTile;
+        TASSIGN(padTile, 0x0);
+        padTile.SetValidRow(0);
+        TFILLPAD(padTile, padTile);
+    }
     TLOAD(srcTile, srcGlobal);
 
     using OutTileData = Tile<TileType::Vec, T, Rows, Cols, BLayout::RowMajor, validRow, validCol>;
@@ -453,35 +469,50 @@ AICORE inline void runTLOAD_MIX_NHWC(__gm__ T __out__* out, __gm__ T __in__* src
     out = dstGlobal.data();
 }
 
-// [N,C,H,W]->[N,C1,H,W,C0]
+// [N,C,H,W]->[N,C1,H,W,C0] or [N,C1,HW/16,16,C0]
 template <
     typename T, int dstShape0, int dstC1, int dstShape2, int dstShape3, int dstC0, int gWholeShape0, int gWholeShape1,
-    int gWholeShape2, int gWholeShape3, int gWholeShape4>
+    int gWholeShape2, int gWholeShape3, int gWholeShape4, pto::Layout dstLayout = Layout::NC1HWC0>
 AICORE inline void runTLOAD_MIX_NCHW(__gm__ T __out__* out, __gm__ T __in__* src)
 {
     constexpr int gStride[5] = {
         gWholeShape1 * gWholeShape2 * gWholeShape3 * gWholeShape4, gWholeShape2 * gWholeShape3 * gWholeShape4,
         gWholeShape3 * gWholeShape4, gWholeShape4, 1};
     constexpr int blockSize = BLOCK_BYTE_SIZE / sizeof(T);
-    constexpr int bufferSize = dstShape0 * dstC1 * dstShape2 * dstShape3 * dstC0 * sizeof(T);
-    constexpr int validRow = dstShape0 * dstC1 * dstShape2 * dstShape3;
+    constexpr bool isFlattenHWLayout = dstLayout == Layout::NC1HW1HW0C0;
+    constexpr int loadHW = isFlattenHWLayout ? (dstShape2 * dstShape3 + 15) / 16 * 16 : dstShape2 * dstShape3;
+    constexpr int bufferSize = dstShape0 * dstC1 * loadHW * dstC0 * sizeof(T);
+    constexpr int validRow = dstShape0 * dstC1 * loadHW;
     constexpr int validCol = dstC0;
-    constexpr int Rows = dstShape0 * dstC1 * dstShape2 * dstShape3;
+    constexpr int Rows = dstShape0 * dstC1 * loadHW;
     constexpr int Cols = (dstC0 + blockSize - 1) / blockSize * blockSize;
+    constexpr int tileShape2 = isFlattenHWLayout ? loadHW / 16 : dstShape2;
+    constexpr int tileShape3 = isFlattenHWLayout ? 16 : dstShape3;
 
-    // [[1,N,C,H,W]]
+    // [1,N,C,H,W]
     using ShapeDim5 = pto::Shape < 1, dstShape0,
           gWholeShape2<dstC1 * dstC0 ? gWholeShape2 : dstC1 * dstC0, dstShape2, dstShape3>;
     using StridDim5 = pto::Stride<gStride[0], gStride[1], gStride[2], gStride[3], gStride[4]>;
     using GlobalDataIn = GlobalTensor<T, ShapeDim5, StridDim5, Layout::NCHW>;
 
     using TileData = ConvTile<
-        TileType::Mat, T, bufferSize, Layout::NC1HWC0,
-        pto::ConvTileShape<dstShape0, dstC1, dstShape2, dstShape3, dstC0>>;
+        TileType::Mat, T, bufferSize, dstLayout, pto::ConvTileShape<dstShape0, dstC1, tileShape2, tileShape3, dstC0>>;
     TileData srcTile;
 
     TASSIGN(srcTile, 0x0);
     GlobalDataIn srcGlobal(src);
+    if constexpr (isFlattenHWLayout) {
+        constexpr int tileRows = dstShape0 * dstC1 * loadHW;
+        constexpr int tileCols = dstC0;
+        constexpr int validRows = dstShape0 * dstC1 * gWholeShape3 * gWholeShape4;
+        using PadTileData = Tile<
+            TileType::Mat, T, tileRows, tileCols, BLayout::ColMajor, DYNAMIC, tileCols, SLayout::RowMajor,
+            TileConfig::fractalABSize, PadValue::Zero>;
+        PadTileData padTile;
+        TASSIGN(padTile, 0x0);
+        padTile.SetValidRow(0);
+        TFILLPAD(padTile, padTile);
+    }
     TLOAD(srcTile, srcGlobal);
 
     using OutTileData = Tile<TileType::Vec, T, Rows, Cols, BLayout::RowMajor, validRow, validCol>;
@@ -549,10 +580,10 @@ AICORE inline void runTLOAD_MIX_NCHW2FZ4D(__gm__ T __out__* out, __gm__ T __in__
     out = dstGlobal.data();
 }
 
-// [N,C,D,H,W]->[N,D,C1,H,W,C0]
+// [N,C,D,H,W]->[N,D,C1,H,W,C0] or [N,D,C1,HW/16,16,C0]
 template <
     typename T, int dstShape0, int dstShape1, int dstC1, int dstShape3, int dstShape4, int gWholeShape0,
-    int gWholeShape1, int gWholeShape2, int gWholeShape3, int gWholeShape4>
+    int gWholeShape1, int gWholeShape2, int gWholeShape3, int gWholeShape4, pto::Layout dstLayout = Layout::NDC1HWC0>
 AICORE inline void runTLOAD_MIX_NCDHW(__gm__ T __out__* out, __gm__ T __in__* src)
 {
     constexpr int dstC0 = BLOCK_BYTE_SIZE / sizeof(T);
@@ -560,11 +591,15 @@ AICORE inline void runTLOAD_MIX_NCDHW(__gm__ T __out__* out, __gm__ T __in__* sr
         gWholeShape1 * gWholeShape2 * gWholeShape3 * gWholeShape4, gWholeShape2 * gWholeShape3 * gWholeShape4,
         gWholeShape3 * gWholeShape4, gWholeShape4, 1};
     constexpr int blockSize = BLOCK_BYTE_SIZE / sizeof(T);
-    constexpr int bufferSize = dstShape0 * dstShape1 * dstC1 * dstShape3 * dstShape4 * dstC0 * sizeof(T);
-    constexpr int validRow = dstShape0 * dstShape1 * dstC1 * dstShape3 * dstShape4;
+    constexpr int isFlattenHWLayout = dstLayout == Layout::NDC1HW1HW0C0;
+    constexpr int loadHW = isFlattenHWLayout ? (dstShape3 * dstShape4 + 15) / 16 * 16 : dstShape3 * dstShape4;
+    constexpr int bufferSize = dstShape0 * dstShape1 * dstC1 * loadHW * dstC0 * sizeof(T);
+    constexpr int validRow = dstShape0 * dstShape1 * dstC1 * loadHW;
     constexpr int validCol = dstC0;
-    constexpr int Rows = dstShape0 * dstShape1 * dstC1 * dstShape3 * dstShape4;
+    constexpr int Rows = dstShape0 * dstShape1 * dstC1 * loadHW;
     constexpr int Cols = (dstC0 + blockSize - 1) / blockSize * blockSize;
+    constexpr int tileShape3 = isFlattenHWLayout ? loadHW / 16 : dstShape3;
+    constexpr int tileShape4 = isFlattenHWLayout ? 16 : dstShape4;
 
     // [[N,C,D,H,W]]  -> [N, D, C1, H, W, C0]
     using ShapeDim5 = pto::Shape < dstShape0,
@@ -572,11 +607,23 @@ AICORE inline void runTLOAD_MIX_NCDHW(__gm__ T __out__* out, __gm__ T __in__* sr
     using StridDim5 = pto::Stride<gStride[0], gStride[1], gStride[2], gStride[3], gStride[4]>;
     using GlobalDataIn = GlobalTensor<T, ShapeDim5, StridDim5, Layout::NCDHW>;
 
-    using TileData = ConvTile<
-        TileType::Mat, T, bufferSize, Layout::NDC1HWC0,
-        pto::ConvTileShape<dstShape0, dstShape1, dstC1, dstShape3, dstShape4, dstC0>>;
-    TileData srcTile;
+    if constexpr (isFlattenHWLayout) {
+        constexpr int tileRows = dstShape0 * dstShape1 * dstC1 * loadHW;
+        constexpr int tileCols = dstC0;
+        constexpr int validRows = dstShape0 * dstShape1 * dstC1 * gWholeShape3 * gWholeShape4;
+        using PadTileData = Tile<
+            TileType::Mat, T, tileRows, tileCols, BLayout::ColMajor, DYNAMIC, tileCols, SLayout::RowMajor,
+            TileConfig::fractalABSize, PadValue::Zero>;
+        PadTileData padTile;
+        TASSIGN(padTile, 0x0);
+        padTile.SetValidRow(0);
+        TFILLPAD(padTile, padTile);
+    }
 
+    using TileData = ConvTile<
+        TileType::Mat, T, bufferSize, dstLayout,
+        pto::ConvTileShape<dstShape0, dstShape1, dstC1, tileShape3, tileShape4, dstC0>>;
+    TileData srcTile;
     TASSIGN(srcTile, 0x0);
     GlobalDataIn srcGlobal(src);
     TLOAD(srcTile, srcGlobal);
@@ -696,6 +743,12 @@ __global__ AICORE void TLOAD_MIX_KERNEL(__gm__ uint8_t* out, __gm__ uint8_t* src
     } else if constexpr (format == 13) {
         // [srcN,srcC,srcD,srcH,srcW,N,C,D,H,W,C1DHW,N/16]
         runTLOAD_MIX_NCDHW2FZ3D<T, N1, N2, N3, N4, N5, WN1, WN2, WN3, WN4, WN5, BASEM, BASEK>(
+            reinterpret_cast<__gm__ T*>(out), reinterpret_cast<__gm__ T*>(src0));
+    } else if constexpr (format == 14) {
+        runTLOAD_MIX_NCHW<T, N1, N2, N3, N4, N5, WN1, WN2, WN3, WN4, WN5, pto::Layout::NC1HW1HW0C0>(
+            reinterpret_cast<__gm__ T*>(out), reinterpret_cast<__gm__ T*>(src0));
+    } else if constexpr (format == 15) {
+        runTLOAD_MIX_NCDHW<T, N1, N2, N3, N4, N5, WN1, WN2, WN3, WN4, WN5, pto::Layout::NDC1HW1HW0C0>(
             reinterpret_cast<__gm__ T*>(out), reinterpret_cast<__gm__ T*>(src0));
     }
 }
@@ -889,6 +942,26 @@ template void launchTLOADMIX<uint16_t, 13, 32, 48, 3, 3, 3, 70, 50, 4, 3, 3, 81,
 template void launchTLOADMIX<float, 13, 48, 14, 5, 2, 2, 224, 224, 7, 2, 2, 40, 3>(
     uint8_t* out, uint8_t* src0, uint8_t* src1, void* stream);
 template void launchTLOADMIX<float, 13, 32, 24, 2, 3, 3, 333, 188, 2, 3, 3, 54, 2>(
+    uint8_t* out, uint8_t* src0, uint8_t* src1, void* stream);
+
+// 14 : NCHW2NC1HW1HW0C0
+template void launchTLOADMIX<int8_t, 14, 3, 2, 8, 9, 32, 1, 3, 65, 8, 9, 1, 1>(
+    uint8_t* out, uint8_t* src0, uint8_t* src1, void* stream);
+template void launchTLOADMIX<uint16_t, 14, 10, 1, 16, 9, 16, 1, 256, 255, 16, 9, 1, 1>(
+    uint8_t* out, uint8_t* src0, uint8_t* src1, void* stream);
+template void launchTLOADMIX<float, 14, 1, 1, 56, 112, 8, 1, 2, 25, 224, 112, 1, 1>(
+    uint8_t* out, uint8_t* src0, uint8_t* src1, void* stream);
+template void launchTLOADMIX<int8_t, 14, 1, 1, 1, 32, 32, 1, 32, 1, 1, 40, 1, 1>(
+    uint8_t* out, uint8_t* src0, uint8_t* src1, void* stream);
+
+// 15 : NCDHW2NDC1HW1HW0C0
+template void launchTLOADMIX<int8_t, 15, 3, 3, 1, 2, 9, 3, 65, 4, 30, 9, 1, 1>(
+    uint8_t* out, uint8_t* src0, uint8_t* src1, void* stream);
+template void launchTLOADMIX<uint16_t, 15, 10, 2, 1, 9, 2, 256, 128, 2, 100, 2, 1, 1>(
+    uint8_t* out, uint8_t* src0, uint8_t* src1, void* stream);
+template void launchTLOADMIX<float, 15, 1, 5, 1, 1, 31, 2, 25, 7, 112, 31, 1, 1>(
+    uint8_t* out, uint8_t* src0, uint8_t* src1, void* stream);
+template void launchTLOADMIX<int8_t, 15, 1, 1, 1, 1, 32, 1, 32, 1, 1, 40, 1, 1>(
     uint8_t* out, uint8_t* src0, uint8_t* src1, void* stream);
 
 template <

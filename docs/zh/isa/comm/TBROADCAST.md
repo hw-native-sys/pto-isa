@@ -32,7 +32,7 @@ $$ \mathrm{dst}^{(k)}_{i,j} = \mathrm{src}^{(\text{root})}_{i,j} \quad \forall k
 
 - `engine`：
     - `CollEngine::AIV`（默认）
-    - `CollEngine::CCU`（Ascend 950PR/Ascend 950DT，仅NPU_ARCH 3510）
+    - `CollEngine::CCU`（Ascend 950PR/Ascend 950DT 硬件，NPU_ARCH 3510；CPU_SIM 也支持）
 
 ## C++内建接口
 
@@ -63,6 +63,8 @@ PTO_INST CcuEvent TBROADCAST(
 A5 异步重载使用 `<CollEngine::CCU>` 和 `CcuExecContext`，Host 注册 `ccu::CcuBroadcastKernel<Root>`。带 Tile 的重载将 `CcuTriggerContext` 作为首个可变参数。见 [A5 CCU 用法](TREDUCE.md#a5-ccu)。
 
 ## 约束
+
+- **CPU_SIM 引擎支持**：`CollEngine::CCU` 支持两种缓冲重载。`HostManaged` 模式下，根节点使用预填充的源缓冲区；`AivStored` 模式下，根节点先将暂存 Tile（或 ping Tile）写入 `srcGlobalData`，再执行广播。非根节点只需提供可写的目标缓冲区。详见 [CPU_SIM 指南](../../coding/cpu_sim.md)。
 
 - **类型约束**：
     - `ParallelGroup::value_type::RawDType` 必须等于 `GlobalSrcData::RawDType`。
