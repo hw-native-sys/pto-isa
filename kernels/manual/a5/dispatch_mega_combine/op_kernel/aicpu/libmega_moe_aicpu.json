@@ -1,0 +1,16 @@
+{
+  "MegaMoeProducer": {
+    "opInfo": {
+      "opKernelLib": "AICPUKernel",
+      "kernelSo": "libmega_moe_aicpu.so",
+      "functionName": "MegaMoeProducer"
+    }
+  },
+  "MegaMoeStage": {
+    "opInfo": {
+      "opKernelLib": "AICPUKernel",
+      "kernelSo": "libmega_moe_aicpu.so",
+      "functionName": "MegaMoeStage"
+    }
+  }
+}
