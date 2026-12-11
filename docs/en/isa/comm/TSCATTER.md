@@ -41,7 +41,7 @@ Lowering introduces UB staging tile(s) for the GM→UB→GM data path; the C++ i
 
 - `engine`:
     - `CollEngine::AIV` (default)
-    - `CollEngine::CCU` (Ascend950, NPU_ARCH 3510 only)
+    - `CollEngine::CCU` (Ascend950 hardware, NPU_ARCH 3510; also supported in CPU_SIM)
 
 ## C++ Intrinsic
 
@@ -75,7 +75,7 @@ Use `<CollEngine::CCU>` with `CcuExecContext` for the asynchronous A5 overload. 
 
 - **CPU_SIM engine support**:
     - `CollEngine::AIV` is supported by the CPU implementation.
-    - CPU_SIM has no functional `CollEngine::CCU` path. Its deferred-fail overload rejects unsupported CCU calls at compile time; use the A5 NPU backend.
+    - `CollEngine::CCU` supports both buffering overloads. In `HostManaged` mode the root uses the pre-filled source buffer; in `AivStored` mode the root writes its staging tile (or ping tile) to `srcGlobalData` before scattering. Non-root ranks need only provide writable destination buffers. See the [CPU_SIM guide](../../coding/cpu_sim.md).
 - **Type constraints**:
     - `ParallelGroup::value_type::RawDType` must equal `GlobalSrcData::RawDType`.
     - `TileData::DType` must equal `GlobalSrcData::RawDType`.

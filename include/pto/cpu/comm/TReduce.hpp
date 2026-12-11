@@ -12,12 +12,14 @@ See LICENSE in the root of the software repository for the full text of the Lice
 #define PTO_TREDUCE_HPP
 
 #include <type_traits>
+#include <vector>
 
 #include "pto/common/debug.h"
 #include "pto/common/type.hpp"
 #include "pto/common/constants.hpp"
 #include "pto/common/pto_instr.hpp"
 #include "pto/comm/comm_types.hpp"
+#include "pto/cpu/comm/CcuInputReady.hpp"
 
 namespace pto {
 namespace comm {
@@ -471,6 +473,46 @@ PTO_INTERNAL void TREDUCE_IMPL(
     }
 }
 
+namespace detail {
+
+template <typename TileData>
+struct CcuReduceScratch {
+    TileData tile;
+    std::vector<typename TileData::DType> storage =
+        std::vector<typename TileData::DType>(TileData::StorageBytes / sizeof(typename TileData::DType));
+
+    CcuReduceScratch(unsigned rows, unsigned cols)
+    {
+        tile.data() = storage.data();
+        if constexpr (TileData::ValidRow == DYNAMIC) {
+            tile.SetValidRow(rows);
+        }
+        if constexpr (TileData::ValidCol == DYNAMIC) {
+            tile.SetValidCol(cols);
+        }
+    }
+};
+
+template <bool PingPong, typename Group, typename GlobalDstData, typename TileData>
+void publishCcuReduceInput(Group& group, GlobalDstData& dst, TileData& acc, ReduceOp op, const CcuTriggerContext& ctx)
+{
+    publishCcuInput<CcuCollective::Reduce>(group, acc, ctx, [&] {
+        return [group, dst, rows = acc.GetValidRow(), cols = acc.GetValidCol(), op]() mutable {
+            // The root may have returned already. Use private scratch, not its UB tiles.
+            CcuReduceScratch<TileData> accScratch(rows, cols);
+            CcuReduceScratch<TileData> recvScratch(rows, cols);
+            if constexpr (PingPong) {
+                CcuReduceScratch<TileData> pongScratch(rows, cols);
+                TREDUCE_IMPL(group, dst, accScratch.tile, recvScratch.tile, pongScratch.tile, op);
+            } else {
+                TREDUCE_IMPL(group, dst, accScratch.tile, recvScratch.tile, op);
+            }
+        };
+    });
+}
+
+} // namespace detail
+
 template <
     CollEngine = CollEngine::CCU, typename ParallelGroupType, typename GlobalDstData, typename TileData,
     typename... WaitEvents>
@@ -478,6 +520,10 @@ PTO_INTERNAL void TREDUCE_CCU_IMPL(
     ParallelGroupType& parallelGroup, GlobalDstData& dstGlobalData, TileData& accTileData, TileData& recvTileData,
     ReduceOp op, const CcuTriggerContext& ctx, WaitEvents&... events)
 {
+    if (ctx.inputSource == CcuInputSource::AivStored) {
+        detail::publishCcuReduceInput<false>(parallelGroup, dstGlobalData, accTileData, op, ctx);
+        return;
+    }
     TREDUCE_IMPL(parallelGroup, dstGlobalData, accTileData, recvTileData, op);
 }
 
@@ -488,6 +534,10 @@ PTO_INTERNAL void TREDUCE_CCU_IMPL(
     ParallelGroupType& parallelGroup, GlobalDstData& dstGlobalData, TileData& accTileData, TileData& pingTileData,
     TileData& pongTileData, ReduceOp op, const CcuTriggerContext& ctx, WaitEvents&... events)
 {
+    if (ctx.inputSource == CcuInputSource::AivStored) {
+        detail::publishCcuReduceInput<true>(parallelGroup, dstGlobalData, accTileData, op, ctx);
+        return;
+    }
     TREDUCE_IMPL(parallelGroup, dstGlobalData, accTileData, pingTileData, pongTileData, op);
 }
 

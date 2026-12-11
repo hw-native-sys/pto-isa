@@ -18,7 +18,7 @@
 Gather operation: the calling NPU (root) collects data from all ranks in the parallel group and concatenates the results along **DIM_3** (row dimension) into a local output buffer.
 
 
-Only the root needs to execute `TGATHER`. Non-root ranks only need to ensure their source buffers are ready and remain valid for the duration of the operation. Calling `TGATHER` on non-root ranks is undefined behavior.
+With `CollEngine::AIV`, only the root calls `TGATHER`; non-root ranks make their source buffers ready and keep them valid throughout the operation.
 
 **Large Tile Support**: When the GlobalTensor exceeds the UB tile capacity in rows and/or columns, the transfer is automatically chunked via 2D sliding — the same mechanism used by other PTO-COMM instructions.
 
@@ -43,7 +43,7 @@ Lowering introduces UB staging tile(s) for the GM→UB→GM data path; the C++ i
 
 - `engine`:
     - `CollEngine::AIV` (default)
-    - `CollEngine::CCU` (Ascend950, NPU_ARCH 3510 only)
+    - `CollEngine::CCU` (Ascend950 hardware, NPU_ARCH 3510; also supported in CPU_SIM)
 
 ## C++ Intrinsic
 
@@ -77,7 +77,7 @@ Use `<CollEngine::CCU>` with `CcuExecContext` for the asynchronous A5 overload. 
 
 - **CPU_SIM engine support**:
     - `CollEngine::AIV` is supported by the CPU implementation.
-    - CPU_SIM has no functional `CollEngine::CCU` path. Its deferred-fail overload rejects unsupported CCU calls at compile time; use the A5 NPU backend.
+    - With `CollEngine::CCU`, `HostManaged` uses pre-filled inputs and only the root calls. With `AivStored`, all ranks publish once, and the last publisher completes the gather into the root's destination. This applies to both buffering overloads; see the [CPU_SIM guide](../../coding/cpu_sim.md) for group and buffer lifetime requirements.
 - **Type constraints**:
     - `ParallelGroup::value_type::RawDType` must equal `GlobalDstData::RawDType`.
     - `TileData::DType` must equal `GlobalDstData::RawDType`.
@@ -87,7 +87,7 @@ Use `<CollEngine::CCU>` with `CcuExecContext` for the asynchronous A5 overload. 
     - `stagingTileData` (or `pingTile` / `pongTile`) must be pre-allocated in UB.
 - **ParallelGroup constraints**:
     - `parallelGroup.tensors[r]` must refer to rank `r`'s source buffer (remote GM as seen by the root).
-    - `parallelGroup.GetRootIdx()` identifies the calling NPU as the gather root.
+    - `parallelGroup.GetRootIdx()` identifies the gather root.
     - All source tensors are assumed to have the same shape and strides; behavior is undefined if they differ.
 - **Chunked mode constraints** (when source data exceeds a single UB tile):
     - If `TileData` has static `ValidRow`, `GetShape(DIM_3)` of each rank's source must be divisible by `ValidRow`. Use a Tile with `DYNAMIC` ValidRow for partial row support.
