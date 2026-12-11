@@ -20,6 +20,7 @@ A5 NPU 的 `TPipe` 控制通路支持 V2C 的 OR/AND 谓词归约与 C2V 标量�
 - Atlas A2系列产品：支持
 <!-- end id3 -->
 
+
 ## 简介
 
 从 `TPipe` FIFO中弹出消费者tile，用于Cube-Vector通信。

@@ -17,8 +17,7 @@ See LICENSE in the root of the software repository for the full text of the Lice
 namespace pto {
 template <typename T>
 constexpr bool is_textract_supported_type = std::disjunction_v<
-    std::is_same<T, int8_t>, std::is_same<T, uint8_t>, std::is_same<T, int16_t>, std::is_same<T, uint16_t>,
-    std::is_same<T, int32_t>, std::is_same<T, uint32_t>, std::is_same<T, float8_e4m3_t>, std::is_same<T, float8_e5m2_t>,
+    std::is_same<T, int8_t>, std::is_same<T, float8_e4m3_t>, std::is_same<T, float8_e5m2_t>,
     std::is_same<T, hifloat8_t>, std::is_same<T, half>, std::is_same<T, bfloat16_t>, std::is_same<T, float>,
     std::is_same<T, float4_e2m1x2_t>, std::is_same<T, float4_e1m2x2_t>>;
 
@@ -190,8 +189,8 @@ PTO_INTERNAL void TEXTRACT_TILE_IMPL(DstTileData& dst, SrcTileData& src, uint16_
                 (SrcTileData::Loc == TileType::Acc && DstTileData::Loc == TileType::Mat &&
                  std::is_same_v<typename SrcTileData::DType, int32_t> &&
                  std::is_same_v<typename DstTileData::DType, int32_t>),
-            "TExtract: Unsupported data type! Supported types: int8_t, uint8_t, int16_t, uint16_t, int32_t, uint32_t, \
-        hifloat8_t, fp8_e5m2_t, fp8_e4m3fn_t, half, bfloat16_t, float, float4_e2m1x2_t, float4_e1m2x2_t.");
+            "TExtract: Unsupported data type! Supported types: int8_t, hifloat8_t, fp8_e5m2_t, fp8_e4m3fn_t, \
+            half, bfloat16_t, float, float4_e2m1x2_t, float4_e1m2x2_t; int32_t for Acc-to-Mat.");
     }
     static_assert(
         (SrcTileData::Loc == TileType::Acc) ||

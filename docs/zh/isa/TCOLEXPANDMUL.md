@@ -12,6 +12,7 @@
 - Atlas A2系列产品：支持
 <!-- end id3 -->
 
+
 ## 指令示意图
 
 ![TCOLEXPANDMUL tile operation](../../figures/isa/TCOLEXPANDMUL.svg)
@@ -46,7 +47,6 @@ PTO_INST RecordEvent TCOLEXPANDMUL(TileDataDst &dst, TileDataSrc0 &src0, TileDat
 - Tile形状/布局约束（编译时）：`TileDataDst::isRowMajor`。
 - `src1` 预期提供**每列一个标量**（即，其有效形状必须覆盖 `C` 个值）。
 - 确切的布局/分形约束是目标特定的；参见 `include/pto/npu/*/TColExpand*.hpp` 下的后端头文件。
-
 ### 64位元素类型（Ascend 950PR/Ascend 950DT）
 
 `int64` / `uint64` 仅在Ascend 950PR/Ascend 950DT上支持。该架构没有原生的64位向量运算单元，指令通过一对32位寄存器（分别保存每个元素的低32位和高32位）模拟实现；每列标量操作数与全尺寸操作数使用相同的解交织布局读取。

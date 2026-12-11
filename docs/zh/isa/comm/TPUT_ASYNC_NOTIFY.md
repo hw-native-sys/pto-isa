@@ -12,6 +12,7 @@
 - Atlas A2系列产品：支持
 <!-- end id3 -->
 
+
 ## 简介
 
 `TPUT_ASYNC_NOTIFY` 是带通知的异步远程写原语。它先将非空payload从本地GM传输到远端GM，再更新一个

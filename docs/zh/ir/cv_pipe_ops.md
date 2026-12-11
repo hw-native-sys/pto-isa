@@ -742,7 +742,7 @@ func.func @vector_kernel(%gm_slot_buffer : !pto.ptr<f32>,
 
 ---
 
-### 本地 FIFO 形式：`reserve_buffer` / `import_reserved_buffer`（仅 Ascend 950PR&950DT系列产品）
+### 本格 FIFO 形：`reserve_buffer` / `import_reserved_buffer`（仅 Ascend 950PR&950DT系列产品）
 
 以下示例展示生产侧用 `import_reserved_buffer` 绑定消费侧 `reserve_buffer` 预留的同名 FIFO：
 
@@ -766,7 +766,7 @@ func.func @vector_kernel(%gm_slot_buffer : !pto.ptr<f32>,
     return
   }
 
-  // 消费侧（Vector）：用 reserve_buffer 预留本地 FIFO
+  // 消费侧（Vector）：用 reserve_buffer 预留本格 FIFO
   func.func @vector_kernel() attributes {pto.kernel_kind = #pto.kernel_kind<vector>} {
     %c0_i32 = arith.constant 0 : i32
     %c2v_local = pto.reserve_buffer {

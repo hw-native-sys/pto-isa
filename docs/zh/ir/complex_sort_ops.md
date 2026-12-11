@@ -7,7 +7,6 @@
 ```mlir
 pto.op ins(<src>, ... : <src_type>, ...) outs(<dst> : <dst_type>)
 ```
-
 ---
 
 ## 目录

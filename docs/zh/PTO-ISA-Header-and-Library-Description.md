@@ -1,6 +1,6 @@
 # 头文件和库文件说明
 
-## 接口分类
+#### 接口分类
 
 PTO 全称 Parallel Tile Operation，即并行 Tile 操作，是 Ascend CANN 定义的面向 Tile 编程的虚拟指令集架构。本仓在该架构下共提供 124 条 Tile 指令，其中包含一套片间通信扩展指令。这些指令覆盖逐元素计算、归约、广播、矩阵乘与 GEMV、数据搬运、类型转换、布局变换、排序、Union 计算等计算与变换场景，以及同步、资源配置等系统控制场景，可供上层框架、算子实现与编译工具链统一调用。
 
@@ -18,7 +18,7 @@ PTO 指令统一采用 Tile 块级抽象，命名风格为：指令类别前缀+
 
 ---
 
-## 调用接口依赖的头文件和库文件说明
+#### 调用接口依赖的头文件和库文件说明
 
 PTO 接口的头文件位于 CANN 安装目录下的 `<arch>-linux/include/` 子目录中，例如 `${INSTALL_DIR}/aarch64-linux/include/pto/pto-inst.hpp`。`${INSTALL_DIR}` 请替换为 CANN 软件安装后的存储路径，以 root 用户安装为例，默认路径为 `/usr/local/Ascend/cann`。各头文件的用途如下表所示。
 
