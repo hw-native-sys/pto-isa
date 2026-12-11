@@ -689,7 +689,7 @@ __tf__ PTO_INTERNAL void TExtractAccToVec(
     uint32_t srcOffset = SrcTileData::Rows * ACC_C0_SIZE * (indexCol / ACC_C0_SIZE) +
                          (indexRow * ACC_C0_SIZE + (indexCol % ACC_C0_SIZE));
 
-    validCol = (validCol + c0Size - 1) / c0Size * c0Size;
+    validRow = (validRow + c0Size - 1) / c0Size * c0Size;
     __cc__ srcType* srcData = (__cc__ srcType*)__cce_get_tile_ptr(src) + srcOffset;
     pto_copy_matrix_cc_to_ub(
         dstAddr, srcData, 0, validCol, validRow, dstStride, srcStride, 0, subBlockId, 0, 0, quantPre,

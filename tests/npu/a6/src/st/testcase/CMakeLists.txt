@@ -221,6 +221,7 @@ set(ALL_TESTCASES
     tmul
     tmula
     tor
+    tmov_acc2vec
     tpartargmax
     tpartargmin
     tpartmin

@@ -846,7 +846,7 @@ template <int32_t tilingKey>
 void LaunchTMOVAcc2VecNZ2ND(uint8_t* out, uint8_t* src0, uint8_t* src1, void* stream)
 {
     if constexpr (tilingKey == 1) {
-        RunTMOV<float, half, half, 60, 127, 120, 64, 128, 0, false, true><<<1, nullptr, stream>>>(
+        RunTMOV<float, half, half, 59, 127, 119, 64, 128, 0, false, true><<<1, nullptr, stream>>>(
             reinterpret_cast<float*>(out), reinterpret_cast<half*>(src0), reinterpret_cast<half*>(src1));
     } else if constexpr (tilingKey == 2) {
         RunTMOV<half, half, half, 110, 100, 80, 112, 80, 0, false, true><<<1, nullptr, stream>>>(
