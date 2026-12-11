@@ -12,7 +12,6 @@
 - Atlas A2系列产品：支持
 <!-- end id3 -->
 
-
 ## 指令示意图
 
 ![TXOR tile operation](../../figures/isa/TXOR.svg)

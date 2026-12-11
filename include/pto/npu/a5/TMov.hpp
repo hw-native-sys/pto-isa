@@ -21,9 +21,10 @@ template <typename T>
 PTO_INTERNAL constexpr bool IsTmovSupportedType()
 {
     return std::disjunction_v<
-        std::is_same<T, int8_t>, std::is_same<T, float8_e4m3_t>, std::is_same<T, float8_e5m2_t>,
-        std::is_same<T, hifloat8_t>, std::is_same<T, half>, std::is_same<T, bfloat16_t>, std::is_same<T, float>,
-        std::is_same<T, float4_e2m1x2_t>, std::is_same<T, float4_e1m2x2_t>>;
+        std::is_same<T, int8_t>, std::is_same<T, uint8_t>, std::is_same<T, int16_t>, std::is_same<T, uint16_t>,
+        std::is_same<T, int32_t>, std::is_same<T, uint32_t>, std::is_same<T, float8_e4m3_t>,
+        std::is_same<T, float8_e5m2_t>, std::is_same<T, hifloat8_t>, std::is_same<T, half>, std::is_same<T, bfloat16_t>,
+        std::is_same<T, float>, std::is_same<T, float4_e2m1x2_t>, std::is_same<T, float4_e1m2x2_t>>;
 }
 
 template <typename DstTileData, typename SrcTileData>
@@ -345,7 +346,8 @@ PTO_INTERNAL constexpr void CommonCheck()
 {
     static_assert(
         IsTmovSupportedType<typename DstTileData::DType>(),
-        "TMov: Unsupported data type! Supported types: int8_t, hifloat8_t, float8_e5m2_t, float8_e4m3_t, \
+        "TMov: Unsupported data type! Supported types: int8_t, uint8_t, int16_t, uint16_t, int32_t, uint32_t, \
+        hifloat8_t, float8_e5m2_t, float8_e4m3_t, \
             half, bfloat16_t, float, float4_e2m1x2_t, float4_e1m2x2_t");
     static_assert(
         std::is_same<typename DstTileData::DType, typename SrcTileData::DType>::value,

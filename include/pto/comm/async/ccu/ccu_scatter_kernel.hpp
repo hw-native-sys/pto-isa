@@ -33,7 +33,7 @@ public:
         if (!detail::ValidRootedArg(rankId_, rankSize_, rootId_)) {
             return HcclResult::HCCL_E_PARA;
         }
-        for (uint32_t slot = 0; slot < 2; ++slot) {
+        for (uint32_t slot = 0; slot < kCcuBufferSlots; ++slot) {
             srcSliceAddrs_[slot].reserve(rankSize_ - 1);
             dstAddrs_[slot].reserve(rankSize_ - 1);
             for (uint32_t i = 1; i < rankSize_; ++i) {
@@ -92,11 +92,11 @@ private:
     uint32_t rankSize_{1};
     uint32_t rootId_{0};
     CcuLoopGroupExecutor executor_;
-    std::array<std::vector<accu::LocalAddr>, 2> srcSliceAddrs_;
-    std::array<std::vector<accu::RemoteAddr>, 2> dstAddrs_;
-    std::array<accu::LocalAddr, 2> selfSrcAddrs_;
-    std::array<accu::LocalAddr, 2> selfDstAddrs_;
-    std::array<accu::Variable, 2> lengths_;
+    std::array<std::vector<accu::LocalAddr>, kCcuBufferSlots> srcSliceAddrs_;
+    std::array<std::vector<accu::RemoteAddr>, kCcuBufferSlots> dstAddrs_;
+    std::array<accu::LocalAddr, kCcuBufferSlots> selfSrcAddrs_;
+    std::array<accu::LocalAddr, kCcuBufferSlots> selfDstAddrs_;
+    std::array<accu::Variable, kCcuBufferSlots> lengths_;
 };
 
 } // namespace pto::comm::ccu

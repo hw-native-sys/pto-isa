@@ -15,7 +15,6 @@
 - Ascend 960系列产品：支持
 <!-- end id4 -->
 
-
 ## 指令示意图
 
 > 仓库未提供 `SYNCALL.svg`。`SYNCALL` 是**跨核控制面**原语，不描述单Tile上的数据变换，语义为「全体参与者在同一点汇合后再前进」。
@@ -34,16 +33,12 @@ flowchart TB
   end
 ```
 
-
-
 ## 简介
 
 `SYNCALL` 是跨核同步屏障。两个模板参数各自独立：
 
 - `SyncCoreType` 选参与者集合：**AIVOnly**（默认）、**AICOnly**、**Mix**（AIC+AIV）。
 - `SyncAllMode` 选实现路径：**Hard**（FFTS硬件旗标，无workspace重载）、**Soft**（GM共享原子计数器，带workspace重载）。
-
-
 
 ## 数学语义
 
@@ -64,8 +59,6 @@ template <SyncAllMode Mode, SyncCoreType CoreType = SyncCoreType::AIVOnly, typen
 PTO_INST void SYNCALL(GlobalData &gmWorkspace, int32_t usedCores = 0);
 ```
 
-
-
 ## 参数
 
 - `gmWorkspace`：Soft模式使用的一块GM缓冲，类型为 `GlobalTensor<int32_t, pto::Shape<>, pto::Stride<>>`。指令只用它的**首个int32**作为全体参与者共享的到达计数器，因此分配一条cache line即可，且**首次使用前必须清零**。
@@ -85,11 +78,7 @@ PTO_INST void SYNCALL(GlobalData &gmWorkspace, int32_t usedCores = 0);
 - auto构建路径（`__PTO_AUTO__`）下 `SYNCALL` 为no-op，真实同步只在manual kernel中发生。
 - CPU_SIM 中所有 `SYNCALL` 重载当前都是兼容性空操作（包括 Soft 模式），不会同步由 `LaunchKernelMultiCore` 启动的工作线程。
 
-
-
 ## 示例
-
-
 
 ### 硬件模式
 

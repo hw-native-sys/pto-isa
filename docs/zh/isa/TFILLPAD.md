@@ -12,7 +12,6 @@
 - Atlas A2系列产品：支持
 <!-- end id3 -->
 
-
 ## 指令示意图
 
 ![TFILLPAD tile operation](../../figures/isa/TFILLPAD.svg)
@@ -69,7 +68,7 @@ PTO_INST RecordEvent TFILLPAD(DstTileData &dst, SrcTileData &src, WaitEvents &..
 | DType | Zero | Min | Max | 说明 |
 | --- | --- | --- | --- | --- |
 | `float` / `half` / `bfloat16_t` | `0` | `-inf` | `+inf` | IEEE inf |
-| 整型类型 | `0` | 类型最小值 | 类型最大值 | |
+| 整数类型 | `0` | 类型最小值 | 类型最大值 | |
 | `float8_e4m3_t` | `0x00` | `0xFE` | `0x7E` | 无 inf；取有限最大/最小值 |
 | `float8_e5m2_t` | `0x00` | `0xFC` | `0x7C` | `±inf` |
 | `hifloat8_t` | `0x00` | `0xEF` | `0x6F` | HiF8 `±inf`（`S1101111`） |

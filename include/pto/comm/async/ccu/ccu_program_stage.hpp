@@ -214,6 +214,14 @@ private:
         }
         sv.groupPreSynced = ((fixedRootStages_ >> stageIdx) & 1u) != 0;
 
+        InitializeStageOperands(sv, stageIdx);
+
+        loadStageArgs(sv, stageIdx);
+        return stageIdx;
+    }
+
+    void InitializeStageOperands(CcuStageRuntimeVars& sv, size_t stageIdx)
+    {
         sv.input.reserve(rankSize_);
         sv.output.reserve(rankSize_);
         sv.token.reserve(rankSize_);
@@ -229,9 +237,6 @@ private:
                 sv.gateEvent.emplace();
             }
         }
-
-        loadStageArgs(sv, stageIdx);
-        return stageIdx;
     }
 
     template <typename Arg>

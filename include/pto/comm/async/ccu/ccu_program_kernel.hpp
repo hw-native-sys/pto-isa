@@ -150,18 +150,12 @@ struct CcuBuiltFusedMicrocode {
     }
 };
 
-template <typename Program>
-inline CcuResult BuildTypedFusedCcuMicrocode(
-    HcclComm comm, const CcuFusionConfig& config, const Program& program, CcuBuiltFusedMicrocode* outBuilt,
-    const char* kernelName)
-{
-    if (outBuilt == nullptr) {
-        return CcuResult::CCU_E_PTR;
-    }
-    *outBuilt = CcuBuiltFusedMicrocode{};
+namespace detail {
 
-    CcuInsHandle ccuIns = config.WorkItemPolicy().instance;
-    uint32_t dieId = config.WorkItemPolicy().dieId;
+template <typename Program>
+inline CcuResult ResolveTypedFusionInstance(
+    HcclComm comm, const CcuFusionConfig& config, const Program& program, CcuInsHandle& ccuIns, uint32_t& dieId)
+{
     if (ccuIns == 0) {
         std::optional<uint32_t> channelDie;
         auto status = QueryCcuChannelsDie(config.Channels(), channelDie);
@@ -185,10 +179,14 @@ inline CcuResult BuildTypedFusedCcuMicrocode(
             return status;
         }
     }
-    if (dieId > std::numeric_limits<uint8_t>::max()) {
-        return CcuResult::CCU_E_PARA;
-    }
-    auto& entryHandle = detail::FusionEntryGateSlot<Program>();
+    return CcuResult::CCU_SUCCESS;
+}
+
+template <typename Program>
+inline CcuResult PrepareTypedFusionEntry(
+    const CcuFusionConfig& config, const Program& program, CcuInsHandle ccuIns, uint32_t dieId,
+    CcuBuiltFusedMicrocode* outBuilt, CcuEventHandle& entryHandle)
+{
     entryHandle = 0;
     auto cret = HcommCcuEventAlloc(ccuIns, static_cast<uint8_t>(dieId), 1, &entryHandle);
     if (cret != CcuResult::CCU_SUCCESS || entryHandle == 0) {
@@ -208,6 +206,35 @@ inline CcuResult BuildTypedFusedCcuMicrocode(
     detail::FusionConfigSlot<Program>() = std::optional<CcuFusionConfig>(config);
     detail::FusionProgramSlot<Program>() = program;
 
+    return CcuResult::CCU_SUCCESS;
+}
+
+} // namespace detail
+
+template <typename Program>
+inline CcuResult BuildTypedFusedCcuMicrocode(
+    HcclComm comm, const CcuFusionConfig& config, const Program& program, CcuBuiltFusedMicrocode* outBuilt,
+    const char* kernelName)
+{
+    if (outBuilt == nullptr) {
+        return CcuResult::CCU_E_PTR;
+    }
+    *outBuilt = CcuBuiltFusedMicrocode{};
+
+    CcuInsHandle ccuIns = config.WorkItemPolicy().instance;
+    uint32_t dieId = config.WorkItemPolicy().dieId;
+    auto status = detail::ResolveTypedFusionInstance(comm, config, program, ccuIns, dieId);
+    if (status != CcuResult::CCU_SUCCESS) {
+        return status;
+    }
+    if (dieId > std::numeric_limits<uint8_t>::max()) {
+        return CcuResult::CCU_E_PARA;
+    }
+    auto& entryHandle = detail::FusionEntryGateSlot<Program>();
+    auto cret = detail::PrepareTypedFusionEntry(config, program, ccuIns, dieId, outBuilt, entryHandle);
+    if (cret != CcuResult::CCU_SUCCESS) {
+        return cret;
+    }
     cret = HcommCcuKernelRegisterStart(ccuIns);
     if (cret != CcuResult::CCU_SUCCESS) {
         std::fprintf(stderr, "[CCU_FUSION] HcommCcuKernelRegisterStart failed: %d\n", static_cast<int>(cret));
@@ -421,7 +448,9 @@ public:
         }
 
         std::vector<uint64_t> args;
-        args.reserve((2 * kStageCount + 1) * config.RankSize() + 2);
+        constexpr int kStageAddressArrays = 2;
+        constexpr int kTaskControlWords = 2;
+        args.reserve((kStageAddressArrays * kStageCount + 1) * config.RankSize() + kTaskControlWords);
         CcuResult ret = PackStages(registered, taskArgs, rowsVA, args);
         if (ret != CcuResult::CCU_SUCCESS) {
             return ret;

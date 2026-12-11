@@ -285,6 +285,30 @@ PTO_INTERNAL void CheckSdmaSimtSqeLayout()
     }
 }
 
+PTO_INTERNAL void LaunchSdmaDataSqesSimt(
+    __gm__ BatchWriteChannelInfo* channels, __gm__ uint8_t* recvBuffer, __gm__ uint8_t* sendBuffer, uint64_t opcode,
+    const SdmaConfig& config, __ubuf__ uint32_t* packedTailHead, uint64_t sqBase, uint32_t streamId, uint32_t depth,
+    uint32_t depthMask, uint32_t tail0, uint32_t head, uint32_t syncId)
+{
+    uint32_t warps = (config.iter_num + kSdmaSimtWarpSize - 1U) / kSdmaSimtWarpSize;
+    if (warps < 1U) {
+        warps = 1U;
+    }
+    if (warps > kSdmaSimtMaxWarps) {
+        warps = kSdmaSimtMaxWarps;
+    }
+    const uint32_t totalThreads = warps * kSdmaSimtWarpSize;
+    __gm__ uint8_t* sendBase = sendBuffer + config.comm_block_offset;
+    __gm__ uint8_t* recvBase = recvBuffer + config.comm_block_offset;
+    cce::async_invoke<SdmaSimtStoreDataSqesKernel>(
+        cce::dim3{kSdmaSimtWarpSize, warps}, channels, sendBase, recvBase, packedTailHead, sqBase, streamId, depth,
+        depthMask, tail0, head, opcode, config.block_bytes, config.per_core_bytes, config.iter_num, config.queue_num,
+        totalThreads);
+    // PIPE_V->PIPE_S does not alias the MTE3->PIPE_S doorbell that reuses syncId.
+    set_flag(PIPE_V, PIPE_S, syncId);
+    wait_flag(PIPE_V, PIPE_S, syncId);
+}
+
 // Returns false when the SIMT path cannot represent this post. The caller then writes SQEs in scalar code.
 PTO_INTERNAL bool StoreSdmaDataSqesSimt(
     __gm__ BatchWriteChannelInfo* channels, __gm__ uint8_t* recvBuffer, __gm__ uint8_t* sendBuffer, uint64_t opcode,
@@ -329,26 +353,23 @@ PTO_INTERNAL bool StoreSdmaDataSqesSimt(
         pipe_barrier(PIPE_ALL);
     }
 
-    uint32_t warps = (config.iter_num + kSdmaSimtWarpSize - 1U) / kSdmaSimtWarpSize;
-    if (warps < 1U) {
-        warps = 1U;
-    }
-    if (warps > kSdmaSimtMaxWarps) {
-        warps = kSdmaSimtMaxWarps;
-    }
-    const uint32_t totalThreads = warps * kSdmaSimtWarpSize;
-    __gm__ uint8_t* sendBase = sendBuffer + config.comm_block_offset;
-    __gm__ uint8_t* recvBase = recvBuffer + config.comm_block_offset;
-    cce::async_invoke<SdmaSimtStoreDataSqesKernel>(
-        cce::dim3{kSdmaSimtWarpSize, warps}, channels, sendBase, recvBase, packedTailHead, sqBase, streamId, depth,
-        depthMask, tail0, head, opcode, config.block_bytes, config.per_core_bytes, config.iter_num, config.queue_num,
-        totalThreads);
-    // PIPE_V->PIPE_S does not alias the MTE3->PIPE_S doorbell that reuses syncId.
-    set_flag(PIPE_V, PIPE_S, syncId);
-    wait_flag(PIPE_V, PIPE_S, syncId);
+    LaunchSdmaDataSqesSimt(
+        channels, recvBuffer, sendBuffer, opcode, config, packedTailHead, sqBase, streamId, depth, depthMask, tail0,
+        head, syncId);
     return true;
 }
 #endif
+
+PTO_INTERNAL void FillSdmaMemcpySqeAddresses(__gm__ BatchWriteItem* sqe, __gm__ uint8_t* src, __gm__ uint8_t* dst)
+{
+    uint64_t src_addr = reinterpret_cast<uint64_t>(src);
+    uint64_t dst_addr = reinterpret_cast<uint64_t>(dst);
+
+    sqe->srcAddrLow = static_cast<uint32_t>(src_addr & 0xFFFFFFFFULL);
+    sqe->srcAddrHigh = static_cast<uint32_t>((src_addr >> 32U) & 0xFFFFFFFFULL);
+    sqe->dstAddrLow = static_cast<uint32_t>(dst_addr & 0xFFFFFFFFULL);
+    sqe->dstAddrHigh = static_cast<uint32_t>((dst_addr >> 32U) & 0xFFFFFFFFULL);
+}
 
 PTO_INTERNAL void AddOneMemcpySqe(
     __gm__ BatchWriteChannelInfo* channelInfo, __gm__ uint8_t* src, __gm__ uint8_t* dst, uint64_t opcode,
@@ -371,13 +392,7 @@ PTO_INTERNAL void AddOneMemcpySqe(
     sqe->dns = 1U;
     sqe->lengthMove = length;
 
-    uint64_t src_addr = reinterpret_cast<uint64_t>(src);
-    uint64_t dst_addr = reinterpret_cast<uint64_t>(dst);
-
-    sqe->srcAddrLow = static_cast<uint32_t>(src_addr & 0xFFFFFFFFULL);
-    sqe->srcAddrHigh = static_cast<uint32_t>((src_addr >> 32U) & 0xFFFFFFFFULL);
-    sqe->dstAddrLow = static_cast<uint32_t>(dst_addr & 0xFFFFFFFFULL);
-    sqe->dstAddrHigh = static_cast<uint32_t>((dst_addr >> 32U) & 0xFFFFFFFFULL);
+    FillSdmaMemcpySqeAddresses(sqe, src, dst);
 #else
     sqe->type = RT_STARS_SQE_TYPE_SDMA;
     sqe->blockDim = 0;
@@ -396,13 +411,7 @@ PTO_INTERNAL void AddOneMemcpySqe(
     sqe->mpam = 0;
     sqe->length = length;
 
-    uint64_t src_addr = reinterpret_cast<uint64_t>(src);
-    uint64_t dst_addr = reinterpret_cast<uint64_t>(dst);
-
-    sqe->srcAddrLow = static_cast<uint32_t>(src_addr & 0xFFFFFFFFULL);
-    sqe->srcAddrHigh = static_cast<uint32_t>((src_addr >> 32U) & 0xFFFFFFFFULL);
-    sqe->dstAddrLow = static_cast<uint32_t>(dst_addr & 0xFFFFFFFFULL);
-    sqe->dstAddrHigh = static_cast<uint32_t>((dst_addr >> 32U) & 0xFFFFFFFFULL);
+    FillSdmaMemcpySqeAddresses(sqe, src, dst);
     sqe->linkType = static_cast<uint8_t>(255U);
 #endif
 }

@@ -12,8 +12,6 @@
 - Atlas A2系列产品：支持
 <!-- end id3 -->
 
-
-
 ## 指令示意图
 
 ![TLOAD tile operation](../../figures/isa/TLOAD.svg)
@@ -138,7 +136,7 @@ A5 上表内取值均透传给 DMA。CPU / costmodel 接受该模板并忽略。
     - 在上述 A5 扩张路径中，`TLOAD` 只写源数据覆盖的位置；stride 扩张产生的空洞不会被写入，
       也不会被自动清零。若后续计算要求空洞为 0，须先初始化目的 ConvTile 所在存储。
       `strideH` / `strideW` 均为 1 时不启用扩张摆放，保持既有加载语义。
-    - `TileType::Mat` 加载还处理mx格式的加载，包括 `MX_A_ZZ/MX_A_ND/MX_A_DN` 到ZZ（用于scalarA）和 `MX_B_NN/MX_B_ND/MX_B_DN` 到NN（用于scalarB）。
+    - `TileType::Mat` 加载还处理mx格式，包括 `MX_A_ZZ/MX_A_ND/MX_A_DN` 到ZZ（用于scalarA）和 `MX_B_NN/MX_B_ND/MX_B_DN` 到NN（用于scalarB）。
     - 对于 `MX_A_ZZ/MX_B_NN`：`(GlobalData::staticShape[3] == 16 || GlobalData::staticShape[3] == -1)` 且 `(GlobalData::staticShape[4] == 2 || GlobalData::staticShape[4] == -1)`。
     - 对于 `MX_A_ND/MX_A_DN/MX_B_ND/MX_B_DN`：`(GlobalData::staticShape[0] == 1 || GlobalData::staticShape[0] == -1)` 且 `(GlobalData::staticShape[1] == 1 || GlobalData::staticShape[1] == -1)` 且 `(GlobalData::staticShape[4] == 2 || GlobalData::staticShape[4] == -1)`。
     - 对于scaleA，`dst.GetValidCol() % 2 == 0`。
@@ -258,7 +256,7 @@ ptoas 生成的 C++ 调用这些模板时遵循相同行为。
 `NDEBUG` 不控制它。调试断言与原生/回退路径选择相互独立，未定义 `_DEBUG` 时回退判断仍然生效，
 编译期断言也仍然有效。发布构建的调用者同样必须满足接口约束。
 
-各后端注册用例见[步长 ST 覆盖说明](../../../tests/npu/a2a3/src/st/testcase/tload_large_stride/README.md)。
+各后端注册用例见[步长 ST 覆盖说明](../../../tests/npu/a2a3/src/st/testcase/tload_large_stride/README_en.md)。
 
 ## 示例
 

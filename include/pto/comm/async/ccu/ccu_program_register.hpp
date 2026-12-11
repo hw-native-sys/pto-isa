@@ -132,130 +132,21 @@ public:
         }
 
         CcuWorkItemPolicy policy{};
-        const auto planForDie = [&](uint32_t candidate, bool queryOnly) {
-            const auto bound = BindActiveCcuInstance(device.Comm(), candidate);
-            // A dry query can still detect channel placement without a primary MS budget.
-            if (bound != CcuResult::CCU_SUCCESS && !(queryOnly && bound == CcuResult::CCU_E_UNAVAIL)) {
-                return bound;
-            }
-            return entry.PlanStages(rankId, rankSize, candidate, policy);
-        };
-        const auto queryResources = [&](uint32_t candidate) {
-            const auto planned = planForDie(candidate, true);
-            if (planned != CcuResult::CCU_SUCCESS) {
-                return planned;
-            }
-            const CcuFusionConfig config(rankId, rankSize, device.Channels(), entry.chunk_, policy);
-            const bool indirect = rankSize * entry.LaunchArrayCount() + (args.useMappedXN ? 1 : 2) > kCcuMaxTaskArgs;
-            return Fusion::FromKernelArgs(config, kernelArgs).QueryResources(candidate, args.useMappedXN, indirect);
-        };
-
-        uint32_t die = 0;
-        auto status = detail::ResolveCcuKernelDie(device.ChannelDie(), queryResources, die);
-        if (status == CcuResult::CCU_SUCCESS) {
-            status = planForDie(die, false);
-        }
-        if (status != CcuResult::CCU_SUCCESS) {
-            std::fprintf(
-                stderr, "[CCU program] failed to plan kernel %s on die %u: %d\n", Program::kKernelName, die,
-                static_cast<int>(status));
+        if (!PlanRegistration(entry, device, args, rankId, rankSize, kernelArgs, policy)) {
             return std::nullopt;
         }
-        std::fprintf(stderr, "[CCU] register die=%u kernel=%s\n", die, Program::kKernelName);
-        const uint32_t peerWords = rankSize * entry.LaunchArrayCount();
+        const uint32_t peerWords =
+            rankSize * detail::CcuProgramLaunchArrayCount<Program>(entry.msEdges_, entry.routedStages_);
         const uint32_t controlWords = args.useMappedXN ? 1 : 2;
         const bool indirect = peerWords + controlWords > kCcuMaxTaskArgs;
         const uint32_t expected = (indirect ? 1 : peerWords) + controlWords;
         CcuProgramState state{};
-        if (!device.Alloc(sizeof(state), entry.stateVA_) ||
-            (indirect && !device.Alloc(uint64_t{peerWords} * sizeof(uint64_t), policy.launchArgsVA)) ||
-            (!Program::kCompact && Program::kViewCount != 0 &&
-             !device.Alloc(sizeof(CcuProgramViewState) * Program::kViewCount, state.viewsVA)) ||
-            (!args.useMappedXN && !device.Alloc(uint64_t{policy.descriptorStride} * args.maxRequests, state.rowsVA)) ||
-            !device.CreateStream(entry.stream_)) {
+        if (!AllocateProgramState(entry, device, args, rankSize, peerWords, indirect, policy, state)) {
             return std::nullopt;
-        }
-        if (policy.routedStages != 0 &&
-            (!device.MemToken(
-                 state.rowsVA, uint64_t{policy.descriptorStride} * args.maxRequests, policy.routedRowToken) ||
-             !device.Alloc(sizeof(CcuP2pPeerWindows) * rankSize, state.peersVA) ||
-             !device.Alloc(sizeof(uint64_t) * uint64_t{args.maxRequests}, state.completedVA))) {
-            return std::nullopt;
-        }
-        if (!device.ReserveNotifyIndex(policy.notifyIndex)) {
-            std::fprintf(stderr, "[CCU program] no unreserved channel notify slots\n");
-            return std::nullopt;
-        }
-        status = device.ReserveProgramInstance(policy.notifyIndex, policy.dieId, policy.instance);
-        if (status != CcuResult::CCU_SUCCESS) {
-            std::fprintf(stderr, "[CCU program] separate mission reservation failed: %d\n", static_cast<int>(status));
-            return std::nullopt;
-        }
-        if (args.useMappedXN) {
-            if (HcommCcuVariableAlloc(
-                    policy.instance, static_cast<uint8_t>(policy.dieId), kCcuProgramWords, &policy.parameterXN) !=
-                CcuResult::CCU_SUCCESS) {
-                std::fprintf(stderr, "[CCU program] failed to reserve mapped XN parameters\n");
-                return std::nullopt;
-            }
-            for (uint32_t i = 0; i < kCcuProgramWords; ++i) {
-                if (HcommCcuVariableGetAddr(policy.parameterXN, i, &state.parameterXN[i]) != CcuResult::CCU_SUCCESS ||
-                    state.parameterXN[i] == 0) {
-                    std::fprintf(stderr, "[CCU program] failed to map XN parameter %u\n", i);
-                    return std::nullopt;
-                }
-            }
         }
         const CcuFusionConfig config(rankId, rankSize, device.Channels(), entry.chunk_, policy);
-        entry.fusion_.emplace(Fusion::FromKernelArgs(config, kernelArgs));
-        if (entry.fusion_->Register(device.Comm(), &entry.registered_, Program::kKernelName) !=
-            CcuResult::CCU_SUCCESS) {
+        if (!RegisterProgramState(entry, device, args, rankId, rankSize, kernelArgs, config, policy, expected, state)) {
             return std::nullopt;
-        }
-        uint32_t argCount = 0;
-        if (HcommCcuGetTaskArgsNum(entry.registered_.Handle(), &argCount) != CcuResult::CCU_SUCCESS ||
-            argCount != expected) {
-            std::fprintf(stderr, "[CCU program] task arguments: actual=%u expected=%u\n", argCount, expected);
-            return std::nullopt;
-        }
-        if (HcclThreadAcquireWithStream(device.Comm(), COMM_ENGINE_CCU, entry.stream_, 1, &entry.thread_) !=
-            HCCL_SUCCESS) {
-            return std::nullopt;
-        }
-
-        const auto& gate = entry.registered_.EntryGate();
-        state.entryVA = gate.mmioAddr;
-        state.gateMask = gate.mask;
-        state.payloadCapacity = args.maxPayloadBytes;
-        state.rankId = rankId;
-        state.rankSize = rankSize;
-        state.loopCount = entry.chunk_.parallelChunks;
-        state.chunkBytes = entry.chunk_.chunkBytes;
-        state.requiresFullChunk = RequiresFullChunk(entry.chunk_);
-        if (policy.routedStages == 0) {
-            state.completedVA = CompletionVA(entry.stateVA_);
-        }
-        state.routedStages = policy.routedStages;
-        state.viewCount = Program::kViewCount;
-        state.stageCount = Fusion::kStageCount;
-        if constexpr (
-            Fusion::kStageCount == 1 && Program::kViewCount == 2 && Program::kTemporaryCount == 0 &&
-            !Program::kCompact && Program::kStages[0].input == 0 && Program::kStages[0].output == 1) {
-            state.singleOp = static_cast<uint32_t>(Program::kStages[0].op);
-            // Publish the Device ReduceOp value.
-            switch (Program::kStages[0].reduceOp) {
-                case HCCL_REDUCE_SUM:
-                    state.reduceOp = 0;
-                    break;
-                case HCCL_REDUCE_MAX:
-                    state.reduceOp = 1;
-                    break;
-                case HCCL_REDUCE_MIN:
-                    state.reduceOp = 2;
-                    break;
-                default:
-                    break;
-            }
         }
         if (aclrtMemcpy(
                 reinterpret_cast<void*>(entry.stateVA_), sizeof(state), &state, sizeof(state),
@@ -272,20 +163,9 @@ public:
     // Serialize host Launch/Synchronize calls on each registered program.
     CcuResult Launch(const LaunchArgs& args, uint64_t payloadBytes = 0, CcuGateDescriptor* trigger = nullptr)
     {
-        if (launchFailed_) {
-            return CcuResult::CCU_E_INTERNAL;
-        }
-        if (active_) {
-            return CcuResult::CCU_E_DRV_BUSY;
-        }
-        if (!registered_.Valid() || args.workItemCount == 0 || args.workItemCount > maxRequests_ ||
-            (Program::kViewCount != 0 && args.tokens == nullptr)) {
-            return CcuResult::CCU_E_PARA;
-        }
-        if ((trigger == nullptr && DataType != HCCL_DATA_TYPE_FP16) ||
-            (trigger != nullptr && (Program::kCompact || Fusion::kStageCount != 1 || routedStages_ != 0 ||
-                                    args.workItemCount != 1 || payloadBytes == 0 || payloadBytes > maxPayloadBytes_))) {
-            return CcuResult::CCU_E_PARA;
+        const auto status = ValidateLaunch(args, payloadBytes, trigger);
+        if (status != CcuResult::CCU_SUCCESS) {
+            return status;
         }
         std::array<CcuProgramBuffer, kBufferCount> buffers{};
         if constexpr (Program::kCompact) {
@@ -311,11 +191,174 @@ public:
             if (typeSize == 0 || payloadBytes % typeSize != 0) {
                 return CcuResult::CCU_E_PARA;
             }
-            const auto prep = detail::PrepareCcuGateWorkItem(rowsVA_, payloadBytes, chunk_, RequiresFullChunk(chunk_));
+            const auto prep = detail::PrepareCcuGateWorkItem(
+                rowsVA_, payloadBytes, chunk_, detail::RequiresFullCcuProgramChunk<Program>(chunk_));
             if (prep != CcuResult::CCU_SUCCESS) {
                 return prep;
             }
         }
+        return LaunchTasks(args, buffers, tasks, trigger);
+    }
+
+private:
+    static bool PlanRegistration(
+        CcuRegisteredProgram& entry, CcuDevice& device, const CcuRegisterArgs& args, uint32_t rankId, uint32_t rankSize,
+        const std::array<CcuKernelArg, Fusion::kStageCount>& kernelArgs, CcuWorkItemPolicy& policy)
+    {
+        const auto planForDie = [&](uint32_t candidate, bool queryOnly) {
+            const auto bound = BindActiveCcuInstance(device.Comm(), candidate);
+            // A dry query can still detect channel placement without a primary MS budget.
+            if (bound != CcuResult::CCU_SUCCESS && !(queryOnly && bound == CcuResult::CCU_E_UNAVAIL)) {
+                return bound;
+            }
+            return entry.PlanStages(rankId, rankSize, candidate, policy);
+        };
+        const auto queryResources = [&](uint32_t candidate) {
+            const auto planned = planForDie(candidate, true);
+            if (planned != CcuResult::CCU_SUCCESS) {
+                return planned;
+            }
+            const CcuFusionConfig config(rankId, rankSize, device.Channels(), entry.chunk_, policy);
+            const bool indirect =
+                rankSize * detail::CcuProgramLaunchArrayCount<Program>(entry.msEdges_, entry.routedStages_) +
+                    (args.useMappedXN ? 1 : 2) >
+                kCcuMaxTaskArgs;
+            return Fusion::FromKernelArgs(config, kernelArgs).QueryResources(candidate, args.useMappedXN, indirect);
+        };
+
+        uint32_t die = 0;
+        auto status = detail::ResolveCcuKernelDie(device.ChannelDie(), queryResources, die);
+        if (status == CcuResult::CCU_SUCCESS) {
+            status = planForDie(die, false);
+        }
+        if (status != CcuResult::CCU_SUCCESS) {
+            std::fprintf(
+                stderr, "[CCU program] failed to plan kernel %s on die %u: %d\n", Program::kKernelName, die,
+                static_cast<int>(status));
+            return false;
+        }
+        std::fprintf(stderr, "[CCU] register die=%u kernel=%s\n", die, Program::kKernelName);
+        return true;
+    }
+
+    static bool AllocateProgramState(
+        CcuRegisteredProgram& entry, CcuDevice& device, const CcuRegisterArgs& args, uint32_t rankSize,
+        uint32_t peerWords, bool indirect, CcuWorkItemPolicy& policy, CcuProgramState& state)
+    {
+        if (!device.Alloc(sizeof(state), entry.stateVA_) ||
+            (indirect && !device.Alloc(uint64_t{peerWords} * sizeof(uint64_t), policy.launchArgsVA)) ||
+            (!Program::kCompact && Program::kViewCount != 0 &&
+             !device.Alloc(sizeof(CcuProgramViewState) * Program::kViewCount, state.viewsVA)) ||
+            (!args.useMappedXN && !device.Alloc(uint64_t{policy.descriptorStride} * args.maxRequests, state.rowsVA)) ||
+            !device.CreateStream(entry.stream_)) {
+            return false;
+        }
+        if (policy.routedStages != 0 &&
+            (!device.MemToken(
+                 state.rowsVA, uint64_t{policy.descriptorStride} * args.maxRequests, policy.routedRowToken) ||
+             !device.Alloc(sizeof(CcuP2pPeerWindows) * rankSize, state.peersVA) ||
+             !device.Alloc(sizeof(uint64_t) * uint64_t{args.maxRequests}, state.completedVA))) {
+            return false;
+        }
+        if (!device.ReserveNotifyIndex(policy.notifyIndex)) {
+            std::fprintf(stderr, "[CCU program] no unreserved channel notify slots\n");
+            return false;
+        }
+        auto status = device.ReserveProgramInstance(policy.notifyIndex, policy.dieId, policy.instance);
+        if (status != CcuResult::CCU_SUCCESS) {
+            std::fprintf(stderr, "[CCU program] separate mission reservation failed: %d\n", static_cast<int>(status));
+            return false;
+        }
+        if (!AllocateMappedParameters(args, policy, state)) {
+            return false;
+        }
+        return true;
+    }
+
+    static bool AllocateMappedParameters(const CcuRegisterArgs& args, CcuWorkItemPolicy& policy, CcuProgramState& state)
+    {
+        if (args.useMappedXN) {
+            if (HcommCcuVariableAlloc(
+                    policy.instance, static_cast<uint8_t>(policy.dieId), kCcuProgramWords, &policy.parameterXN) !=
+                CcuResult::CCU_SUCCESS) {
+                std::fprintf(stderr, "[CCU program] failed to reserve mapped XN parameters\n");
+                return false;
+            }
+            for (uint32_t i = 0; i < kCcuProgramWords; ++i) {
+                if (HcommCcuVariableGetAddr(policy.parameterXN, i, &state.parameterXN[i]) != CcuResult::CCU_SUCCESS ||
+                    state.parameterXN[i] == 0) {
+                    std::fprintf(stderr, "[CCU program] failed to map XN parameter %u\n", i);
+                    return false;
+                }
+            }
+        }
+        return true;
+    }
+
+    static bool RegisterProgramState(
+        CcuRegisteredProgram& entry, CcuDevice& device, const CcuRegisterArgs& args, uint32_t rankId, uint32_t rankSize,
+        const std::array<CcuKernelArg, Fusion::kStageCount>& kernelArgs, const CcuFusionConfig& config,
+        CcuWorkItemPolicy& policy, uint32_t expected, CcuProgramState& state)
+    {
+        entry.fusion_.emplace(Fusion::FromKernelArgs(config, kernelArgs));
+        if (entry.fusion_->Register(device.Comm(), &entry.registered_, Program::kKernelName) !=
+            CcuResult::CCU_SUCCESS) {
+            return false;
+        }
+        uint32_t argCount = 0;
+        if (HcommCcuGetTaskArgsNum(entry.registered_.Handle(), &argCount) != CcuResult::CCU_SUCCESS ||
+            argCount != expected) {
+            std::fprintf(stderr, "[CCU program] task arguments: actual=%u expected=%u\n", argCount, expected);
+            return false;
+        }
+        if (HcclThreadAcquireWithStream(device.Comm(), COMM_ENGINE_CCU, entry.stream_, 1, &entry.thread_) !=
+            HCCL_SUCCESS) {
+            return false;
+        }
+
+        const auto& gate = entry.registered_.EntryGate();
+        state.entryVA = gate.mmioAddr;
+        state.gateMask = gate.mask;
+        state.payloadCapacity = args.maxPayloadBytes;
+        state.rankId = rankId;
+        state.rankSize = rankSize;
+        state.loopCount = entry.chunk_.parallelChunks;
+        state.chunkBytes = entry.chunk_.chunkBytes;
+        state.requiresFullChunk = detail::RequiresFullCcuProgramChunk<Program>(entry.chunk_);
+        if (policy.routedStages == 0) {
+            state.completedVA = CompletionVA(entry.stateVA_);
+        }
+        state.routedStages = policy.routedStages;
+        state.viewCount = Program::kViewCount;
+        state.stageCount = Fusion::kStageCount;
+        detail::ConfigureCcuProgramSingleOp<Program>(state);
+        return true;
+    }
+
+    CcuResult ValidateLaunch(const LaunchArgs& args, uint64_t payloadBytes, CcuGateDescriptor* trigger) const
+    {
+        if (launchFailed_) {
+            return CcuResult::CCU_E_INTERNAL;
+        }
+        if (active_) {
+            return CcuResult::CCU_E_DRV_BUSY;
+        }
+        if (!registered_.Valid() || args.workItemCount == 0 || args.workItemCount > maxRequests_ ||
+            (Program::kViewCount != 0 && args.tokens == nullptr)) {
+            return CcuResult::CCU_E_PARA;
+        }
+        if ((trigger == nullptr && DataType != HCCL_DATA_TYPE_FP16) ||
+            (trigger != nullptr && (Program::kCompact || Fusion::kStageCount != 1 || routedStages_ != 0 ||
+                                    args.workItemCount != 1 || payloadBytes == 0 || payloadBytes > maxPayloadBytes_))) {
+            return CcuResult::CCU_E_PARA;
+        }
+        return CcuResult::CCU_SUCCESS;
+    }
+
+    CcuResult LaunchTasks(
+        const LaunchArgs& args, std::array<CcuProgramBuffer, kBufferCount>& buffers,
+        std::array<CcuStageTaskArg, Fusion::kStageCount>& tasks, CcuGateDescriptor* trigger)
+    {
         CcuProgramLaunchState launch{};
         launch.issued = trigger == nullptr ? 0 : args.workItemCount;
         launch.workItemCount = args.workItemCount;
@@ -348,7 +391,6 @@ public:
         return result;
     }
 
-private:
     CcuResult PlanStages(uint32_t rankId, uint32_t rankSize, uint32_t die, CcuWorkItemPolicy& policy)
     {
         chunk_ = CcuChunkPolicy::ForOperands(rankSize);
@@ -375,23 +417,6 @@ private:
     CcuRegisteredProgram() = default;
 
     static uint32_t ResolveRoot(uint32_t root, uint32_t self) { return root == kCcuLocalRoot ? self : root; }
-
-    static bool RequiresFullChunk(const CcuChunkPolicy& chunk)
-    {
-        return chunk.chunkBytes > CCU_MS_SIZE &&
-               std::any_of(Program::kStages.begin(), Program::kStages.end(), [](const auto& stage) {
-                   return stage.op == CcuFusionOpKind::Reduce;
-               });
-    }
-
-    uint32_t LaunchArrayCount() const
-    {
-        uint32_t arrays = 2 * Fusion::kStageCount + 1;
-        for (size_t i = 0; i < Fusion::kStageCount; ++i) {
-            arrays -= 2 * (((msEdges_ | routedStages_) >> i) & 1u);
-        }
-        return arrays;
-    }
 
     bool ValidBuffer(const CcuProgramBuffer& buffer, uint64_t minimum) const
     {

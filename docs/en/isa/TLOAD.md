@@ -285,7 +285,7 @@ the cache hint. ptoas-generated C++ calls to these templates use the same behavi
 which remains active without `_DEBUG`. Compile-time assertions also remain in effect. Callers must
 satisfy the constraints in release builds too.
 
-See the [stride ST coverage](../../../tests/npu/a2a3/src/st/testcase/tload_large_stride/README.md)
+See the [stride ST coverage](../../../tests/npu/a2a3/src/st/testcase/tload_large_stride/README_en.md)
 for the registered cases on each backend.
 
 ## Examples

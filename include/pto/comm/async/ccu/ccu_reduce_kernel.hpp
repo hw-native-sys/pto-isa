@@ -80,15 +80,7 @@ public:
             return CcuChunkValue::InBank(&buffers[0]);
         }
 
-        uint16_t loadMask = 0;
-        for (uint32_t rank = 0; rank < rankSize_; ++rank) {
-            const uint32_t bufferIdx = rank * msPerLoop_;
-            // Completion bits follow transfer-head bank indices, including when msPerLoop > 1.
-            const uint16_t mask = static_cast<uint16_t>(1u << bufferIdx);
-            LoadRank(lane, slot, rank, buffers[bufferIdx], mask);
-            loadMask = static_cast<uint16_t>(loadMask | mask);
-        }
-        lane.Wait(loadMask, "CCU Reduce input EventWait failed");
+        LoadInputs(lane, slot, buffers);
 
         if (rankSize_ > 1) {
             if (msPerLoop_ == 1) {
@@ -126,6 +118,19 @@ public:
     }
 
 private:
+    void LoadInputs(const CcuLane& lane, uint32_t slot, accu::CcuBuffer* buffers)
+    {
+        uint16_t loadMask = 0;
+        for (uint32_t rank = 0; rank < rankSize_; ++rank) {
+            const uint32_t bufferIdx = rank * msPerLoop_;
+            // Completion bits follow transfer-head bank indices, including when msPerLoop > 1.
+            const uint16_t mask = static_cast<uint16_t>(1u << bufferIdx);
+            LoadRank(lane, slot, rank, buffers[bufferIdx], mask);
+            loadMask = static_cast<uint16_t>(loadMask | mask);
+        }
+        lane.Wait(loadMask, "CCU Reduce input EventWait failed");
+    }
+
     void LoadRank(const CcuLane& lane, uint32_t slot, uint32_t rank, accu::CcuBuffer bank, uint16_t mask)
     {
         if (rank == rankId_) {
@@ -179,8 +184,8 @@ private:
     HcclDataType outputDataType_{HcclDataType::HCCL_DATA_TYPE_FP32};
     HcclReduceOp reduceOp_{HcclReduceOp::HCCL_REDUCE_SUM};
     uint32_t msPerLoop_{1};
-    std::array<accu::LocalAddr, 2> selfSrc_;
-    std::array<std::vector<accu::RemoteAddr>, 2> peerSrc_;
+    std::array<accu::LocalAddr, kCcuBufferSlots> selfSrc_;
+    std::array<std::vector<accu::RemoteAddr>, kCcuBufferSlots> peerSrc_;
     std::vector<accu::CcuBuffer> reduceOperands_;
 };
 
