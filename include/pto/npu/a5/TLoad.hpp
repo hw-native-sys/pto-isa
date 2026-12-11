@@ -586,15 +586,16 @@ __tf__ PTO_INTERNAL void TLoadNHWC(
     // GlobalTensor layout is [1,N,H,W,C] = [1, srcShape1, srcShape2, srcShape3, srcShape4]
     PTO_ASSERT(
         srcShape1 == dstShape0 && srcShape2 == dstShape2 && srcShape3 == dstShape3,
-        "Fix: src layout is [1,N,H,W,C],dst layout [N,C1,H,W,C0], srcShape and dstShape should be the same! "
-        "srcN=%d, "
-        "dstN=%d, srcH=%d, dstH=%d, srcW=%d, dstW=%d.",
+        "Fix: src layout is [1,N,H,W,C], dst layout is [N,C1,H,W,C0], srcShape and dstShape should be the same! "
+        "N: srcShape1=%d, dstShape0=%d (expected srcShape1 == dstShape0); "
+        "H: srcShape2=%d, dstShape2=%d (expected srcShape2 == dstShape2); "
+        "W: srcShape3=%d, dstShape3=%d (expected srcShape3 == dstShape3).",
         srcShape1, dstShape0, srcShape2, dstShape2, srcShape3, dstShape3);
     PTO_ASSERT(
         srcShape4 <= dstShape1 * c0ElemCount,
-        "Fix: src layout is [1,N,H,W,C],dst layout [N,C1,H,W,C0], srcC should be <= dstC1 * dstC0! srcC=%d, dstC1=%d, "
-        "dstC0=%u.",
-        srcShape4, dstShape1, c0ElemCount);
+        "Fix: src layout is [1,N,H,W,C], dst layout is [N,C1,H,W,C0], srcC should be <= dstC1 * dstC0! "
+        "srcC=%d, dstC1=%d, dstC0=%u, dstC1 * dstC0=%u.",
+        srcShape4, dstShape1, c0ElemCount, static_cast<unsigned>(dstShape1 * c0ElemCount));
 
     uint16_t ndNum = srcShape2;  // srcH is ndNum
     uint16_t nValue = srcShape3; // srcW is nValue
@@ -638,9 +639,9 @@ __tf__ PTO_INTERNAL void TLoadNCHW(
 
     PTO_ASSERT(
         srcShape2 <= dstShape1 * c0ElemCount,
-        "Fix: src layout is [1,N,C,H,W],dst layout [N,C1,H,W,C0], srcC should be <= dstC1 * dstC0! srcC=%d, dstC1=%d, "
-        "dstC0=%u.",
-        srcShape2, dstShape1, c0ElemCount);
+        "Fix: src layout is [1,N,C,H,W], dst layout is [N,C1,H,W,C0], srcC should be <= dstC1 * dstC0! "
+        "srcC=%d, dstC1=%d, dstC0=%u, dstC1 * dstC0=%u.",
+        srcShape2, dstShape1, c0ElemCount, static_cast<unsigned>(dstShape1 * c0ElemCount));
 
     uint16_t nValue = srcShape4; // srcW is nValue
     uint32_t dValue = srcShape2; // srcC is dValue
@@ -690,9 +691,9 @@ __tf__ PTO_INTERNAL void TLoadNCHW2FractalZ(
     // GlobalTensor layout is [1,N,C,H,W] = [1, srcShape1, srcShape2, srcShape3, srcShape4]
     PTO_ASSERT(
         gStride2 == srcShape3 * srcShape4,
-        "Fix: src layout is [1,N,C,H,W],dst layout [N,C1,H,W,C0], H*W should be fully loaded, gStride2=%lu, srcH=%d, "
-        "srcW=%d.",
-        static_cast<unsigned long>(gStride2), srcShape3, srcShape4);
+        "Fix: src layout is [1,N,C,H,W],dst layout [N,C1,H,W,C0], H*W should be fully loaded. "
+        "Expected gStride2 == srcShape3 * srcShape4. gStride2=%lu, srcShape3=%d, srcShape4=%d, expected gStride2=%lu.",
+        static_cast<unsigned long>(gStride2), srcShape3, srcShape4, static_cast<unsigned long>(srcShape3 * srcShape4));
 
     uint16_t dnNum = srcShape1;
     uint16_t nValue = gStride2;  // H*W all load
@@ -786,9 +787,9 @@ __tf__ PTO_INTERNAL void TLoadNCDHW2FractalZ3D(
     // GlobalTensor layout is [N,C,D,H,W] = [srcShape0, srcShape1, srcShape2, srcShape3, srcShape4]
     PTO_ASSERT(
         gStride2 == srcShape3 * srcShape4,
-        "Fix: src layout is [N,C,D,H,W],dst layout [N,C1,H,W,C0], H*W should be fully loaded, gStride2=%lu, srcH=%d, "
-        "srcW=%d.",
-        static_cast<unsigned long>(gStride2), srcShape3, srcShape4);
+        "Fix: src layout is [N,C,D,H,W],dst layout [N,C1,H,W,C0], H*W should be fully loaded. "
+        "Expected gStride2 == srcShape3 * srcShape4. gStride2=%lu, srcShape3=%d, srcShape4=%d, expected gStride2=%lu.",
+        static_cast<unsigned long>(gStride2), srcShape3, srcShape4, static_cast<unsigned long>(srcShape3 * srcShape4));
 
     uint16_t dnNum = srcShape0;
     uint16_t nValue = gStride2 * srcShape2;
@@ -825,9 +826,11 @@ __tf__ PTO_INTERNAL void TLoad5HD(
 
     PTO_ASSERT(
         srcShape1 == dstShape1 && srcShape2 == dstShape2 && srcShape0 == dstShape0 && srcShape3 == dstShape3,
-        "Fix: when layout is NC1HWC0 or C1HWNC0, srcShape and dstShape should be the same! srcShape0=%d, "
-        "dstShape0=%d, "
-        "srcShape1=%d, dstShape1=%d, srcShape2=%d, dstShape2=%d, srcShape3=%d, dstShape3=%d.",
+        "Fix: when layout is NC1HWC0 or C1HWNC0, srcShape and dstShape should be the same! "
+        "srcShape0=%d, dstShape0=%d (expected srcShape0 == dstShape0); "
+        "srcShape1=%d, dstShape1=%d (expected srcShape1 == dstShape1); "
+        "srcShape2=%d, dstShape2=%d (expected srcShape2 == dstShape2); "
+        "srcShape3=%d, dstShape3=%d (expected srcShape3 == dstShape3).",
         srcShape0, dstShape0, srcShape1, dstShape1, srcShape2, dstShape2, srcShape3, dstShape3);
 
     uint32_t nBurst = dstShape2;

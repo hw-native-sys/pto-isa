@@ -100,10 +100,14 @@ PTO_INTERNAL void TFModCheck(const TileDataDst& dst, const TileDataSrc0& src0, c
     unsigned validCols = dst.GetValidCol();
     PTO_ASSERT(
         src0.GetValidRow() == validRows && src0.GetValidCol() == validCols,
-        "Fix: TFMOD input tile src0 valid shape mismatch with output tile dst shape.");
+        "Fix: TFMOD input tile src0 valid shape mismatch with output tile dst shape. "
+        "src0 actual: validRow=%u, validCol=%u; expected (dst): validRow=%u, validCol=%u.",
+        static_cast<unsigned>(src0.GetValidRow()), static_cast<unsigned>(src0.GetValidCol()), validRows, validCols);
     PTO_ASSERT(
         src1.GetValidRow() == validRows && src1.GetValidCol() == validCols,
-        "Fix: TFMOD input tile src1 valid shape mismatch with output tile dst shape.");
+        "Fix: TFMOD input tile src1 valid shape mismatch with output tile dst shape. "
+        "src1 actual: validRow=%u, validCol=%u; expected (dst): validRow=%u, validCol=%u.",
+        static_cast<unsigned>(src1.GetValidRow()), static_cast<unsigned>(src1.GetValidCol()), validRows, validCols);
 }
 
 template <

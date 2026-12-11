@@ -648,7 +648,10 @@ PTO_INTERNAL void TPOW_IMPL(DstTile& dst, BaseTile& base, ExpTile& exp, TmpTile&
     PowCheckType<algo, DstTile, BaseTile, ExpTile>();
     unsigned validRow = dst.GetValidRow();
     unsigned validCol = dst.GetValidCol();
-    PTO_ASSERT(validCol == base.GetValidCol(), "TPOW: Number of columns of base and dst must be same.");
+    PTO_ASSERT(
+        validCol == base.GetValidCol(),
+        "TPOW: Number of columns of base and dst must be same. validCol=%u, base.GetValidCol()=%u.",
+        static_cast<unsigned>(validCol), static_cast<unsigned>(base.GetValidCol()));
     PTO_ASSERT(validRow == base.GetValidRow(), "TPOW: Number of rows of base and dst must be same.");
     PTO_ASSERT(validCol == exp.GetValidCol(), "TPOW: Number of columns of exp and dst must be same.");
     PTO_ASSERT(validRow == exp.GetValidRow(), "TPOW: Number of rows of exp and dst must be same.");
@@ -693,8 +696,14 @@ PTO_INTERNAL void TPOWS_IMPL(DstTile& dst, BaseTile& base, typename DstTile::DTy
     PowCheckType<algo, DstTile, BaseTile, DstTile>();
     unsigned validRow = dst.GetValidRow();
     unsigned validCol = dst.GetValidCol();
-    PTO_ASSERT(validCol == base.GetValidCol(), "TPOW: Number of columns of base and dst must be same.");
-    PTO_ASSERT(validRow == base.GetValidRow(), "TPOW: Number of rows of base and dst must be same.");
+    PTO_ASSERT(
+        validCol == base.GetValidCol(),
+        "TPOW: Number of cols of base and dst must be same. validCol=%u, base.GetValidCol()=%u.",
+        static_cast<unsigned>(validCol), static_cast<unsigned>(base.GetValidCol()));
+    PTO_ASSERT(
+        validRow == base.GetValidRow(),
+        "TPOW: Number of rows of base and dst must be same. validRow=%u, base.GetValidRow()=%u.",
+        static_cast<unsigned>(validRow), static_cast<unsigned>(base.GetValidRow()));
 
     TPowSImpl<algo, DstTile, BaseTile>(dst.data(), base.data(), exp, validRow, validCol);
 }

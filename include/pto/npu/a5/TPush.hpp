@@ -332,8 +332,10 @@ struct TPipe {
                     "to hardware requirement.");
                 PTO_ASSERT(
                     (tile.GetValidRow() % 2 == 0) && (sizeof(T) == 4),
-                    "Fix: For C2V(L0C-> UB), only support up-down split with ProdM being multiple of 2 due to "
-                    "hardware requirement.");
+                    "Fix: For C2V(L0C-> UB), up-down split requires tile.GetValidRow() to be a multiple of 2 "
+                    "and sizeof(T) to be 4 bytes due to hardware requirements. "
+                    "tile.GetValidRow()=%u, sizeof(T)=%u bytes.",
+                    static_cast<unsigned>(tile.GetValidRow()), static_cast<unsigned>(sizeof(T)));
                 TMOV_IMPL<TileCons, TileProd, AccToVecMode::DualModeSplitM>(vecTile, tile);
             } else if constexpr (Split == TileSplitAxis::TILE_LEFT_RIGHT) {
                 static_assert(
@@ -343,7 +345,8 @@ struct TPipe {
                 PTO_ASSERT(
                     (tile.GetValidCol() % 32 == 0) && (sizeof(T) == 4),
                     "Fix: For C2V(L0C-> UB), only support left-right split with ProdN being multiple of 32 due "
-                    "to hardware requirement.");
+                    "to hardware requirement. tile.GetValidCol()=%u, sizeof(T)=%u bytes.",
+                    static_cast<unsigned>(tile.GetValidCol()), static_cast<unsigned>(sizeof(T)));
                 TMOV_IMPL<TileCons, TileProd, AccToVecMode::DualModeSplitN>(vecTile, tile);
             }
         }
