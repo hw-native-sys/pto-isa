@@ -232,7 +232,10 @@ PTO_INTERNAL void TREMS_IMPL(TileDataDst& dst, TileDataSrc& src, typename TileDa
 
     PTO_ASSERT(
         (src.GetValidCol() == validCol) && (src.GetValidRow() == validRow),
-        "Number of validColumns and validRows of src and dst must be the same.");
+        "Number of validColumns and validRows of src and dst must be the same. "
+        "src actual: validRow=%u, validCol=%u; expected (dst): validRow=%u, validCol=%u.",
+        static_cast<unsigned>(src.GetValidRow()), static_cast<unsigned>(src.GetValidCol()),
+        static_cast<unsigned>(validRow), static_cast<unsigned>(validCol));
 
     TRemSCheck<TileDataDst, TileDataSrc, TileDataTmp>(
         src.GetValidRow(), src.GetValidCol(), validRow, validCol, tmp.GetValidRow(), tmp.GetValidCol());

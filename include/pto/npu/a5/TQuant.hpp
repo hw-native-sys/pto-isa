@@ -2769,11 +2769,20 @@ PTO_INTERNAL void TQUANT_IMPL(
             PTO_STATIC_ASSERT(
                 TileDataExp::Rows == interleavedExpRows && TileDataExp::Cols == interleavedExpCols,
                 "Fix: DN interleaved exponent tile shape must be [ceil(M/64), align32(2*N)].");
-            PTO_ASSERT(src.GetValidRow() % 64 == 0, "Fix: DN interleave requires 64-aligned valid rows.");
+            PTO_ASSERT(
+                src.GetValidRow() % 64 == 0,
+                "Fix: DN interleave requires src.GetValidRow() to be a multiple of 64. src.GetValidRow()=%u.",
+                static_cast<unsigned>(src.GetValidRow()));
             PTO_ASSERT(
                 exp->GetValidRow() == CeilDivision(src.GetValidRow(), 64U) &&
                     exp->GetValidCol() == src.GetValidCol() * 2,
-                "Fix: DN interleaved exponent valid shape must be [ceil(validM/64), 2*validN].");
+                "Fix: DN interleaved exponent valid shape must be [ceil(validM/64), 2*validN]. "
+                "exp actual: validRow=%u, validCol=%u; src: validRow=%u, validCol=%u; "
+                "exp expected: validRow=%u, validCol=%u.",
+                static_cast<unsigned>(exp->GetValidRow()), static_cast<unsigned>(exp->GetValidCol()),
+                static_cast<unsigned>(src.GetValidRow()), static_cast<unsigned>(src.GetValidCol()),
+                static_cast<unsigned>(CeilDivision(src.GetValidRow(), 64U)),
+                static_cast<unsigned>(src.GetValidCol() * 2));
         }
         // The CTRL write below is temporary: keep the caller's register and put it
         // back after quantization.

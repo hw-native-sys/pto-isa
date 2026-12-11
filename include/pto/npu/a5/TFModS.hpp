@@ -111,7 +111,9 @@ PTO_INTERNAL void TFMODS_IMPL(TileDataDst& dst, TileDataSrc& src, typename TileD
 
     PTO_ASSERT(
         (src.GetValidCol() == validCol) && (src.GetValidRow() == validRow),
-        "Number of validColumns and validRows of src and dst must be the same.");
+        "Number of validColumns and validRows of src and dst must be the same. "
+        "src: validRow=%u, validCol=%u; dst: validRow=%u, validCol=%u.",
+        static_cast<unsigned>(src.GetValidRow()), static_cast<unsigned>(src.GetValidCol()), validRow, validCol);
 
     TFModSCheck<TileDataDst, TileDataSrc>(src.GetValidRow(), src.GetValidCol(), validRow, validCol);
     TFModS<PrecisionType, TileDataDst, TileDataSrc, dstRowStride, srcRowStride>(

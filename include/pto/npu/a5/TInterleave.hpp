@@ -38,16 +38,25 @@ PTO_INTERNAL void TInterleaveCheck(
     PTO_ASSERT(
         (src0.GetValidCol() % 2 == 0) && (src1.GetValidCol() % 2 == 0) && (dst0.GetValidCol() % 2 == 0) &&
             (dst1.GetValidCol() % 2 == 0),
-        "Fix: TINTERLEAVE input tile valid column must be even.");
+        "Fix: TINTERLEAVE src0, src1, dst0 and dst1 validCol must all be even. "
+        "src0 validCol=%u, src1 validCol=%u, dst0 validCol=%u, dst1 validCol=%u.",
+        static_cast<unsigned>(src0.GetValidCol()), static_cast<unsigned>(src1.GetValidCol()),
+        static_cast<unsigned>(dst0.GetValidCol()), static_cast<unsigned>(dst1.GetValidCol()));
     PTO_ASSERT(
         src0.GetValidRow() == validRows && src0.GetValidCol() == validCols,
-        "Fix: TINTERLEAVE input tile src0 valid shape mismatch with output tile dst0 shape.");
+        "Fix: TINTERLEAVE input tile src0 valid shape mismatch with output tile dst0 shape. "
+        "src0 actual: validRow=%u, validCol=%u; expected (dst0): validRow=%u, validCol=%u.",
+        static_cast<unsigned>(src0.GetValidRow()), static_cast<unsigned>(src0.GetValidCol()), validRows, validCols);
     PTO_ASSERT(
         src1.GetValidRow() == validRows && src1.GetValidCol() == validCols,
-        "Fix: TINTERLEAVE input tile src1 valid shape mismatch with output tile dst0 shape.");
+        "Fix: TINTERLEAVE input tile src1 valid shape mismatch with output tile dst0 shape. "
+        "src1 actual: validRow=%u, validCol=%u; expected (dst1): validRow=%u, validCol=%u.",
+        static_cast<unsigned>(src1.GetValidRow()), static_cast<unsigned>(src1.GetValidCol()), validRows, validCols);
     PTO_ASSERT(
         dst1.GetValidRow() == validRows && dst1.GetValidCol() == validCols,
-        "Fix: TINTERLEAVE output tile dst1 valid shape mismatch with output tile dst0 shape.");
+        "Fix: TINTERLEAVE output tile dst1 valid shape mismatch with output tile dst0 shape. "
+        "dst1 actual: validRow=%u, validCol=%u; expected (dst0): validRow=%u, validCol=%u.",
+        static_cast<unsigned>(dst1.GetValidRow()), static_cast<unsigned>(dst1.GetValidCol()), validRows, validCols);
 }
 
 template <unsigned ElementsPerRepeat>

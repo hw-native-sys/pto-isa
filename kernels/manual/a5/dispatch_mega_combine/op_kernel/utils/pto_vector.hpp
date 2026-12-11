@@ -185,22 +185,6 @@ AICORE inline void PtoStoreAtomicAddVector(__gm__ Element* dst, uint64_t srcUbOf
     PtoStoreVectorImpl<true, Element, TileElems>(dst, srcUbOffsetBytes, elemNum);
 }
 
-template <typename DstElement, typename SrcElement, int TileElems = 1024>
-AICORE inline void PtoCastUb(
-    uint64_t dstUbOffsetBytes, uint64_t srcUbOffsetBytes, uint32_t elemNum, pto::RoundMode mode)
-{
-    using DstTile = PtoVecTile<DstElement, TileElems>;
-    using SrcTile = PtoVecTile<SrcElement, TileElems>;
-    for (uint32_t offset = 0; offset < elemNum; offset += TileElems) {
-        const uint32_t cur = (elemNum - offset > TileElems) ? TileElems : (elemNum - offset);
-        DstTile dstTile(1, cur);
-        SrcTile srcTile(1, cur);
-        PtoAssignUbTile<DstTile, DstElement>(dstTile, dstUbOffsetBytes, offset);
-        PtoAssignUbTile<SrcTile, SrcElement>(srcTile, srcUbOffsetBytes, offset);
-        pto::TCVT(dstTile, srcTile, mode);
-    }
-}
-
 template <typename Element, int TileElems = 1024>
 AICORE inline void PtoFillUb(uint64_t dstUbOffsetBytes, Element scalar, uint32_t elemNum)
 {
@@ -210,50 +194,6 @@ AICORE inline void PtoFillUb(uint64_t dstUbOffsetBytes, Element scalar, uint32_t
         Tile tile(1, cur);
         PtoAssignUbTile<Tile, Element>(tile, dstUbOffsetBytes, offset);
         pto::TEXPANDS(tile, scalar);
-    }
-}
-
-template <typename Element, int TileElems = 1024>
-AICORE inline void PtoMoveUb(uint64_t dstUbOffsetBytes, uint64_t srcUbOffsetBytes, uint32_t elemNum)
-{
-    using Tile = PtoVecTile<Element, TileElems>;
-    for (uint32_t offset = 0; offset < elemNum; offset += TileElems) {
-        const uint32_t cur = (elemNum - offset > TileElems) ? TileElems : (elemNum - offset);
-        Tile dstTile(1, cur);
-        Tile srcTile(1, cur);
-        PtoAssignUbTile<Tile, Element>(dstTile, dstUbOffsetBytes, offset);
-        PtoAssignUbTile<Tile, Element>(srcTile, srcUbOffsetBytes, offset);
-        pto::TMOV(dstTile, srcTile);
-    }
-}
-
-template <typename Element, int TileElems = 1024>
-AICORE inline void PtoAddScalarUb(
-    uint64_t dstUbOffsetBytes, uint64_t srcUbOffsetBytes, uint32_t elemNum, Element scalar)
-{
-    using Tile = PtoVecTile<Element, TileElems>;
-    for (uint32_t offset = 0; offset < elemNum; offset += TileElems) {
-        const uint32_t cur = (elemNum - offset > TileElems) ? TileElems : (elemNum - offset);
-        Tile dstTile(1, cur);
-        Tile srcTile(1, cur);
-        PtoAssignUbTile<Tile, Element>(dstTile, dstUbOffsetBytes, offset);
-        PtoAssignUbTile<Tile, Element>(srcTile, srcUbOffsetBytes, offset);
-        pto::TADDS(dstTile, srcTile, scalar);
-    }
-}
-
-template <typename Element, int TileElems = 1024>
-AICORE inline void PtoMulScalarUb(
-    uint64_t dstUbOffsetBytes, uint64_t srcUbOffsetBytes, uint32_t elemNum, Element scalar)
-{
-    using Tile = PtoVecTile<Element, TileElems>;
-    for (uint32_t offset = 0; offset < elemNum; offset += TileElems) {
-        const uint32_t cur = (elemNum - offset > TileElems) ? TileElems : (elemNum - offset);
-        Tile dstTile(1, cur);
-        Tile srcTile(1, cur);
-        PtoAssignUbTile<Tile, Element>(dstTile, dstUbOffsetBytes, offset);
-        PtoAssignUbTile<Tile, Element>(srcTile, srcUbOffsetBytes, offset);
-        pto::TMULS(dstTile, srcTile, scalar);
     }
 }
 
@@ -279,7 +219,7 @@ AICORE inline void PtoSetValue(uint64_t ubOffsetBytes, uint32_t elemOffset, Elem
     tile.SetValue(elemOffset % TileElems, value);
 }
 
-// Use register intrinsics inside the SIMD function; RegTensor is not available here.
+template <uint32_t InputMask = 0xffffffffU>
 __simd_callee__ inline void PtoInclusivePrefixSumInt32(__ubuf__ int32_t* values, uint32_t elementCount)
 {
     constexpr uint32_t kElementsPerVector = CCE_VL / sizeof(int32_t);
@@ -287,17 +227,21 @@ __simd_callee__ inline void PtoInclusivePrefixSumInt32(__ubuf__ int32_t* values,
     vector_s32 shiftedReg;
     vector_s32 carryReg;
     vector_s32 laneIndexReg;
-    vector_s32 shiftedIndexReg;
+    vector_s32 shiftedIndexReg, maskReg;
     vector_bool fullMask = pset_b32(PAT_ALL);
 
     vci(laneIndexReg, 0, INC_ORDER);
     vbr(carryReg, 0);
+    if constexpr (InputMask != 0xffffffffU)
+        vbr(maskReg, static_cast<int32_t>(InputMask));
     for (uint32_t vectorOffset = 0U; vectorOffset < elementCount; vectorOffset += kElementsPerVector) {
         uint32_t validCount = elementCount - vectorOffset;
         validCount = validCount < kElementsPerVector ? validCount : kElementsPerVector;
         uint32_t maskCount = validCount;
         vector_bool activeMask = plt_b32(maskCount, POST_UPDATE);
         vlds(prefixReg, values, vectorOffset, NORM);
+        if constexpr (InputMask != 0xffffffffU)
+            vand(prefixReg, prefixReg, maskReg, activeMask, MODE_ZEROING);
 
         for (uint32_t shift = 1U; shift < validCount; shift <<= 1U) {
             vadds(shiftedIndexReg, laneIndexReg, -static_cast<int32_t>(shift), fullMask, MODE_ZEROING);
@@ -315,11 +259,12 @@ __simd_callee__ inline void PtoInclusivePrefixSumInt32(__ubuf__ int32_t* values,
     }
 }
 
+template <uint32_t InputMask = 0xffffffffU>
 __simd_vf__ inline void PtoComputeExpertCountTablesVF(
     __ubuf__ int32_t* count, __ubuf__ int32_t* expertCounts, uint32_t elementCount, uint32_t expertCount,
     uint32_t worldSize)
 {
-    PtoInclusivePrefixSumInt32(count, elementCount);
+    PtoInclusivePrefixSumInt32<InputMask>(count, elementCount);
     mem_bar(VST_VLD);
 
     constexpr uint32_t kElementsPerVector = CCE_VL / sizeof(int32_t);
@@ -358,31 +303,16 @@ __simd_vf__ inline void PtoComputeExpertCountTablesVF(
     }
 }
 
+template <uint32_t InputMask = 0xffffffffU>
 AICORE inline void PtoBuildExpertMajorCountTablesInt32(
     uint64_t cumsumUbOffset, uint64_t expertCountUbOffset, uint32_t expertCount, uint32_t worldSize)
 {
     __ubuf__ uint8_t* ubBase = reinterpret_cast<__ubuf__ uint8_t*>(0);
     __ubuf__ int32_t* cumsum = reinterpret_cast<__ubuf__ int32_t*>(ubBase + cumsumUbOffset);
     __ubuf__ int32_t* expertCounts = reinterpret_cast<__ubuf__ int32_t*>(ubBase + expertCountUbOffset);
-    asc_vf_call<PtoComputeExpertCountTablesVF>(cumsum, expertCounts, expertCount * worldSize, expertCount, worldSize);
+    asc_vf_call<PtoComputeExpertCountTablesVF<InputMask>>(
+        cumsum, expertCounts, expertCount * worldSize, expertCount, worldSize);
     pto::PtoSetWaitFlag<PIPE_V, PIPE_S>();
-}
-
-AICORE inline void PtoFillArithProgressionInt32(uint64_t dstUb, int32_t firstValue, int32_t diffValue, uint32_t count)
-{
-    using Tile = PtoVecTile<int32_t>;
-    int32_t value = firstValue;
-    for (uint32_t offset = 0; offset < count; offset += 1024) {
-        const uint32_t cur = (count - offset > 1024) ? 1024 : (count - offset);
-        Tile tile(1, cur);
-        PtoAssignUbTile<Tile, int32_t>(tile, dstUb, offset);
-        for (uint32_t idx = 0; idx < cur; ++idx) {
-            tile.SetValue(idx, value);
-            value += diffValue;
-        }
-    }
-    set_flag(PIPE_S, PIPE_V, EVENT_ID0);
-    wait_flag(PIPE_S, PIPE_V, EVENT_ID0);
 }
 
 #endif // DISPATCH_MEGA_COMBINE_PTO_VECTOR_HPP

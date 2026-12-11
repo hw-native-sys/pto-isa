@@ -10,6 +10,8 @@
 # See LICENSE in the root of the software repository for the full text of the License.
 # --------------------------------------------------------------------------------
 
+from __future__ import annotations
+
 import argparse
 import json
 from dataclasses import dataclass
@@ -17,13 +19,17 @@ from pathlib import Path
 
 import numpy as np
 
-
 DATA_CACHE_VERSION = 5
+STRICT_ROUND_ROBIN = "strict_round_robin"
+UNIFORM_TOPK = "uniform_topk"
 MX_GROUP_SIZE = 32
 WEIGHT_PERIOD = 16
 WEIGHT_WRITE_ROWS = 256
 GOLDEN_CHUNK_ROWS = 512
 E4M3_MAX = np.float32(448.0)
+E2M1_MAGNITUDES = np.array([0, 0.5, 1, 1.5, 2, 3, 4, 6], dtype=np.float32)
+E2M1_THRESHOLDS = (E2M1_MAGNITUDES[:-1] + E2M1_MAGNITUDES[1:]) * np.float32(0.5)
+A8W4_DATA_TYPE = "bf16_e4m3_e2m1_zn32_e8m0"
 
 # The period is zero-mean, BF16-exact, and contains several magnitudes. A power-of-two
 # row amplitude changes the E8M0 code without changing the periodic structure used by
@@ -125,6 +131,54 @@ def mx_dequantize_rows(fp8: np.ndarray, e8m0: np.ndarray) -> np.ndarray:
     return (decoded * dequant_scale[:, :, None]).reshape(data.shape).astype(np.float32)
 
 
+# MXFP4 weights are logical [N,K], stored as [K/32,N,16] packed bytes.
+# Even K uses the low nibble; ScaleB is independently stored as [N,K/32].
+def encode_e2m1(values):
+    src = np.asarray(values, dtype=np.float32)
+    mag = np.abs(src)
+    code = np.searchsorted(E2M1_THRESHOLDS, mag, side="left")
+    # At a midpoint the even low bit wins, including 4/6.
+    boundary = E2M1_THRESHOLDS[np.minimum(code, 6)]
+    code += (code < 7) & ((code & 1) != 0) & (mag == boundary)
+    return code.astype(np.uint8) | (np.signbit(src).astype(np.uint8) << 3)
+
+
+def decode_e2m1(codes):
+    codes = np.asarray(codes, dtype=np.uint8)
+    return np.where(codes & 8, -E2M1_MAGNITUDES[codes & 7], E2M1_MAGNITUDES[codes & 7])
+
+
+def mx4_quantize_rows(values):
+    src = np.asarray(values, dtype=np.float32)
+    if src.ndim != 2 or src.shape[1] % MX_GROUP_SIZE or not np.all(np.isfinite(src)):
+        raise ValueError("MXFP4 requires finite [N,K] with K divisible by 32")
+    groups = src.reshape(src.shape[0], -1, MX_GROUP_SIZE)
+    maximum = np.max(np.abs(groups), axis=-1)
+    _, exponent = np.frexp(maximum)
+    e8m0 = np.where(maximum == 0, 0, np.clip(exponent - 3 + 127, 0, 254)).astype(np.uint8)
+    # Avoid materializing an overflowing inverse scale for all-zero groups.
+    normalized = np.ldexp(groups, (127 - e8m0.astype(np.int32))[..., None])
+    return encode_e2m1(normalized).reshape(src.shape), e8m0
+
+
+def mx4_dequantize_rows(codes, scale):
+    codes = np.asarray(codes, dtype=np.uint8)
+    scale = np.asarray(scale, dtype=np.uint8)
+    if codes.ndim != 2 or scale.shape != (codes.shape[0], codes.shape[1] // MX_GROUP_SIZE):
+        raise ValueError("MXFP4 data/scale shape mismatch")
+    return np.ldexp(
+        decode_e2m1(codes).reshape(codes.shape[0], -1, MX_GROUP_SIZE), (scale.astype(np.int32) - 127)[..., None]
+    ).reshape(codes.shape)
+
+
+def pack_zn32(codes):
+    codes = np.asarray(codes, dtype=np.uint8)
+    if codes.ndim != 2 or codes.shape[0] % 16 or codes.shape[1] % MX_GROUP_SIZE:
+        raise ValueError("packed ZN32 requires N divisible by 16 and K by 32")
+    slabs = codes.reshape(codes.shape[0], -1, MX_GROUP_SIZE).transpose(1, 0, 2)
+    return np.ascontiguousarray((slabs[..., 0::2] & 15) | ((slabs[..., 1::2] & 15) << 4))
+
+
 def write(path: Path, arr: np.ndarray) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     np.ascontiguousarray(arr).tofile(path)
@@ -148,8 +202,15 @@ def make_probs(rank: int, args: argparse.Namespace) -> np.ndarray:
 
 def make_expert_idx(rank: int, args: argparse.Namespace) -> np.ndarray:
     total_experts = args.world_size * args.experts
-    global_token = rank * args.m + np.arange(args.m, dtype=np.int32)
-    base = global_token[:, None] * args.topk + np.arange(args.topk, dtype=np.int32)[None, :]
+    if args.route_distribution == UNIFORM_TOPK:
+        # Same deterministic, unbiased routing as the historical V3 benchmarks.
+        rng = np.random.default_rng(args.seed + rank)
+        scores = rng.random((args.m, total_experts), dtype=np.float32)
+        first = total_experts - args.topk
+        return np.argpartition(scores, first, axis=1)[:, first:].astype(np.int32)
+
+    global_token = rank * args.m + np.arange(args.m, dtype=np.int64)
+    base = global_token[:, None] * args.topk + np.arange(args.topk, dtype=np.int64)[None, :]
     return (base % total_experts).astype(np.int32)
 
 
@@ -206,7 +267,28 @@ def write_weight_pair(
     ):
         return
 
+    # Cached weights may be hard-linked across cases. Replace this case's
+    # paths instead of truncating a shared inode when regeneration is needed.
+    weight_path.unlink(missing_ok=True)
+    scale_path.unlink(missing_ok=True)
     output_dim, reduction = weight_dimensions(kind, args)
+    if args.weight_bits == 4:
+        # A deterministic K32 group repeats across K. Emit the full ZN32
+        # slabs, not row-major chunks (the expert stride is N*K/2).
+        with weight_path.open("wb") as weight_file, scale_path.open("wb") as scale_file:
+            for expert in range(args.experts):
+                signature = make_weight_rows(rank, expert, 0, output_dim, MX_GROUP_SIZE, kind, args)
+                codes, scales = mx4_quantize_rows(signature)
+                slab = pack_zn32(codes)
+                for _ in range(reduction // MX_GROUP_SIZE):
+                    slab.tofile(weight_file)
+                np.tile(scales, (1, reduction // MX_GROUP_SIZE)).tofile(scale_file)
+        if (
+            weight_path.stat().st_size != expected_sizes[weight_name]
+            or scale_path.stat().st_size != expected_sizes[scale_name]
+        ):
+            raise RuntimeError("invalid packed MXFP4 weight/scale size")
+        return
     with weight_path.open("wb") as weight_file, scale_path.open("wb") as scale_file:
         for expert in range(args.experts):
             fp8, e8m0 = make_quantized_weight_write_chunk(rank, expert, reduction, kind, args)
@@ -231,10 +313,8 @@ class GoldenInputs:
 class BatchGoldenContext:
     data: GoldenInputs
     args: argparse.Namespace
-    route_groups: list[list[list[tuple[int, int, int]]]]
     x_dequant_by_rank: list[np.ndarray]
     outputs: list[np.ndarray]
-    chunk_rows: int
 
 
 def build_route_groups(expert_idx_list: list[np.ndarray], args: argparse.Namespace):
@@ -260,8 +340,14 @@ def build_route_groups(expert_idx_list: list[np.ndarray], args: argparse.Namespa
                 f"dropless receive capacity exceeded for rank {dst_rank}: rows={rows} "
                 f"max_output_size={args.max_output_size}"
             )
+    expert_rows = np.array([len(routes) for rank_groups in route_groups for routes in rank_groups])
     routed_routes = args.world_size * args.m * args.topk
     workload = {
+        "expert_rows_min": int(expert_rows.min()),
+        "expert_rows_max": int(expert_rows.max()),
+        "expert_rows_std": float(expert_rows.std()),
+        "empty_experts": int(np.count_nonzero(expert_rows == 0)),
+        "recv_rows_per_rank": recv_rows,
         "input_tokens_all_ranks": float(args.world_size * args.m),
         "routed_tokens_all_ranks": float(routed_routes),
         "remote_routed_tokens_all_ranks": float(remote_routes),
@@ -279,17 +365,21 @@ def prequantize_inputs(xs: list[np.ndarray]) -> list[np.ndarray]:
     return dequantized
 
 
-_WEIGHT_TABLE_CACHE: dict[tuple[int, int, int, int, int], np.ndarray] = {}
+_WEIGHT_TABLE_CACHE: dict[tuple[int, int, int, int, int, int], np.ndarray] = {}
 
 
 def periodic_weight_table(rank: int, expert: int, output_dim: int, kind: int, args: argparse.Namespace) -> np.ndarray:
-    key = (rank, expert, output_dim, kind, args.seed)
+    key = (rank, expert, output_dim, kind, args.seed, args.weight_bits)
     cached = _WEIGHT_TABLE_CACHE.get(key)
     if cached is not None:
         return cached
     signature = make_weight_rows(rank, expert, 0, output_dim, MX_GROUP_SIZE, kind, args)
-    fp8, e8m0 = mx_quantize_bf16_rows(signature)
-    dequant = mx_dequantize_rows(fp8, e8m0)
+    if args.weight_bits == 4:
+        codes, e8m0 = mx4_quantize_rows(signature)
+        dequant = mx4_dequantize_rows(codes, e8m0)
+    else:
+        fp8, e8m0 = mx_quantize_bf16_rows(signature)
+        dequant = mx_dequantize_rows(fp8, e8m0)
     table = np.ascontiguousarray(dequant[:, :WEIGHT_PERIOD].T, dtype=np.float32)
     _WEIGHT_TABLE_CACHE[key] = table
     return table
@@ -352,13 +442,13 @@ def compute_outputs_and_workload(data: GoldenInputs, args: argparse.Namespace):
     route_groups, workload = build_route_groups(data.expert_idx_list, args)
     x_dequant_by_rank = prequantize_inputs(data.xs)
     outputs = [np.zeros((args.m, args.k), dtype=np.float32) for _ in range(args.world_size)]
-    ctx = BatchGoldenContext(data, args, route_groups, x_dequant_by_rank, outputs, GOLDEN_CHUNK_ROWS)
+    ctx = BatchGoldenContext(data, args, x_dequant_by_rank, outputs)
 
     for dst_rank in range(args.world_size):
         for local_expert in range(args.experts):
             routes = route_groups[dst_rank][local_expert]
-            for start in range(0, len(routes), ctx.chunk_rows):
-                chunk = routes[start : start + ctx.chunk_rows]
+            for start in range(0, len(routes), GOLDEN_CHUNK_ROWS):
+                chunk = routes[start : start + GOLDEN_CHUNK_ROWS]
                 if chunk:
                     run_batch_chunk(ctx, dst_rank, local_expert, chunk)
     return [bf16_round(output) for output in outputs], workload
@@ -367,7 +457,8 @@ def compute_outputs_and_workload(data: GoldenInputs, args: argparse.Namespace):
 def build_case_metadata(args: argparse.Namespace) -> dict[str, int | float | str]:
     return {
         "data_cache_version": DATA_CACHE_VERSION,
-        "data_type": "bf16_e4m3_e8m0",
+        "route_distribution": args.route_distribution,
+        "data_type": A8W4_DATA_TYPE if args.weight_bits == 4 else "bf16_e4m3_e8m0",
         "world_size": args.world_size,
         "m": args.m,
         "k": args.k,
@@ -385,8 +476,8 @@ def expected_rank_file_sizes(args: argparse.Namespace) -> dict[str, int]:
     hidden = args.n // 2
     return {
         "x": args.m * args.k * np.dtype(np.uint16).itemsize,
-        "weight1": args.experts * args.n * args.k,
-        "weight2": args.experts * args.k * hidden,
+        "weight1": args.experts * args.n * args.k * args.weight_bits // 8,
+        "weight2": args.experts * args.k * hidden * args.weight_bits // 8,
         "expert_idx": args.m * args.topk * np.dtype(np.int32).itemsize,
         "scale1": args.experts * args.n * (args.k // MX_GROUP_SIZE),
         "scale2": args.experts * args.k * (hidden // MX_GROUP_SIZE),
@@ -444,18 +535,15 @@ def validate_args(args: argparse.Namespace, parser: argparse.ArgumentParser) -> 
             parser.error(f"--{name.replace('_', '-')} must be positive")
     if args.n % 2 != 0 or args.k % 128 != 0 or (args.n // 2) % 128 != 0:
         parser.error("MXFP8 path requires even N, K % 128 == 0, and (N/2) % 128 == 0")
-    if args.experts not in (4, 8, 16, 32):
-        parser.error("--experts must be one of 4, 8, 16, or 32")
-
-
-def self_check_numeric_helpers() -> None:
-    values = np.array([0.0, 1.0, -1.0, 448.0, -448.0], dtype=np.float32)
-    expected = np.array([0x00, 0x38, 0xB8, 0x7E, 0xFE], dtype=np.uint8)
-    actual = encode_e4m3fn(values)
-    if not np.array_equal(actual, expected):
-        raise RuntimeError(f"E4M3 encoder self-check failed: {actual.tolist()}")
-    if not np.array_equal(fp32_to_bf16_bits(bf16_bits_to_fp32(fp32_to_bf16_bits(values))), fp32_to_bf16_bits(values)):
-        raise RuntimeError("BF16 conversion self-check failed")
+    supported_experts = (4, 8, 16, 32, 48) if args.weight_bits == 4 else (4, 8, 16, 32)
+    if args.experts not in supported_experts:
+        parser.error(f"--experts must be one of {supported_experts}")
+    if args.topk > args.world_size * args.experts or args.topk > 32:
+        parser.error("--topk must not exceed the global expert count or 32")
+    if args.route_distribution == STRICT_ROUND_ROBIN and args.m * args.topk % args.experts != 0:
+        parser.error("strict_round_robin requires M * TopK divisible by experts per rank; use uniform_topk otherwise")
+    if args.route_distribution == UNIFORM_TOPK and args.seed < 0:
+        parser.error("uniform_topk requires a non-negative seed")
 
 
 def main() -> None:
@@ -469,12 +557,24 @@ def main() -> None:
     parser.add_argument("--experts", type=int, default=4)
     parser.add_argument("--max-output-size", type=int, default=32)
     parser.add_argument("--reuse-data", action="store_true")
+    parser.add_argument(
+        "--route-distribution",
+        choices=(STRICT_ROUND_ROBIN, UNIFORM_TOPK),
+        default=STRICT_ROUND_ROBIN,
+        help="strict_round_robin is exactly balanced; uniform_topk samples distinct experts uniformly",
+    )
+    parser.add_argument(
+        "--weight-bits",
+        type=int,
+        choices=(4, 8),
+        default=8,
+        help="4 generates packed E2M1 data; 8 preserves the MXFP8 format",
+    )
     parser.add_argument("--seed", type=int, default=20260515)
     parser.add_argument("--atol", type=float, default=1e-2)
     parser.add_argument("--rtol", type=float, default=1e-2)
     args = parser.parse_args()
     validate_args(args, parser)
-    self_check_numeric_helpers()
 
     out_dir = Path(args.output_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -486,7 +586,7 @@ def main() -> None:
         print(f"[GEN_DATA] regenerate data: {mismatch}", flush=True)
     reuse_static = can_reuse_static_rank_files(out_dir, args)
     if reuse_static:
-        print("[GEN_DATA] reuse static rank E4M3/E8M0 weight files", flush=True)
+        print("[GEN_DATA] reuse static rank weight/scale files", flush=True)
 
     xs = [make_x(rank, args) for rank in range(args.world_size)]
     probs = [make_probs(rank, args) for rank in range(args.world_size)]

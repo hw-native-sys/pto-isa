@@ -599,10 +599,16 @@ PTO_INTERNAL void TRemCheck(
     unsigned validCols = dst.GetValidCol();
     PTO_ASSERT(
         src0.GetValidRow() == validRows && src0.GetValidCol() == validCols,
-        "Fix: TREM input tile src0 valid shape mismatch with output tile dst shape.");
+        "Fix: TREM input tile src0 valid shape mismatch with output tile dst shape. "
+        "src0 actual: validRow=%u, validCol=%u; dst actual: validRow=%u, validCol=%u.",
+        static_cast<unsigned>(src0.GetValidRow()), static_cast<unsigned>(src0.GetValidCol()),
+        static_cast<unsigned>(validRows), static_cast<unsigned>(validCols));
     PTO_ASSERT(
         src1.GetValidRow() == validRows && src1.GetValidCol() == validCols,
-        "Fix: TREM input tile src1 valid shape mismatch with output tile dst shape.");
+        "Fix: TREM input tile src1 valid shape mismatch with output tile dst shape. "
+        "src1 actual: validRow=%u, validCol=%u; dst actual: validRow=%u, validCol=%u.",
+        static_cast<unsigned>(src1.GetValidRow()), static_cast<unsigned>(src1.GetValidCol()),
+        static_cast<unsigned>(validRows), static_cast<unsigned>(validCols));
 }
 
 template <

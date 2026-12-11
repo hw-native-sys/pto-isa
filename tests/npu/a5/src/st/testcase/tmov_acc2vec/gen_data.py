@@ -85,7 +85,8 @@ def qf2bf16_pre(data, quant_gm):
     float32 -> bfloat16
     """
     m1, offset, sign = extract_quant_params(quant_gm)
-    return saturation(data.astype(np.float32) * m1, 0x0080, 0x7F80, bfloat16)
+    bf16_info = ml_dtypes.finfo(bfloat16)
+    return saturation(data.astype(np.float32) * m1, bf16_info.min, bf16_info.max, bfloat16)
 
 
 def get_vector_quant(golden, m, n, dst_type, quant_type):
@@ -274,7 +275,7 @@ if __name__ == "__main__":
     ]
 
     case_params_list = [
-        TMovParams(np.float16, np.float16, np.float32, 60, 127, 120, 0, 0, 0, "ND", 512, False, False, True),
+        TMovParams(np.float16, np.float16, np.float32, 59, 127, 119, 0, 0, 0, "ND", 512, False, False, True),
         TMovParams(np.float16, np.float16, np.float16, 110, 100, 80, 0, 0, 0, "ND", 512, False, False, True),
         TMovParams(np.float16, np.float16, np.float32, 6, 7, 8),
         TMovParams(np.float16, np.float16, bfloat16, 111, 47, 96),

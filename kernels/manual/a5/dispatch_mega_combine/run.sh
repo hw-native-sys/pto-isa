@@ -19,6 +19,8 @@ K=7168
 N=4096
 TOPK=8
 EXPERTS=16
+WEIGHT_BITS=8
+ROUTE_DISTRIBUTION=strict_round_robin
 MAX_OUTPUT_SIZE=81940
 SEED=20260515
 ATOL=1e-2
@@ -36,9 +38,14 @@ HOSTFILE=""
 # 0 selects the runtime-reported core count. Nonzero values select a validated
 # launch topology and must not exceed the physical device count.
 AICORE_NUM=${DISPATCH_MEGA_COMBINE_AICORE_NUM:-0}
+export PTO_ISA_GLOBAL_LOG_LEVEL="${PTO_ISA_GLOBAL_LOG_LEVEL:-1}"
+export PTO_ISA_SLOG_PRINT_TO_STDOUT="${PTO_ISA_SLOG_PRINT_TO_STDOUT:-1}"
+
 : "${ASCEND_HOME_PATH:?ASCEND_HOME_PATH must be set before running run.sh}"
 CMAKE_COMPILER=${CMAKE_COMPILER:-bisheng}
 MPI_RUNNER=${MPI_RUNNER:-mpirun}
+
+export ASCEND_HOME_PATH
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -50,6 +57,8 @@ while [[ $# -gt 0 ]]; do
     --n) N="$2"; shift 2 ;;
     --topk) TOPK="$2"; shift 2 ;;
     --experts) EXPERTS="$2"; shift 2 ;;
+    --weight-bits) WEIGHT_BITS="$2"; shift 2 ;;
+    --route-distribution) ROUTE_DISTRIBUTION="$2"; shift 2 ;;
     --max-output-size) MAX_OUTPUT_SIZE="$2"; shift 2 ;;
     --atol) ATOL="$2"; shift 2 ;;
     --rtol) RTOL="$2"; shift 2 ;;
@@ -64,6 +73,8 @@ while [[ $# -gt 0 ]]; do
         *) echo "--device-map must be global or server-local" >&2; exit 2;; esac; shift 2 ;;
     --hostfile) HOSTFILE="${2:?hostfile needs a path}"; LOCAL_DEVICE_MAPPING=1; URMA=1; shift 2 ;;
     --start-sync) START_SYNC=1; shift ;;
+    --warmup-iters) WARMUP_ITERS="${2:?--warmup-iters needs a value}"; shift 2 ;;
+    --measure-iters) MEASURE_ITERS="${2:?--measure-iters needs a value}"; shift 2 ;;
     *) echo "unknown option: $1"; exit 1 ;;
   esac
 done
@@ -86,6 +97,12 @@ if [[ ! "$URMA" =~ ^[01]$ || ! "$LOCAL_DEVICE_MAPPING" =~ ^[01]$ || ! "$RANKS_PE
 fi
 RANKS_PER_SERVER=$((10#$RANKS_PER_SERVER))
 if (( RANKS_PER_SERVER > 0 )); then URMA=1; fi
+if [[ "$WEIGHT_BITS" != 4 && "$WEIGHT_BITS" != 8 ]]; then
+  echo "--weight-bits must be 4 or 8" >&2; exit 2
+fi
+if [[ "$WEIGHT_BITS" == 4 && "$URMA" != 0 ]]; then
+  echo "A8W4 currently requires single-server compact MTE; URMA is not supported" >&2; exit 2
+fi
 if (( LOCAL_DEVICE_MAPPING != 0 && (URMA == 0 || RANKS_PER_SERVER == 0) )); then
   echo "server-local mapping requires explicit --rank-num-per-server and URMA" >&2; exit 2
 fi
@@ -99,7 +116,10 @@ if [[ -n "$HOSTFILE" && ! -f "$HOSTFILE" ]]; then echo "hostfile does not exist:
 export DISPATCH_MEGA_COMBINE_URMA="$URMA"
 export DISPATCH_MEGA_COMBINE_RANKS_PER_SERVER="$RANKS_PER_SERVER"
 export DISPATCH_MEGA_COMBINE_LOCAL_DEVICE_MAPPING="$LOCAL_DEVICE_MAPPING"
-export DISPATCH_MEGA_COMBINE_WORLD_SIZE="$WORLD_SIZE"
+if [[ -n "${ASCEND_RT_VISIBLE_DEVICES:-}" ]]; then
+  echo "[INFO] Ignoring ASCEND_RT_VISIBLE_DEVICES; binding physical devices with --first-device"
+  unset ASCEND_RT_VISIBLE_DEVICES
+fi
 if (( LOCAL_DEVICE_MAPPING != 0 )); then
   echo "[INFO] Each server maps rank%$RANKS_PER_SERVER to devices $FIRST_DEVICE-$((FIRST_DEVICE+RANKS_PER_SERVER-1))"
 else
@@ -115,8 +135,14 @@ case "${SOC}" in
 esac
 
 SCRIPT_DIR=$(cd "$(dirname "$0")" && pwd)
-OUT_DIR=${OUTPUT_DIR:-"${SCRIPT_DIR}/out"}
-BUILD_DIR="${SCRIPT_DIR}/build"
+DEFAULT_OUT_DIR="${SCRIPT_DIR}/out"
+if [[ "$WEIGHT_BITS" == 4 ]]; then DEFAULT_OUT_DIR+="/a8w4"; fi
+OUT_DIR=${OUTPUT_DIR:-"${DEFAULT_OUT_DIR}"}
+export DISPATCH_MEGA_COMBINE_AICORE_NUM="${AICORE_NUM}"
+export DISPATCH_MEGA_COMBINE_START_SYNC="${START_SYNC}"
+export DISPATCH_MEGA_COMBINE_WARMUP_ITERS="${WARMUP_ITERS}"
+export DISPATCH_MEGA_COMBINE_MEASURE_ITERS="${MEASURE_ITERS}"
+BUILD_DIR="${BUILD_DIR:-${SCRIPT_DIR}/build}"
 
 cmake -S "${SCRIPT_DIR}" -B "${BUILD_DIR}" \
   -DSOC_VERSION="${SOC}" \
@@ -131,31 +157,32 @@ if [[ "${BUILD_ONLY}" != "0" ]]; then
 fi
 
 # Validate runtime options before data generation or MPI; CMake already requires the SharedPool SDK.
-"${BUILD_DIR}/dispatch_mega_combine" --check-transport
+LD_LIBRARY_PATH="${BUILD_DIR}/lib:${LD_LIBRARY_PATH:-}" "${BUILD_DIR}/dispatch_mega_combine" --check-transport
 
 GEN_DATA_EXTRA_ARGS=()
 if [[ "${REUSE_DATA}" != "0" ]]; then
   GEN_DATA_EXTRA_ARGS+=(--reuse-data)
 fi
 
+# C++ tiling owns layout and capacity checks; preserve an explicit caller override.
+export HCCL_BUFFSIZE="${HCCL_BUFFSIZE:-512}"
+
 python3 "${SCRIPT_DIR}/scripts/gen_data.py" \
   --output-dir "${OUT_DIR}" \
   --world-size "${WORLD_SIZE}" \
   --m "${M}" --k "${K}" --n "${N}" \
-  --topk "${TOPK}" --experts "${EXPERTS}" \
+  --topk "${TOPK}" --experts "${EXPERTS}" --weight-bits "${WEIGHT_BITS}" \
+  --route-distribution "${ROUTE_DISTRIBUTION}" \
   --max-output-size "${MAX_OUTPUT_SIZE}" \
   --seed "${SEED}" \
   --atol "${ATOL}" \
   --rtol "${RTOL}" \
   "${GEN_DATA_EXTRA_ARGS[@]}"
 
+export LD_LIBRARY_PATH="${BUILD_DIR}/lib:${LD_LIBRARY_PATH:-}"
 export DISPATCH_MEGA_COMBINE_CASE_DIR="${OUT_DIR}"
-export DISPATCH_MEGA_COMBINE_AICORE_NUM="${AICORE_NUM}"
-export DISPATCH_MEGA_COMBINE_START_SYNC="${START_SYNC}"
-export DISPATCH_MEGA_COMBINE_WARMUP_ITERS="${WARMUP_ITERS}"
-export DISPATCH_MEGA_COMBINE_MEASURE_ITERS="${MEASURE_ITERS}"
 if ! command -v "${MPI_RUNNER}" >/dev/null 2>&1; then
-  echo "MPICH launcher not found: ${MPI_RUNNER}. Add MPICH to PATH or set MPI_RUNNER." >&2
+  echo "MPICH launcher not found: ${MPI_RUNNER}. Source the project environment before running." >&2
   exit 1
 fi
 MPI_VERSION=$("${MPI_RUNNER}" --version 2>&1 || true)

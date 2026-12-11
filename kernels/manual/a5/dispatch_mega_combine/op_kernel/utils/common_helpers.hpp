@@ -15,7 +15,7 @@ See LICENSE in the root of the software repository for the full text of the Lice
 
 #include <type_traits>
 
-#include "const_args.hpp"
+#include "common/const_args.hpp"
 
 template <class T, class U>
 AICORE inline constexpr auto ceilDiv(T lhs, U rhs)
@@ -24,14 +24,6 @@ AICORE inline constexpr auto ceilDiv(T lhs, U rhs)
     Common lhsValue = static_cast<Common>(lhs);
     Common rhsValue = static_cast<Common>(rhs);
     return (lhsValue + rhsValue - 1) / rhsValue;
-}
-
-template <class T, class U>
-AICORE inline constexpr auto alignUp(T value, U align)
-{
-    using Common = std::common_type_t<T, U>;
-    Common alignValue = static_cast<Common>(align);
-    return ceilDiv(static_cast<Common>(value), alignValue) * alignValue;
 }
 
 #endif // COMMON_HELPERS_HPP

@@ -204,7 +204,7 @@ void tmov_acc2vec_fb_quant_test(uint32_t M, uint32_t K, uint32_t N)
     EXPECT_TRUE(ret);
 }
 
-TEST_F(TMOVTest, case_nz2nd_1) { tmov_acc2vec_test<1, uint32_t, uint16_t, uint16_t, 1>(60, 127, 120); }
+TEST_F(TMOVTest, case_nz2nd_1) { tmov_acc2vec_test<1, uint32_t, uint16_t, uint16_t, 1>(59, 127, 119); }
 
 TEST_F(TMOVTest, case_nz2nd_2) { tmov_acc2vec_test<1, uint16_t, uint16_t, uint16_t, 2>(110, 100, 80); }
 

@@ -175,14 +175,23 @@ __tf__ AICORE void TMovCcToCb(
     constexpr bool enableNz2Nd = (DstTileData::isRowMajor && DstTileData::SFractal == SLayout::NoneBox);
     constexpr bool enableNz2Dn = (!DstTileData::isRowMajor && DstTileData::SFractal == SLayout::NoneBox);
     constexpr uint8_t unitFlagCtrl = static_cast<uint8_t>(Phase);
+    uint32_t srcStride = GetTmovAccSrcStride<SrcTileData>(validRow);
     if constexpr (enableNz2Nd || enableNz2Dn) {
+        if constexpr (enableNz2Nd) {
+            // validCol is an element count. if enable nz2nd, copy_matrix_cc_to_cbuf
+            // requires the moved column width to be 32-byte aligned.
+            validCol = CeilDivision(validCol, c0Size) * c0Size;
+        } else {
+            // validRow is an element count. if enable nz2dn, copy_matrix_cc_to_cbuf
+            // requires the moved row width to be 32-byte aligned.
+            validRow = CeilDivision(validRow, c0Size) * c0Size;
+        }
         SetLoop3Para();
     }
     if constexpr (enableNz2Dn) {
         constexpr uint64_t channelPara = static_cast<uint64_t>(1) << 48;
         set_channel_para(channelPara);
     }
-    uint32_t srcStride = GetTmovAccSrcStride<SrcTileData>(validRow);
     __cbuf__ dstType* dstAddr = (__cbuf__ dstType*)__cce_get_tile_ptr(dst);
     __cc__ srcType* srcData = (__cc__ srcType*)__cce_get_tile_ptr(src);
 
@@ -236,14 +245,20 @@ __tf__ AICORE void TMovCcToUb(
             validCol = CeilDivision(validCol, BLOCK_BYTE_SIZE) * BLOCK_BYTE_SIZE;
         }
     }
+    uint32_t srcStride = GetTmovAccSrcStride<SrcTileData>(validRow);
     if constexpr (enableNz2Nd) {
+        // validCol is an element count. if enable nz2nd, copy_matrix_cc_to_ub requires the moved
+        // column width to be 32-byte aligned, so round it up to C0 elements.
+        validCol = CeilDivision(validCol, c0Size) * c0Size;
         SetLoop3Para();
     } else if constexpr (enableNz2Dn) {
+        // validRow is an element count. if enable nz2dn, copy_matrix_cc_to_ub
+        // requires the moved row width to be 32-byte aligned, so round it up to C0 elements.
+        validRow = CeilDivision(validRow, c0Size) * c0Size;
         SetLoop3Para();
         constexpr uint64_t channelPara = static_cast<uint64_t>(1) << 48;
         set_channel_para(channelPara);
     }
-    uint32_t srcStride = GetTmovAccSrcStride<SrcTileData>(validRow);
     __ubuf__ dstType* dstAddr = (__ubuf__ dstType*)__cce_get_tile_ptr(dst);
     __cc__ srcType* srcData = (__cc__ srcType*)__cce_get_tile_ptr(src);
     pto_copy_matrix_cc_to_ub(
@@ -270,6 +285,8 @@ __tf__ AICORE void TMovCcToUb(
     constexpr uint64_t channelPara = static_cast<uint64_t>(1) << 48;
     set_channel_para(channelPara);
     uint32_t srcStride = GetTmovAccSrcStride<SrcTileData>(validRow);
+    constexpr int32_t c0Size = BLOCK_BYTE_SIZE / sizeof(dstType);
+    validRow = CeilDivision(validRow, c0Size) * c0Size;
     __ubuf__ dstType* dstAddr = (__ubuf__ dstType*)__cce_get_tile_ptr(dst);
     __cc__ srcType* srcData = (__cc__ srcType*)__cce_get_tile_ptr(src);
     pto_copy_matrix_cc_to_ub(

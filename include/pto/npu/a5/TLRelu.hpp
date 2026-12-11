@@ -65,7 +65,10 @@ PTO_INTERNAL void TLRELU_IMPL(TileDataDst& dst, TileDataSrc& src0, typename Tile
 
     PTO_ASSERT(
         (src0.GetValidCol() == dst.GetValidCol()) && (src0.GetValidRow() == dst.GetValidRow()),
-        "Number of columns and rows of src and dst must be the same.");
+        "Number of columns and rows of src and dst must be the same. "
+        "src actual: validRow=%u, validCol=%u; expected (dst): validRow=%u, validCol=%u.",
+        static_cast<unsigned>(src0.GetValidRow()), static_cast<unsigned>(src0.GetValidCol()),
+        static_cast<unsigned>(dst.GetValidRow()), static_cast<unsigned>(dst.GetValidCol()));
     unsigned validRow = dst.GetValidRow();
     unsigned validCol = dst.GetValidCol();
 

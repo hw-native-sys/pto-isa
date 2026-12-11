@@ -162,7 +162,8 @@ PTO_INTERNAL void TExpandsConvTile(TileData& dst, typename TileData::DType scala
         uint16_t repeatTimes = static_cast<uint16_t>(repeat);
         PTO_ASSERT(
             repeatTimes >= 1 && repeatTimes <= EXPANDS_MAX_SUPPORT_REPEAT_TIMES,
-            "ERROR: The range of convtile's (shape0 * shape1 * shape2 * shape3) is [1, 32767].");
+            "ERROR: convtile's (shape0 * shape1 * shape2 * shape3): repeatTimes=%u, valid range is [1, %d].",
+            static_cast<unsigned>(repeatTimes), EXPANDS_MAX_SUPPORT_REPEAT_TIMES);
         TExpandsMatConv<TileData>(dst.data(), scalar, repeatTimes);
     } else if constexpr (TileData::layout == pto::Layout::NDC1HWC0 || TileData::layout == pto::Layout::FRACTAL_Z_3D) {
         // dim5 is c0Size
@@ -172,7 +173,8 @@ PTO_INTERNAL void TExpandsConvTile(TileData& dst, typename TileData::DType scala
         uint16_t repeatTimes = static_cast<uint16_t>(repeat);
         PTO_ASSERT(
             repeatTimes >= 1 && repeatTimes <= EXPANDS_MAX_SUPPORT_REPEAT_TIMES,
-            "ERROR: The range of convtile's (shape0 * shape1 * shape2 * shape3 * shape4) is [1, 32767].");
+            "ERROR: convtile's (shape0 * shape1 * shape2 * shape3 * shape4): repeatTimes=%u, valid range is [1, %d].",
+            static_cast<unsigned>(repeatTimes), EXPANDS_MAX_SUPPORT_REPEAT_TIMES);
         TExpandsMatConv<TileData>(dst.data(), scalar, repeatTimes);
     }
 }
