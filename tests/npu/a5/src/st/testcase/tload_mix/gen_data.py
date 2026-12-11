@@ -31,6 +31,8 @@ class DataFormat(Enum):
     NCHW2FZ4D = 12
     NCDHW2NDC1HWC0 = 13
     NCDHW2FZ3D = 14
+    NCHW2NC1HW1HW0C0 = 15
+    NCDHW2NDC1HW1HW0C0 = 16
 
 
 def nchw_to_nc1hwc0(nchw_tensor: np.ndarray, c0: int = 16) -> np.ndarray:
@@ -131,6 +133,42 @@ def nchw_to_c1hw_n16_16_c0(nchw_tensor: np.ndarray, c0: int = 16) -> np.ndarray:
     final_tensor = rearranged.reshape(c1hw, n_div_16, 16, c0)
 
     return final_tensor
+
+
+def nchw_to_nc1hw1hw0c0(nchw_tensor: np.ndarray, c0: int = 16) -> np.ndarray:
+    """[N, C, H, W] -> [N, C1, HW/16, 16, C0]."""
+    if nchw_tensor.ndim != 4:
+        raise ValueError(f"The input must be a 4-dimensional NCHW tensor, current dim: {nchw_tensor.ndim}")
+
+    n, c, h, w = nchw_tensor.shape
+    c1 = (c + c0 - 1) // c0
+    hw = h * w
+    padded = np.zeros((n, c1 * c0, h, w), dtype=nchw_tensor.dtype)
+    padded[:, :c, :, :] = nchw_tensor
+    nc1c0hw = padded.reshape(n, c1, c0, hw)
+    load_hw = (hw + 15) // 16 * 16
+    nc1hw_c0 = nc1c0hw.transpose(0, 1, 3, 2)
+    padded_hw = np.zeros((n, c1, load_hw, c0), dtype=nchw_tensor.dtype)
+    padded_hw[:, :, :hw, :] = nc1hw_c0
+    return padded_hw.reshape(n, c1, load_hw // 16, 16, c0)
+
+
+def ncdhw_to_ndc1hw1hw0c0(ncdhw_tensor: np.ndarray, c0: int = 16) -> np.ndarray:
+    """[N, C, D, H, W] -> [N, D, C1, HW/16, 16, C0]."""
+    if ncdhw_tensor.ndim != 5:
+        raise ValueError(f"The input must be a 5-dimensional NCDHW tensor, current dim: {ncdhw_tensor.ndim}")
+
+    n, c, d, h, w = ncdhw_tensor.shape
+    c1 = (c + c0 - 1) // c0
+    hw = h * w
+    padded = np.zeros((n, c1 * c0, d, h, w), dtype=ncdhw_tensor.dtype)
+    padded[:, :c, :, :, :] = ncdhw_tensor
+    nc1c0dhw = padded.reshape(n, c1, c0, d, hw)
+    ndc1hw_c0 = nc1c0dhw.transpose(0, 3, 1, 4, 2)
+    load_hw = (hw + 15) // 16 * 16
+    padded_hw = np.zeros((n, d, c1, load_hw, c0), dtype=ncdhw_tensor.dtype)
+    padded_hw[..., :hw, :] = ndc1hw_c0
+    return padded_hw.reshape(n, d, c1, load_hw // 16, 16, c0)
 
 
 def ncdhw_to_c1dhw_n16_16_c0(ncdhw_tensor: np.ndarray, c0: int = 16) -> np.ndarray:
@@ -343,6 +381,17 @@ def gen_golden_data(case_name, param):
         golden_ncdhw[:] = x1_gm[:target_n, :target_c, :target_d, :target_h, :target_w]
         # 转换为NDC1HWC0格式
         golden = ncdhw_to_ndc1hwc0(golden_ncdhw, c0=c0_size)
+    elif param.load_type == DataFormat['NCHW2NC1HW1HW0C0'].value:
+        x1_gm = np.random.randint(1, 5, size=(whole_shape1,
+                                    whole_shape2, whole_shape3, whole_shape4)).astype(src_type)
+        golden_nchw = np.zeros(shape=(shape0, shape1 * shape4, shape2, shape3), dtype=src_type)
+        golden_nchw = x1_gm[0:shape0, 0:shape1 * shape4, 0:shape2, 0:shape3]
+        golden = nchw_to_nc1hw1hw0c0(golden_nchw, c0=c0_size)
+    elif param.load_type == DataFormat['NCDHW2NDC1HW1HW0C0'].value:
+        x1_gm = np.random.randint(1, 5, size=(whole_shape0, whole_shape1,
+                                    whole_shape2, whole_shape3, whole_shape4)).astype(src_type)
+        golden_ncdhw = x1_gm[0:shape0, 0:shape2 * c0_size, 0:shape1, 0:shape3, 0:shape4]
+        golden = ncdhw_to_ndc1hw1hw0c0(golden_ncdhw, c0=c0_size)
     elif param.load_type == DataFormat['NCDHW2FZ3D'].value:
         # whole_shape is guaranteed to be >= corresponding shape
         src_n = shape0
@@ -547,6 +596,16 @@ if __name__ == "__main__":
         "TLOADMIXTest.NCDHW2FZ3D_bfloat16_32_48_3_3_3_70_50_4_3_3_81_2",
         "TLOADMIXTest.NCDHW2FZ3D_float_48_14_5_2_2_224_224_7_2_2_40_3",
         "TLOADMIXTest.NCDHW2FZ3D_float_32_24_2_3_3_333_188_2_3_3_54_2",
+
+        "TLOADMIXTest.NCHW2NC1HW1HW0C0_int8_t_3_2_8_9_32_1_3_65_8_9",
+        "TLOADMIXTest.NCHW2NC1HW1HW0C0_bfloat16_10_1_16_9_16_1_256_255_16_9",
+        "TLOADMIXTest.NCHW2NC1HW1HW0C0_float_1_1_56_112_8_1_2_25_224_112",
+        "TLOADMIXTest.NCHW2NC1HW1HW0C0_int8_t_1_1_1_32_32_1_32_1_1_40",
+
+        "TLOADMIXTest.NCDHW2NDC1HW1HW0C0_int8_t_3_3_1_2_9_3_65_4_30_9",
+        "TLOADMIXTest.NCDHW2NDC1HW1HW0C0_bfloat16_10_2_1_9_2_256_128_2_100_2",
+        "TLOADMIXTest.NCDHW2NDC1HW1HW0C0_float_1_5_1_1_31_2_25_7_112_31",
+        "TLOADMIXTest.NCDHW2NDC1HW1HW0C0_int8_t_1_1_1_1_32_1_32_1_1_40",
     ]
 
     case_params_list = [
@@ -647,20 +706,32 @@ if __name__ == "__main__":
         TloadParams(np.float16, 75, 4, 16, 16, 64, 48, 5, 5, 100, 50, 5, 5, DataFormat["NCHW2FZ4D"].value),
         TloadParams(np.float32, 50, 3, 16, 8, 48, 14, 5, 5, 224, 224, 5, 5, DataFormat["NCHW2FZ4D"].value),
         TloadParams(np.float32, 27, 2, 16, 8, 32, 24, 3, 3, 333, 188, 3, 3, DataFormat["NCHW2FZ4D"].value),
-                         ## N D C1 H W  N C D H W
+        # N D C1 H W  N C D H W
         TloadParams(np.int8, 1, 2, 3, 11, 109, 3, 111, 2, 1023, 109, 1, 1, DataFormat["NCDHW2NDC1HWC0"].value),
         TloadParams(np.int8, 3, 3, 2, 15, 9, 3, 65, 4, 30, 50, 1, 1, DataFormat["NCDHW2NDC1HWC0"].value),
         TloadParams(np.float16, 1, 4, 6, 10, 10, 1, 96, 6, 100, 10, 1, 1, DataFormat["NCDHW2NDC1HWC0"].value),
         TloadParams(np.float16, 10, 2, 8, 16, 2, 256, 128, 2, 100, 7, 1, 1, DataFormat["NCDHW2NDC1HWC0"].value),
         TloadParams(np.float32, 1, 5, 1, 25, 31, 2, 25, 7, 112, 31, 1, 1, DataFormat["NCDHW2NDC1HWC0"].value),
         TloadParams(np.float32, 2, 2, 1, 43, 43, 3, 19, 2, 155, 180, 1, 1, DataFormat["NCDHW2NDC1HWC0"].value),
-                         ## srcN srcC srcD, srcH srcW N C D H W C1DHW N/16
+        # srcN srcC srcD, srcH srcW N C D H W C1DHW N/16
         TloadParams(np.int8, 48, 95, 2, 5, 5, 50, 111, 4, 5, 5, 150, 3, DataFormat["NCDHW2FZ3D"].value),
         TloadParams(np.int8, 32, 58, 2, 7, 7, 63, 127, 2, 7, 7, 196, 2, DataFormat["NCDHW2FZ3D"].value),
         TloadParams(np.float16, 48, 111, 2, 3, 3, 110, 112, 2, 3, 3, 126, 3, DataFormat["NCDHW2FZ3D"].value),
         TloadParams(np.float16, 32, 48, 3, 3, 3, 70, 50, 4, 3, 3, 81, 2, DataFormat["NCDHW2FZ3D"].value),
         TloadParams(np.float32, 48, 14, 5, 2, 2, 224, 224, 7, 2, 2, 40, 3, DataFormat["NCDHW2FZ3D"].value),
         TloadParams(np.float32, 32, 24, 2, 3, 3, 333, 188, 2, 3, 3, 54, 2, DataFormat["NCDHW2FZ3D"].value),
+
+        # [N,C,H,W] -> [N,C1,HW/16,16,C0]
+        TloadParams(np.int8, 3, 2, 8, 9, 32, 1, 3, 65, 8, 9, 1, 1, DataFormat["NCHW2NC1HW1HW0C0"].value),
+        TloadParams(np.float16, 10, 1, 16, 9, 16, 1, 256, 255, 16, 9, 1, 1, DataFormat["NCHW2NC1HW1HW0C0"].value),
+        TloadParams(np.float32, 1, 1, 56, 112, 8, 1, 2, 25, 224, 112, 1, 1, DataFormat["NCHW2NC1HW1HW0C0"].value),
+        TloadParams(np.int8, 1, 1, 1, 32, 32, 1, 32, 1, 1, 40, 1, 1, DataFormat["NCHW2NC1HW1HW0C0"].value),
+
+        # [N,C,D,H,W] -> [N,D,C1,HW/16,16,C0]
+        TloadParams(np.int8, 3, 3, 1, 2, 9, 3, 65, 4, 30, 9, 1, 1, DataFormat["NCDHW2NDC1HW1HW0C0"].value),
+        TloadParams(np.float16, 10, 2, 1, 9, 2, 256, 128, 2, 100, 2, 1, 1, DataFormat["NCDHW2NDC1HW1HW0C0"].value),
+        TloadParams(np.float32, 1, 5, 1, 1, 31, 2, 25, 7, 112, 31, 1, 1, DataFormat["NCDHW2NDC1HW1HW0C0"].value),
+        TloadParams(np.int8, 1, 1, 1, 1, 32, 1, 32, 1, 1, 40, 1, 1, DataFormat["NCDHW2NDC1HW1HW0C0"].value),
     ]
 
     for i, case_name in enumerate(case_name_list):

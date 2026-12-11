@@ -133,6 +133,9 @@ A5 上表内取值均透传给 DMA。CPU / costmodel 接受该模板并忽略。
       该配置用于反向卷积 dx 场景的输入扩张：源 GlobalTensor 的 H/W 仍描述紧凑输入，
       目的 ConvTile 的 H/W 应描述扩张后的空间，通常为 `(H - 1) * strideH + 1` 和
       `(W - 1) * strideW + 1`。调用方须自行保证源形状、目的形状和 stride 配置一致。
+    - A5 ConvTile 的 `NCHW -> NC1HW1HW0C0` 与 `NCDHW -> NDC1HW1HW0C0` 加载仅在源 GlobalTensor 的
+      `H == 1` 时支持切分 W（允许 `ShapeW != StrideW`）。当 `H != 1` 时，W 不能切分，要求
+      `ShapeW == StrideW`；`TLOAD` 会在运行时拒绝违反该组合的输入。
     - 在上述 A5 扩张路径中，`TLOAD` 只写源数据覆盖的位置；stride 扩张产生的空洞不会被写入，
       也不会被自动清零。若后续计算要求空洞为 0，须先初始化目的 ConvTile 所在存储。
       `strideH` / `strideW` 均为 1 时不启用扩张摆放，保持既有加载语义。
