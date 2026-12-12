@@ -172,6 +172,7 @@ PTO_INTERNAL void TMATMUL_IMPL(TileRes& cMatrix, TileLeft& aMatrix, TileRight& b
     uint16_t k = aMatrix.GetValidCol();
     uint16_t n = bMatrix.GetValidCol();
     CheckDynamicMmad(m, k, n);
+    CheckMadValidShape(cMatrix, aMatrix, bMatrix, m, k, n);
 
     TMatmul<Phase, TileRes, TileLeft, TileRight, false, true, true>(
         cMatrix.data(), aMatrix.data(), bMatrix.data(), m, k, n);
@@ -185,12 +186,14 @@ PTO_INTERNAL void TMATMUL_ACC_IMPL(TileRes& cOutMatrix, TileRes& cInMatrix, Tile
     PTO_ASSERT(
         cOutMatrix.data() == cInMatrix.data(),
         "TMATMUL_ACC: cOutMatrix and cInMatrix must reference the same accumulator tile. sameAddress=%u.",
-        cOutMatrix.data() == cInMatrix.data());
+        static_cast<unsigned>(cOutMatrix.data() == cInMatrix.data()));
 
     uint16_t m = aMatrix.GetValidRow();
     uint16_t k = aMatrix.GetValidCol();
     uint16_t n = bMatrix.GetValidCol();
     CheckDynamicMmad(m, k, n);
+    CheckMadAccValidShape(cOutMatrix, cInMatrix);
+    CheckMadValidShape(cOutMatrix, aMatrix, bMatrix, m, k, n);
 
     TMatmul<Phase, TileRes, TileLeft, TileRight, false, false, true>(
         cOutMatrix.data(), aMatrix.data(), bMatrix.data(), m, k, n);
