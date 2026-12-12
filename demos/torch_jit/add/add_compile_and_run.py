@@ -31,7 +31,7 @@ def test_add():
 
     z_ref = x + y
     torch.testing.assert_close(z, z_ref)
-    print("ADD test pass!")
+    print("ADD test passed!")
 
 
 if __name__ == "__main__":

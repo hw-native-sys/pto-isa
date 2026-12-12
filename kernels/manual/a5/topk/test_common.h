@@ -84,7 +84,7 @@ bool ReadFile(const std::string& filePath, size_t& fileSize, void* buffer, size_
     std::filebuf* buf = file.rdbuf();
     size_t size = buf->pubseekoff(0, std::ios::end, std::ios::in);
     if (size == 0) {
-        ERROR_LOG("file size is 0");
+        ERROR_LOG("File size is 0, path=%s", filePath.c_str());
         file.close();
         return false;
     }
@@ -103,7 +103,7 @@ bool ReadFile(const std::string& filePath, size_t& fileSize, void* buffer, size_
 bool WriteFile(const std::string& filePath, const void* buffer, size_t size)
 {
     if (buffer == nullptr) {
-        ERROR_LOG("Write file failed. buffer is nullptr");
+        ERROR_LOG("Write file failed, path=%s, buffer is nullptr", filePath.c_str());
         return false;
     }
 
@@ -120,7 +120,7 @@ bool WriteFile(const std::string& filePath, const void* buffer, size_t size)
     auto writeSize = write(fd, buffer, size);
     (void)close(fd);
     if (writeSize != size) {
-        ERROR_LOG("Write file Failed.");
+        ERROR_LOG("Write file failed. path=%s, expected size=%zu, actual size=%zd.", filePath.c_str(), size, writeSize);
         return false;
     }
 
@@ -292,9 +292,10 @@ bool ResultCmp(
         }
 
         if (eErr) {
-            std::cout << BOLD_RED << "idx: 0x" << eIdx << ", exp->" << expVal << ", act->" << actVal << ", diff->"
-                      << diff << ", diff ratio->" << relRatio << ", zero count->0x" << zeroCount << " [ERROR]" RESET
-                      << std::endl;
+            std::cout << BOLD_RED << "[ResultCmp failure replay] err count: " << errCount
+                      << ", err threshold: " << threshold << ", idx: 0x" << eIdx << ", exp->" << expVal << ", act->"
+                      << actVal << ", diff->" << diff << ", diff ratio->" << relRatio << ", zero count->0x" << zeroCount
+                      << " [ERROR]" RESET << std::endl;
         }
         rst = !((errCount > threshold || zeroCount > zeroCountThreshold));
         if (!rst) {
