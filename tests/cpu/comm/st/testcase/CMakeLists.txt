@@ -56,6 +56,8 @@ tgather
 tget_async_urma
 tput_async_notify_urma
 tput_async_urma
+linx_msgb
+linx_gqm_pubsub
 )
 
 foreach(TESTCASE ${ALL_TESTCASES})
