@@ -214,8 +214,19 @@ correctness testing and does not model a specific on-chip address.
 - CPU arg-reduce implementations (`TCOLARGMIN`, `TCOLARGMAX`, `TROWARGMIN`, and `TROWARGMAX`) accept integral,
   `half`, `bfloat16_t`, and `float` source elements. Index outputs must use `int32_t` or `uint32_t`; the temporary tile
   argument is unused by CPU_SIM.
-- CPU_SIM supports the AIV paths of `TGATHER` and `TSCATTER`, but does not provide a functional `CollEngine::CCU`
-  path. The CPU headers include deferred compile-time rejection for unsupported CCU calls; use the A5 NPU backend.
+- CPU_SIM supports `CollEngine::AIV` and `CollEngine::CCU` for `TGATHER`, `TREDUCE`, `TSCATTER`, and `TBROADCAST`,
+  including the single-buffer and ping-pong overloads. The CCU path runs in software and does not use a hardware CKE gate.
+    - `CcuInputSource::HostManaged`: The caller fills the input buffers before the root invokes the collective.
+    - `CcuInputSource::AivStored` with `TGATHER` or `TREDUCE`: Each rank calls once per invocation, sets `ctx.selfIdx`
+      to its own rank index, and stores its computed tile into `parallelGroup[selfIdx]`. All calls must agree on the
+      rank count and root index and share the same array of rank tensor descriptors. Separate `ParallelGroup` wrappers
+      over that array are allowed; separate descriptor arrays pointing to the same data buffers are not equivalent.
+      The last rank to finish storing completes the collective into the root's destination, regardless of arrival order.
+      The root call can return before the output is ready. Keep the descriptor array and input/output buffers valid
+      until all calls return, then consume the output or start another invocation of the same collective on that array.
+    - `CcuInputSource::AivStored` with `TSCATTER` or `TBROADCAST`: The root identifies itself with `ctx.selfIdx`, stores
+      its computed tile into `srcGlobalData`, and distributes it to the destination buffers. Non-root ranks do not
+      publish input tiles and do not need to call; their destination buffers must already be allocated and writable.
 - `SYNCALL`, including its workspace-bearing Soft forms, is currently a compatibility no-op in CPU_SIM. It must not
   be used as a CPU worker barrier. Use a synchronization or communication operation with an implemented CPU path when
   workers need to exchange data.

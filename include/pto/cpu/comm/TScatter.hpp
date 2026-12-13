@@ -148,6 +148,15 @@ PTO_INTERNAL void TSCATTER_CCU_IMPL(
     ParallelGroupType& parallelGroup, GlobalSrcData& srcGlobalData, TileData& stagingTileData,
     const CcuTriggerContext& ctx, WaitEvents&... events)
 {
+    // CPU-SIM models the CCU input port in software. With AivStored the root's
+    // AIV publishes its tile into the registered source buffer, then the root
+    // scatters. HostManaged keeps the legacy behaviour.
+    if (ctx.inputSource == CcuInputSource::AivStored) {
+        if (ctx.selfIdx != static_cast<uint32_t>(parallelGroup.GetRootIdx())) {
+            return;
+        }
+        TSTORE(srcGlobalData, stagingTileData);
+    }
     pto::comm::TSCATTER_IMPL(parallelGroup, srcGlobalData, stagingTileData);
 }
 
@@ -158,20 +167,25 @@ PTO_INTERNAL void TSCATTER_CCU_IMPL(
     ParallelGroupType& parallelGroup, GlobalSrcData& srcGlobalData, TileData& pingTile, TileData& pongTile,
     const CcuTriggerContext& ctx, WaitEvents&... events)
 {
+    if (ctx.inputSource == CcuInputSource::AivStored) {
+        if (ctx.selfIdx != static_cast<uint32_t>(parallelGroup.GetRootIdx())) {
+            return;
+        }
+        TSTORE(srcGlobalData, pingTile);
+    }
     pto::comm::TSCATTER_IMPL(parallelGroup, srcGlobalData, pingTile);
 }
 
-// CCU engine is only available on A5 NPU hardware.  Deferred-fail stub
-// mirroring the a2a3 pattern: the template name must exist in `pto::comm`
-// so that `::pto::comm::TSCATTER_CCU_IMPL<engine>(...)` in pto_comm_inst.hpp
-// parses on CPU simulator builds; the static_assert depends on `engine` and
-// fires only if the overload is actually instantiated.
-template <CollEngine engine = CollEngine::CCU, typename... Args>
-PTO_INTERNAL void TSCATTER_CCU_IMPL(Args&&...)
+// Fallback for argument lists that do not match the CCU overloads above.
+// The template name must exist in `pto::comm` so that
+// `::pto::comm::TSCATTER_CCU_IMPL<engine>(...)` in pto_comm_inst.hpp parses on
+// CPU simulator builds; the static_assert depends on `engine` and fires only if
+// this overload is actually instantiated.
+template <CollEngine engine = CollEngine::CCU>
+PTO_INTERNAL void TSCATTER_CCU_IMPL(...)
 {
     static_assert(
-        engine != CollEngine::CCU, "TSCATTER<CollEngine::CCU> is not supported on the CPU simulator; "
-                                   "CCU engine requires A5 NPU hardware.");
+        engine != CollEngine::CCU, "TSCATTER<CollEngine::CCU>: no matching CPU-SIM CCU overload for these arguments.");
 }
 
 } // namespace comm

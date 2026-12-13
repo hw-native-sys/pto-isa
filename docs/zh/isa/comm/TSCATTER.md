@@ -41,7 +41,7 @@ tscatter %group, %src : (!pto.group<...>, !pto.memref<...>)
 
 - `engine`：
     - `CollEngine::AIV`（默认）
-    - `CollEngine::CCU`（Ascend950，仅 NPU_ARCH 3510）
+    - `CollEngine::CCU`（Ascend950 硬件，NPU_ARCH 3510；CPU_SIM 也支持）
 
 ## C++ 内建接口
 
@@ -75,7 +75,7 @@ A5 异步重载使用 `<CollEngine::CCU>` 和 `CcuExecContext`，Host 注册 `cc
 
 - **CPU_SIM引擎支持**：
     - CPU实现支持 `CollEngine::AIV`。
-    - CPU_SIM 没有可用的 `CollEngine::CCU` 功能路径，其 deferred-fail 重载会在编译期拒绝不支持的 CCU 调用；CCU 路径应使用 A5 NPU 后端。
+    - `CollEngine::CCU` 支持两种缓冲重载。`HostManaged` 模式下，根节点使用预填充的源缓冲区；`AivStored` 模式下，根节点先将暂存 Tile（或 ping Tile）写入 `srcGlobalData`，再执行 scatter。非根节点只需提供可写的目标缓冲区。详见 [CPU_SIM 指南](../../coding/cpu_sim.md)。
 - **类型约束**：
     - `ParallelGroup::value_type::RawDType` 必须等于 `GlobalSrcData::RawDType`。
     - `TileData::DType` 必须等于 `GlobalSrcData::RawDType`。

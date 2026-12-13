@@ -32,6 +32,8 @@ constexpr int NCHW2NC1HWC0 = 10;
 constexpr int NCHW2FZ4D = 11;
 constexpr int NCDHW2NDC1HWC0 = 12;
 constexpr int NCDHW2FZ3D = 13;
+constexpr int NCHW2NC1HW1HW0C0 = 14;
+constexpr int NCDHW2NDC1HW1HW0C0 = 15;
 } // namespace TloadMixTestFormat
 
 template <
@@ -78,6 +80,14 @@ void TLOADMIXFUNC()
     } else if constexpr (format == TloadMixTestFormat::NCDHW2FZ3D) {
         cFileSize = BASEM * BASEK * n0 * c0SizeByte;
         aFileSize = WN1 * WN2 * WN3 * WN4 * WN5 * sizeof(T);
+    } else if constexpr (
+        format == TloadMixTestFormat::NCHW2NC1HW1HW0C0 || format == TloadMixTestFormat::NCDHW2NDC1HW1HW0C0) {
+        constexpr int loadHW = ((format == TloadMixTestFormat::NCDHW2NDC1HW1HW0C0 ? N4 * N5 : N3 * N4) + 15) / 16 * 16;
+        if constexpr (format == TloadMixTestFormat::NCHW2NC1HW1HW0C0) {
+            cFileSize = N1 * N2 * loadHW * N5 * sizeof(T);
+        } else {
+            cFileSize = N1 * N2 * N3 * loadHW * c0SizeByte;
+        }
     }
 
     aclInit(nullptr);
@@ -514,6 +524,42 @@ TEST_F(TLOADMIXTest, NCDHW2FZ3D_float_48_14_5_2_2_224_224_7_2_2_40_3)
 TEST_F(TLOADMIXTest, NCDHW2FZ3D_float_32_24_2_3_3_333_188_2_3_3_54_2)
 {
     TLOADMIXFUNC<float, 13, 32, 24, 2, 3, 3, 333, 188, 2, 3, 3, 54, 2>();
+}
+
+// 14 : NCHW2NC1HW1HW0C0
+TEST_F(TLOADMIXTest, NCHW2NC1HW1HW0C0_int8_t_3_2_8_9_32_1_3_65_8_9)
+{
+    TLOADMIXFUNC<int8_t, 14, 3, 2, 8, 9, 32, 1, 3, 65, 8, 9, 1, 1>();
+}
+TEST_F(TLOADMIXTest, NCHW2NC1HW1HW0C0_bfloat16_10_1_16_9_16_1_256_255_16_9)
+{
+    TLOADMIXFUNC<uint16_t, 14, 10, 1, 16, 9, 16, 1, 256, 255, 16, 9, 1, 1>();
+}
+TEST_F(TLOADMIXTest, NCHW2NC1HW1HW0C0_float_1_1_56_112_8_1_2_25_224_112)
+{
+    TLOADMIXFUNC<float, 14, 1, 1, 56, 112, 8, 1, 2, 25, 224, 112, 1, 1>();
+}
+TEST_F(TLOADMIXTest, NCHW2NC1HW1HW0C0_int8_t_1_1_1_32_32_1_32_1_1_40)
+{
+    TLOADMIXFUNC<int8_t, 14, 1, 1, 1, 32, 32, 1, 32, 1, 1, 40, 1, 1>();
+}
+
+// 15 : NCDHW2NDC1HW1HW0C0
+TEST_F(TLOADMIXTest, NCDHW2NDC1HW1HW0C0_int8_t_3_3_1_2_9_3_65_4_30_9)
+{
+    TLOADMIXFUNC<int8_t, 15, 3, 3, 1, 2, 9, 3, 65, 4, 30, 9, 1, 1>();
+}
+TEST_F(TLOADMIXTest, NCDHW2NDC1HW1HW0C0_bfloat16_10_2_1_9_2_256_128_2_100_2)
+{
+    TLOADMIXFUNC<uint16_t, 15, 10, 2, 1, 9, 2, 256, 128, 2, 100, 2, 1, 1>();
+}
+TEST_F(TLOADMIXTest, NCDHW2NDC1HW1HW0C0_float_1_5_1_1_31_2_25_7_112_31)
+{
+    TLOADMIXFUNC<float, 15, 1, 5, 1, 1, 31, 2, 25, 7, 112, 31, 1, 1>();
+}
+TEST_F(TLOADMIXTest, NCDHW2NDC1HW1HW0C0_int8_t_1_1_1_1_32_1_32_1_1_40)
+{
+    TLOADMIXFUNC<int8_t, 15, 1, 1, 1, 1, 32, 1, 32, 1, 1, 40, 1, 1>();
 }
 
 template <

@@ -169,7 +169,18 @@ CPU_SIM 默认采用架构对应的 UB 容量：A2A3 为 192 KiB，A5 为 256 Ki
 - TileData `TPUSH`/`TPOP`/`TFREE` 使用主机侧 `TPipe` FIFO 模型。该模型会等待空闲槽位和就绪数据。对于 `Direction::DIR_BOTH`，C2V 和 V2C 使用独立的环形队列，每个方向各有 `SlotNum` 个槽位及独立的 payload、游标和同步状态。该模型通过模拟的 block/subblock 上下文协调 split lane。即使生成代码传入了非空 NPU GM workspace，TileData 数据也始终保存在主机 FIFO 状态拥有的槽位中，CPU_SIM 不会访问该 workspace。`TFREE` 会参与 CPU FIFO 的释放协议并释放对应方向，不是 A2A3 TileData 路径中的空操作。在 `TileSplitAxis::TILE_NO_SPLIT` 下，TileData `TPUSH` 按实际搬运窗口的形状（即所推送 Tile 的有效形状）排布槽位 payload，因此推送宽 Tile 的窄视图时，行与消费者弹出的 Tile 仍然对齐；split 轴仍使用生产者 Tile 的声明形状。CPU_SIM 当前不支持公共 GlobalData `TALLOC`/`TPUSH`/`TPOP`/`TFREE` 流程。
 - CPU_SIM 中，Tile-vs-Tile `TCMPS` 重载逐元素比较 `src0[i,j]` 与 `src1[i,j]`。该行为与 A5 一致，与 A2/A3 的标量广播行为不同；标量重载仍按通常的标量比较语义执行。
 - CPU arg-reduce 实现（`TCOLARGMIN`、`TCOLARGMAX`、`TROWARGMIN` 和 `TROWARGMAX`）支持 integral、`half`、`bfloat16_t` 和 `float` 源元素。索引输出必须为 `int32_t` 或 `uint32_t`，临时 Tile 参数在 CPU_SIM 中不使用。
-- CPU_SIM 支持 `TGATHER` 和 `TSCATTER` 的 AIV 路径，但没有可用的 `CollEngine::CCU` 功能实现。CPU 头文件通过 deferred-fail 在编译期拒绝不支持的 CCU 调用；CCU 路径应使用 A5 NPU 后端。
+- CPU_SIM 为 `TGATHER`、`TREDUCE`、`TSCATTER` 和 `TBROADCAST` 提供 `CollEngine::AIV` 与 `CollEngine::CCU`
+  路径，支持单缓冲和乒乓双缓冲重载。CCU 路径由软件实现，不使用硬件 CKE 门控。
+    - `CcuInputSource::HostManaged`：调用方预先填充输入缓冲区，再由根节点调用集合通信指令。
+    - `CcuInputSource::AivStored` 下的 `TGATHER` 或 `TREDUCE`：每次操作中，每个 rank 调用一次，将 `ctx.selfIdx`
+      设为自身的 rank 索引，并将计算结果从 Tile 写入 `parallelGroup[selfIdx]`。各次调用必须使用相同的 rank 数量和
+      根节点索引，并共享同一个 rank 张量描述符数组。可以使用指向该数组的不同 `ParallelGroup` 对象；即使指向相同的
+      数据缓冲区，不同的描述符数组也不会被视为同一个数组。最后完成写入的 rank 执行集合操作，将结果写入根节点的
+      目标缓冲区，不受 rank 到达顺序的影响。根节点的调用可能在输出就绪前返回。所有调用返回之前，描述符数组和
+      输入输出缓冲区必须保持有效；所有调用返回后，才可读取结果或在该数组上再次发起同一种集合操作。
+    - `CcuInputSource::AivStored` 下的 `TSCATTER` 或 `TBROADCAST`：根节点通过 `ctx.selfIdx` 标识自身，将计算结果
+      从 Tile 写入 `srcGlobalData`，再将数据分发到目标缓冲区。非根节点不发布输入 Tile，无需调用，但其目标缓冲区
+      必须已分配且可写。
 - `SYNCALL`（包括带 workspace 的 Soft 形式）当前在 CPU_SIM 中只是兼容性空操作，不能作为 CPU 工作线程屏障。工作线程需要交换数据时，必须使用已有 CPU 实现的同步或通信操作。
 - 外部 simulator 可通过 `pto::cpu_sim::register_hooks` 提供 subblock ID 和共享 `TPipe` 状态回调。未直接注册回调时，CPU_SIM 还会从主机进程解析 `pto_sim_get_subblock_id` 和 `pto_sim_get_pipe_shared_state` 符号。
 

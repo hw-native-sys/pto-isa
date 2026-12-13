@@ -674,6 +674,65 @@ __tf__ PTO_INTERNAL void TLoadNCHW(
 }
 
 template <typename Op, typename TileData, typename GlobalData>
+__tf__ PTO_INTERNAL void TLoadNCHW2NC1HW1HW0C0(
+    typename TileData::TileDType __out__ dst, typename GlobalData::DType __in__* src, int srcShape0, int srcShape1,
+    int srcShape2, int srcShape3, int srcShape4, int64_t gStride0, int64_t gStride1, int64_t gStride2, int64_t gStride3,
+    int64_t gStride4, int dstShape0, int dstShape1, int dstShape2, int dstShape3)
+{
+#if defined(PTO_COMPILE_CUBE)
+    __cbuf__ typename TileData::DType* dstAddr = (__cbuf__ typename TileData::DType*)__cce_get_tile_ptr(dst);
+
+    typename GlobalData::DType* srcAddrP = src;
+    __cbuf__ typename TileData::DType* dstAddrP = dstAddr;
+    __cbuf__ typename TileData::DType* dstAddrO = dstAddr;
+    constexpr uint32_t c0ElemCount = C0_SIZE_BYTE / sizeof(typename TileData::DType);
+
+    // ConvTile layout is [N,C1,HW/16,16,C0] = [dstShape0, dstShape1, dstShape2, dstShape3, c0ElemCount]
+    // GlobalTensor layout is [1,N,C,H,W] = [1, srcShape1, srcShape2, srcShape3, srcShape4]
+    PTO_ASSERT(dstShape3 == 16, "Fix: dst layout [N,C1,HW/16,16,C0], dstShape3 must be 16! dstShape3 = %d.", dstShape3);
+    PTO_ASSERT(
+        srcShape2 <= dstShape1 * c0ElemCount,
+        "Fix: src layout is [1,N,C,H,W],dst layout [N,C1,H,W,C0], srcC should be <= dstC1 * dstC0! srcC=%d, dstC1=%d, "
+        "dstC0=%u.",
+        srcShape2, dstShape1, c0ElemCount);
+    PTO_ASSERT(
+        srcShape3 == 1 || gStride3 == srcShape4,
+        "Fix: src layout is [1,N,C,H,W],dst layout [N,C1,HW/16,16,C0], when H != 1, W cannot be sliced, "
+        "gStride3 should be equal to srcShape4! srcH=%d, srcW=%d, gStride3=%lu.",
+        srcShape3, srcShape4, static_cast<unsigned long>(gStride3));
+    PTO_ASSERT(
+        srcShape3 * srcShape4 <= UINT16_MAX,
+        "Fix: src layout is [1,N,C,H,W],dst layout [N,C1,HW/16,16,C0], H*W is too large! srcHW=%d.",
+        srcShape3 * srcShape4);
+    PTO_ASSERT(
+        dstShape2 * dstShape3 >= srcShape3 * srcShape4,
+        "Fix: src layout is [1,N,C,H,W],dst layout [N,C1,HW/16,16,C0], dst HW is 16-aligned and should cover src "
+        "HW! dstHW=%d, srcHW=%d.",
+        dstShape2 * dstShape3, srcShape3 * srcShape4);
+
+    uint16_t nValue = srcShape3 * srcShape4;
+    uint32_t dValue = srcShape2; // srcC is dValue
+    uint64_t loop4SrcStride = 0;
+    uint64_t loop1SrcStride = GetByteSize<typename TileData::DType>(gStride2);
+    uint16_t loop2DstStride = 1;
+    uint16_t loop3DstStride = dstShape2 * dstShape3;                   // unit is 32B
+    uint16_t loop4DstStride = dstShape3;                               // dstW
+    uint64_t mte2NzPara = static_cast<uint64_t>(loop4DstStride) << 48; // MTE2_NZ_PARA[63:48]
+    mte2NzPara |= static_cast<uint64_t>(loop3DstStride) << 32;         // MTE2_NZ_PARA[47:32]
+    mte2NzPara |= static_cast<uint64_t>(loop2DstStride) << 16;         // MTE2_NZ_PARA[31:16]
+    mte2NzPara |= static_cast<uint64_t>(1);                            // MTE2_NZ_PARA[15:0] dnNum = 1
+    set_mte2_nz_para(mte2NzPara);
+
+    for (uint32_t i = 0; i < dstShape0; i++) {
+        srcAddrP = src + i * gStride1;
+        dstAddrP = dstAddrO + i * dstShape1 * dstShape2 * dstShape3 * c0ElemCount;
+        Op::template TLoadCubeInstr<pto::Layout::DN>(
+            dstAddrP, srcAddrP, loop1SrcStride, nValue, dValue, loop4SrcStride);
+    }
+#endif
+}
+
+template <typename Op, typename TileData, typename GlobalData>
 __tf__ PTO_INTERNAL void TLoadNCHW2FractalZ(
     typename TileData::TileDType __out__ dst, typename GlobalData::DType __in__* src, int srcShape0, int srcShape1,
     int srcShape2, int srcShape3, int srcShape4, int64_t gStride0, int64_t gStride1, int64_t gStride2, int64_t gStride3,
@@ -814,6 +873,71 @@ __tf__ PTO_INTERNAL void TLoadNCDHW2FractalZ3D(
 }
 
 template <typename Op, typename TileData, typename GlobalData>
+__tf__ PTO_INTERNAL void TLoadNCDHW2NDC1HW1HW0C0(
+    typename TileData::TileDType __out__ dst, typename GlobalData::DType __in__* src, int srcShape0, int srcShape1,
+    int srcShape2, int srcShape3, int srcShape4, int64_t gStride0, int64_t gStride1, int64_t gStride2, int64_t gStride3,
+    int64_t gStride4, int dstShape0, int dstShape1, int dstShape2, int dstShape3, int dstShape4)
+{
+#if defined(PTO_COMPILE_CUBE)
+    __cbuf__ typename TileData::DType* dstAddr = (__cbuf__ typename TileData::DType*)__cce_get_tile_ptr(dst);
+    typename GlobalData::DType* srcAddr = src;
+
+    constexpr uint32_t c0ElemCount = C0_SIZE_BYTE / sizeof(typename TileData::DType);
+    typename GlobalData::DType* srcAddrP = srcAddr;
+    __cbuf__ typename TileData::DType* dstAddrP = dstAddr;
+    __cbuf__ typename TileData::DType* dstAddrO = dstAddr;
+
+    // ConvTile layout is [N,D,C1,HW/16,16,C0] = [dstShape0, dstShape1, dstShape2, dstShape3, dstShape4, C0]
+    // GlobalTensor layout is [N,C,D,H,W] = [srcShape0, srcShape1, srcShape2, srcShape3, srcShape4]
+    PTO_ASSERT(
+        dstShape4 == 16, "Fix: dst layout [N,D,C1,HW/16,16,C0], dstShape4 must be 16! dstShape4 = %d.", dstShape4);
+    PTO_ASSERT(
+        srcShape1 <= dstShape2 * c0ElemCount,
+        "Fix: src layout is [N,C,D,H,W],dst layout [N,D,C1,HW/16,16,C0], srcC should be <= dstC1 * dstC0! srcC=%d, "
+        "dstC1=%d, dstC0=%u.",
+        srcShape1, dstShape2, c0ElemCount);
+    PTO_ASSERT(
+        srcShape3 == 1 || gStride3 == srcShape4,
+        "Fix: src layout is [N,C,D,H,W],dst layout [N,D,C1,HW/16,16,C0], when H != 1, W cannot be sliced, "
+        "gStride3 should be equal to srcShape4! srcH=%d, srcW=%d, gStride3=%lu.",
+        srcShape3, srcShape4, static_cast<unsigned long>(gStride3));
+    PTO_ASSERT(
+        srcShape3 * srcShape4 <= UINT16_MAX,
+        "Fix: src layout is [N,C,D,H,W],dst layout [N,D,C1,HW/16,16,C0], H*W is too large! srcHW=%d.",
+        srcShape3 * srcShape4);
+    PTO_ASSERT(
+        dstShape3 * dstShape4 >= srcShape3 * srcShape4,
+        "Fix: src layout is [N,C,D,H,W],dst layout [N,D,C1,HW/16,16,C0], dst HW is 16-aligned and should cover src "
+        "HW! dstHW=%d, srcHW=%d.",
+        dstShape3 * dstShape4, srcShape3 * srcShape4);
+
+    uint16_t nValue = srcShape3 * srcShape4; // src H*W; dst HW/16*16 may be greater
+    uint32_t dValue = srcShape1;             // srcC is dValue
+    uint64_t loop4SrcStride = 0;
+    uint64_t loop1SrcStride = GetByteSize<typename TileData::DType>(gStride1); // unit Byte
+    uint16_t loop2DstStride = 1;
+    uint16_t loop3DstStride = dstShape3 * dstShape4;                   // unit is 32B
+    uint16_t loop4DstStride = dstShape4;                               // dstW
+    uint64_t mte2NzPara = static_cast<uint64_t>(loop4DstStride) << 48; // MTE2_NZ_PARA[63:48]
+    mte2NzPara |= static_cast<uint64_t>(loop3DstStride) << 32;         // MTE2_NZ_PARA[47:32]
+    mte2NzPara |= static_cast<uint64_t>(loop2DstStride) << 16;         // MTE2_NZ_PARA[31:16]
+    mte2NzPara |= static_cast<uint64_t>(1);                            // MTE2_NZ_PARA[15:0] dnNum = 1
+    set_mte2_nz_para(mte2NzPara);
+
+    for (uint32_t i = 0; i < dstShape0; i++) {
+        srcAddr = src + i * gStride0;
+        dstAddr = dstAddrO + i * dstShape1 * dstShape2 * dstShape3 * dstShape4 * c0ElemCount;
+        for (uint32_t j = 0; j < srcShape2; j++) { // use dn2nz, inner iterations : srcD
+            srcAddrP = srcAddr + j * gStride2;
+            dstAddrP = dstAddr + j * dstShape2 * dstShape3 * dstShape4 * c0ElemCount;
+            Op::template TLoadCubeInstr<pto::Layout::DN>(
+                dstAddrP, srcAddrP, loop1SrcStride, nValue, dValue, loop4SrcStride);
+        }
+    }
+#endif
+}
+
+template <typename Op, typename TileData, typename GlobalData>
 __tf__ PTO_INTERNAL void TLoad5HD(
     typename TileData::TileDType __out__ dst, typename GlobalData::DType __in__* src, int srcShape0, int srcShape1,
     int srcShape2, int srcShape3, int64_t gStride0, int64_t gStride1, int64_t gStride2, int64_t gStride3,
@@ -888,9 +1012,11 @@ PTO_INTERNAL void CheckConvTileData(TileData& dst, GlobalData& src)
         (GlobalData::layout == pto::Layout::FRACTAL_Z && TileData::layout == pto::Layout::FRACTAL_Z) ||
         (GlobalData::layout == pto::Layout::NHWC && TileData::layout == pto::Layout::NC1HWC0) ||
         (GlobalData::layout == pto::Layout::NCHW && TileData::layout == pto::Layout::NC1HWC0) ||
+        (GlobalData::layout == pto::Layout::NCHW && TileData::layout == pto::Layout::NC1HW1HW0C0) ||
         (GlobalData::layout == pto::Layout::NCHW && TileData::layout == pto::Layout::FRACTAL_Z) ||
         (GlobalData::layout == pto::Layout::NCDHW && TileData::layout == pto::Layout::FRACTAL_Z_3D) ||
-        (GlobalData::layout == pto::Layout::NCDHW && TileData::layout == pto::Layout::NDC1HWC0);
+        (GlobalData::layout == pto::Layout::NCDHW && TileData::layout == pto::Layout::NDC1HWC0) ||
+        (GlobalData::layout == pto::Layout::NCDHW && TileData::layout == pto::Layout::NDC1HW1HW0C0);
     static_assert(isSameLayout == true, "Fix: Src layout must be NC1HWC0 or FRACTAL_Z or NHWC or NCHW or NCDHW!");
 }
 
@@ -927,6 +1053,12 @@ PTO_INTERNAL void TLOAD_CONVTILE_IMPL(TileData& dst, GlobalData& src)
             src.GetStride(0), src.GetStride(1), src.GetStride(2), src.GetStride(3), src.GetStride(4), dst.GetShape(0),
             dst.GetShape(1), dst.GetShape(2), dst.GetShape(3), dst.GetStrideW(), dst.GetStrideH());
     } else if constexpr (
+        GlobalData::layout == pto::Layout::NCHW && TileData::layout == pto::Layout::NC1HW1HW0C0) { // NCHW->NC1HW1HW0C0
+        TLoadNCHW2NC1HW1HW0C0<A5LoadOp<l2Control>, TileData, GlobalData>(
+            dst.data(), src.data(), src.GetShape(0), src.GetShape(1), src.GetShape(2), src.GetShape(3), src.GetShape(4),
+            src.GetStride(0), src.GetStride(1), src.GetStride(2), src.GetStride(3), src.GetStride(4), dst.GetShape(0),
+            dst.GetShape(1), dst.GetShape(2), dst.GetShape(3));
+    } else if constexpr (
         GlobalData::layout == pto::Layout::NCHW &&
         TileData::layout == pto::Layout::FRACTAL_Z) { // NCHW->[C1HW,N/16,16,C0]
         TLoadNCHW2FractalZ<A5LoadOp<l2Control>, TileData, GlobalData>(
@@ -938,6 +1070,11 @@ PTO_INTERNAL void TLOAD_CONVTILE_IMPL(TileData& dst, GlobalData& src)
             dst.data(), src.data(), src.GetShape(0), src.GetShape(1), src.GetShape(2), src.GetShape(3), src.GetShape(4),
             src.GetStride(0), src.GetStride(1), src.GetStride(2), src.GetStride(3), src.GetStride(4), dst.GetShape(0),
             dst.GetShape(1), dst.GetShape(2), dst.GetShape(3), dst.GetShape(4), dst.GetStrideW(), dst.GetStrideH());
+    } else if constexpr (GlobalData::layout == pto::Layout::NCDHW && TileData::layout == pto::Layout::NDC1HW1HW0C0) {
+        TLoadNCDHW2NDC1HW1HW0C0<A5LoadOp<l2Control>, TileData, GlobalData>(
+            dst.data(), src.data(), src.GetShape(0), src.GetShape(1), src.GetShape(2), src.GetShape(3), src.GetShape(4),
+            src.GetStride(0), src.GetStride(1), src.GetStride(2), src.GetStride(3), src.GetStride(4), dst.GetShape(0),
+            dst.GetShape(1), dst.GetShape(2), dst.GetShape(3), dst.GetShape(4));
     } else if constexpr (GlobalData::layout == pto::Layout::NCDHW && TileData::layout == pto::Layout::FRACTAL_Z_3D) {
         TLoadNCDHW2FractalZ3D<A5LoadOp<l2Control>, TileData, GlobalData>(
             dst.data(), src.data(), src.GetShape(0), src.GetShape(1), src.GetShape(2), src.GetShape(3), src.GetShape(4),

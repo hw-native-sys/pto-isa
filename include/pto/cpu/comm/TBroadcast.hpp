@@ -74,6 +74,15 @@ PTO_INTERNAL void TBROADCAST_CCU_IMPL(
     ParallelGroupType& parallelGroup, GlobalSrcData& srcGlobalData, TileData& stagingTileData,
     const CcuTriggerContext& ctx, WaitEvents&... events)
 {
+    // CPU-SIM models the CCU input port in software. With AivStored the root's
+    // AIV publishes its tile into the registered source buffer, then the root
+    // broadcasts. HostManaged keeps the legacy behaviour.
+    if (ctx.inputSource == CcuInputSource::AivStored) {
+        if (ctx.selfIdx != static_cast<uint32_t>(parallelGroup.GetRootIdx())) {
+            return;
+        }
+        TSTORE(srcGlobalData, stagingTileData);
+    }
     TBroadcast_Impl<ParallelGroupType, GlobalSrcData>(parallelGroup, srcGlobalData);
 }
 
@@ -84,6 +93,12 @@ PTO_INTERNAL void TBROADCAST_CCU_IMPL(
     ParallelGroupType& parallelGroup, GlobalSrcData& srcGlobalData, TileData& pingTile, TileData& pongTile,
     const CcuTriggerContext& ctx, WaitEvents&... events)
 {
+    if (ctx.inputSource == CcuInputSource::AivStored) {
+        if (ctx.selfIdx != static_cast<uint32_t>(parallelGroup.GetRootIdx())) {
+            return;
+        }
+        TSTORE(srcGlobalData, pingTile);
+    }
     TBroadcast_Impl<ParallelGroupType, GlobalSrcData>(parallelGroup, srcGlobalData);
 }
 

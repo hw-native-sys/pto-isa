@@ -205,11 +205,13 @@ enum class Layout {
     HIF4_SCALE_ND,
     HIF4_SCALE_DN,
     NC1HWC0,
+    NC1HW1HW0C0, // [N, C1, HW/16, 16, C0]
     GNC1HWC0,
     NCHW,
     GNCHW,
     NHWC,
     NDC1HWC0,
+    NDC1HW1HW0C0, // [N, D, C1, HW/16, 16, C0]
     NCDHW,
     FRACTAL_Z,
     FRACTAL_Z_S16S8,

@@ -33,7 +33,7 @@ where $N$ is the number of ranks and `root` is the calling NPU.
 
 - `engine`:
     - `CollEngine::AIV` (default)
-    - `CollEngine::CCU` (Ascend950, NPU_ARCH 3510 only)
+    - `CollEngine::CCU` (Ascend950 hardware, NPU_ARCH 3510; also supported in CPU_SIM)
 
 ## C++ Intrinsic
 
@@ -64,6 +64,8 @@ PTO_INST CcuEvent TBROADCAST(
 Use `<CollEngine::CCU>` with `CcuExecContext` for the asynchronous A5 overload. Register `ccu::CcuBroadcastKernel<Root>` on the host. Tile overloads take `CcuTriggerContext` as the first variadic argument. See [A5 CCU setup](TREDUCE.md#a5-ccu).
 
 ## Constraints
+
+- **CPU_SIM engine support**: `CollEngine::CCU` supports both buffering overloads. In `HostManaged` mode the root uses the pre-filled source buffer; in `AivStored` mode the root writes its staging tile (or ping tile) to `srcGlobalData` before broadcasting. Non-root ranks need only provide writable destination buffers. See the [CPU_SIM guide](../../coding/cpu_sim.md).
 
 - **Type constraints**:
     - `ParallelGroup::value_type::RawDType` must equal `GlobalSrcData::RawDType`.

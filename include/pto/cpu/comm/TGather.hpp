@@ -18,6 +18,7 @@ See LICENSE in the root of the software repository for the full text of the Lice
 #include "pto/common/constants.hpp"
 #include "pto/common/pto_instr.hpp"
 #include "pto/comm/comm_types.hpp"
+#include "pto/cpu/comm/CcuInputReady.hpp"
 
 namespace pto {
 namespace comm {
@@ -148,6 +149,16 @@ PTO_INTERNAL void TGATHER_CCU_IMPL(
     ParallelGroupType& parallelGroup, GlobalDstData& dstGlobalData, TileData& stagingTileData,
     const CcuTriggerContext& ctx, WaitEvents&... events)
 {
+    if (ctx.inputSource == CcuInputSource::AivStored) {
+        detail::publishCcuInput<detail::CcuCollective::Gather>(parallelGroup, stagingTileData, ctx, [&] {
+            return [group = parallelGroup, dst = dstGlobalData]() mutable {
+                // The CPU gather copies global buffers directly and does not use tile storage.
+                TileData unusedTile;
+                TGATHER_IMPL(group, dst, unusedTile);
+            };
+        });
+        return;
+    }
     TGATHER_IMPL(parallelGroup, dstGlobalData, stagingTileData);
 }
 
@@ -158,20 +169,19 @@ PTO_INTERNAL void TGATHER_CCU_IMPL(
     ParallelGroupType& parallelGroup, GlobalDstData& dstGlobalData, TileData& pingTile, TileData& pongTile,
     const CcuTriggerContext& ctx, WaitEvents&... events)
 {
-    TGATHER_IMPL(parallelGroup, dstGlobalData, pingTile);
+    TGATHER_CCU_IMPL<CollEngine::CCU>(parallelGroup, dstGlobalData, pingTile, ctx, events...);
 }
 
-// CCU engine is only available on A5 NPU hardware.  Deferred-fail stub
-// mirroring the a2a3 pattern: the template name must exist in `pto::comm`
-// so that `::pto::comm::TGATHER_CCU_IMPL<engine>(...)` in pto_comm_inst.hpp
-// parses on CPU simulator builds; the static_assert depends on `engine` and
-// fires only if the overload is actually instantiated.
-template <CollEngine engine = CollEngine::CCU, typename... Args>
-PTO_INTERNAL void TGATHER_CCU_IMPL(Args&&...)
+// Fallback for argument lists that do not match the CCU overloads above.
+// The template name must exist in `pto::comm` so that
+// `::pto::comm::TGATHER_CCU_IMPL<engine>(...)` in pto_comm_inst.hpp parses on
+// CPU simulator builds; the static_assert depends on `engine` and fires only if
+// this overload is actually instantiated.
+template <CollEngine engine = CollEngine::CCU>
+PTO_INTERNAL void TGATHER_CCU_IMPL(...)
 {
     static_assert(
-        engine != CollEngine::CCU, "TGATHER<CollEngine::CCU> is not supported on the CPU simulator; "
-                                   "CCU engine requires A5 NPU hardware.");
+        engine != CollEngine::CCU, "TGATHER<CollEngine::CCU>: no matching CPU-SIM CCU overload for these arguments.");
 }
 
 } // namespace comm

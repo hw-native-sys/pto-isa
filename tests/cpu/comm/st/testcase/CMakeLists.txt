@@ -51,6 +51,7 @@ endfunction()
 find_package(Threads REQUIRED)
 
 set(ALL_TESTCASES
+tccu_convergence
 tscatter
 tgather
 tget_async_urma

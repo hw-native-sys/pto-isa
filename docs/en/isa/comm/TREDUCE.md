@@ -18,7 +18,7 @@
 Reduce operation: gather data from multiple remote NPUs and perform element-wise reduction locally.
 
 
-Only the root needs to execute `TREDUCE`. Non-root ranks only need to ensure their source buffers are ready and remain valid for the duration of the operation. Calling `TREDUCE` on non-root ranks is undefined behavior.
+With `CollEngine::AIV`, only the root calls `TREDUCE`; non-root ranks make their source buffers ready and keep them valid throughout the operation.
 
 **Large Tile Support**: When the GlobalTensor exceeds the UB tile capacity in rows and/or columns, the reduction is automatically chunked via 2D sliding.
 
@@ -34,7 +34,7 @@ where $N$ is the number of ranks and $\oplus$ is the reduction operation (sum, m
 
 - `engine`:
     - `CollEngine::AIV` (default)
-    - `CollEngine::CCU` (Ascend950, NPU_ARCH 3510 only)
+    - `CollEngine::CCU` (Ascend950 hardware, NPU_ARCH 3510; also supported in CPU_SIM)
 
 ## C++ Intrinsic
 
@@ -67,6 +67,8 @@ Use `<CollEngine::CCU>` with `CcuExecContext` for the asynchronous A5 overload. 
 
 ## Constraints
 
+- **CPU_SIM engine support**: With `CollEngine::CCU`, `HostManaged` uses pre-filled inputs and only the root calls. With `AivStored`, all ranks publish once, and the last publisher completes the reduction into the root's destination. This applies to both buffering overloads; see the [CPU_SIM guide](../../coding/cpu_sim.md) for group and buffer lifetime requirements.
+
 - **Type constraints**:
     - `ParallelGroup::value_type::RawDType` must equal `GlobalDstData::RawDType`.
     - `TileData::DType` must equal `GlobalDstData::RawDType`.
@@ -75,7 +77,7 @@ Use `<CollEngine::CCU>` with `CcuExecContext` for the asynchronous A5 overload. 
     - `accTileData`, `recvTileData` (or `accTileData`, `pingTileData`, `pongTileData`) must be pre-allocated UB tiles.
 - **ParallelGroup constraints**:
     - `parallelGroup.tensors[r]` must refer to rank `r`'s source buffer (remote GM as seen by the root).
-    - `parallelGroup.GetRootIdx()` identifies the calling NPU as the reduce root.
+    - `parallelGroup.GetRootIdx()` identifies the reduce root.
     - All source tensors are assumed to have the same shape and strides.
 - **Chunked mode constraints** (when data exceeds a single UB tile):
     - If `TileData` has static `ValidRow`, `GetShape(DIM_3)` must be divisible by `ValidRow`. Use a Tile with `DYNAMIC` ValidRow for partial row support.
