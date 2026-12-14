@@ -34,7 +34,7 @@ TEST(TPutAsyncUrmaGather, Gather_MultiPeer_MixedSegments_4Ranks)
 
 // Two ranks means one destination, which keeps the submission on a single
 // queue: the only shape that produces an inline event instead of a slot.
-TEST(TPutAsyncUrmaGather, Gather_SinglePeer_InlineEvent)
+TEST(TPutAsyncUrmaGather, Gather_SinglePeerCompletion)
 {
     SKIP_IF_RANKS_LT(2);
     ASSERT_TRUE(RunPutAsyncUrmaGatherSinglePeer(2, 2, 0, 0));
@@ -79,19 +79,25 @@ TEST(TPutAsyncUrmaGather, Gather_SubmitModes)
 TEST(TPutAsyncUrmaGather, Gather_RingAndCapacityBoundary)
 {
     SKIP_IF_RANKS_LT(2);
-    ASSERT_TRUE(RunPutAsyncUrmaGatherRingBoundary(2, 2, 0, 0, false));
+    ASSERT_TRUE(RunPutAsyncUrmaGatherQueueBoundary(2, false, true));
 }
 
-TEST(TPutAsyncUrmaGather, Gather_CompletionSlotGenerationReuse)
+TEST(TPutAsyncUrmaGather, Gather_SharedPool_RingAndCapacityBoundary)
 {
     SKIP_IF_RANKS_LT(2);
-    ASSERT_TRUE(RunPutAsyncUrmaGatherSlotReuse(2, 2, 0, 0, false));
+    ASSERT_TRUE(RunPutAsyncUrmaGatherQueueBoundary(2, true, true));
 }
 
 TEST(TPutAsyncUrmaGather, Gather_MultiAivConcurrent)
 {
     SKIP_IF_RANKS_LT(2);
-    ASSERT_TRUE(RunPutAsyncUrmaGatherMultiAiv(2, 2, 0, 0, false));
+    ASSERT_TRUE(RunPutAsyncUrmaGatherQueueBoundary(2, false, false));
+}
+
+TEST(TPutAsyncUrmaGather, Gather_SharedPool_MultiAivConcurrent)
+{
+    SKIP_IF_RANKS_LT(2);
+    ASSERT_TRUE(RunPutAsyncUrmaGatherQueueBoundary(2, true, false));
 }
 
 TEST(TPutAsyncUrmaGather, Gather_ByteBoundary256MiB)
@@ -124,7 +130,14 @@ TEST(TPutAsyncUrmaGather, Gather_SharedPool_SinglePeer_SIMT)
     ASSERT_TRUE(RunPutAsyncUrmaGatherSharedPool(2, 2, 0, 0, 16U, 1U, 1U));
 }
 
-// One destination still routes to SIMT because 48 SGEs produce four SQEs.
+TEST(TPutAsyncUrmaGather, Gather_SharedPool_MixedWqeWidths)
+{
+    SKIP_IF_RANKS_LT(2);
+    ASSERT_TRUE(RunPutAsyncUrmaGatherSharedPool(2, 2, 0, 0, 1U, 13U, 1U));
+}
+
+// One destination with 48 SGEs packs straight into four WQEs. The receive-side
+// bytes are the contract; the submission no longer goes through the SIMT plan.
 TEST(TPutAsyncUrmaGather, Gather_SharedPool_SinglePeer_SimtSplit48Sge)
 {
     SKIP_IF_RANKS_LT(2);
@@ -185,28 +198,32 @@ TEST(TPutAsyncUrmaGather, Gather_SharedPool_SubmitModes_4Ranks)
     ASSERT_TRUE(RunPutAsyncUrmaGatherSubmitModes(4, 4, 0, 0, true));
 }
 
-TEST(TPutAsyncUrmaGather, Gather_SharedPool_RingAndCapacityBoundary)
-{
-    SKIP_IF_RANKS_LT(2);
-    ASSERT_TRUE(RunPutAsyncUrmaGatherRingBoundary(2, 2, 0, 0, true));
-}
-
-TEST(TPutAsyncUrmaGather, Gather_SharedPool_CompletionSlotGenerationReuse)
-{
-    SKIP_IF_RANKS_LT(2);
-    ASSERT_TRUE(RunPutAsyncUrmaGatherSlotReuse(2, 2, 0, 0, true));
-}
-
-TEST(TPutAsyncUrmaGather, Gather_SharedPool_MultiAivConcurrent)
-{
-    SKIP_IF_RANKS_LT(2);
-    ASSERT_TRUE(RunPutAsyncUrmaGatherMultiAiv(2, 2, 0, 0, true));
-}
-
 TEST(TPutAsyncUrmaGather, Gather_NoCqePrefix_FinalClose_4Ranks)
 {
     SKIP_IF_RANKS_LT(4);
     ASSERT_TRUE(RunPutAsyncUrmaGatherNoCqeFinal(4, 4, 0, 0));
+}
+
+// The closing Final carries nothing, which is the only way a prefix gets closed
+// without a payload WQE riding along.
+TEST(TPutAsyncUrmaGather, Gather_NoCqePrefix_EmptyFinal)
+{
+    SKIP_IF_RANKS_LT(2);
+    ASSERT_TRUE(RunPutAsyncUrmaGatherPrefixShape(2, 2, 0, 0, 0U, false));
+}
+
+// A multi-megabyte prefix is split across several WQEs before the Final closes
+// it, with the Final either carrying a small payload or nothing.
+TEST(TPutAsyncUrmaGather, Gather_LargePrefix_SmallFinal)
+{
+    SKIP_IF_RANKS_LT(2);
+    ASSERT_TRUE(RunPutAsyncUrmaGatherPrefixShape(2, 2, 0, 0, 1U, false));
+}
+
+TEST(TPutAsyncUrmaGather, Gather_SharedPool_LargePrefix_EmptyFinal)
+{
+    SKIP_IF_RANKS_LT(2);
+    ASSERT_TRUE(RunPutAsyncUrmaGatherPrefixShape(2, 2, 0, 0, 2U, true));
 }
 
 // Same three rounds, but every round takes its own completion: isolates
@@ -223,22 +240,22 @@ TEST(TPutAsyncUrmaGather, Gather_MultiRound_SingleQueue)
     ASSERT_TRUE(RunPutAsyncUrmaGatherMultiRoundSingleQueue(2, 2, 0, 0));
 }
 
-TEST(TPutAsyncUrmaGather, Gather_PerfK_4Ranks)
+TEST(TPutAsyncUrmaGather, Gather_PerfOneSegment)
 {
     if (std::getenv("PTO_URMA_GATHER_RUN_PERF") == nullptr) {
-        GTEST_SKIP() << "Set PTO_URMA_GATHER_RUN_PERF=1 to run the crossover benchmark.";
+        GTEST_SKIP() << "Set PTO_URMA_GATHER_RUN_PERF=1 to run the one-segment benchmark.";
     }
-    SKIP_IF_RANKS_LT(4);
-    ASSERT_TRUE(RunPutAsyncUrmaGatherPerf(4, 4, 0, 0));
+    SKIP_IF_RANKS_LT(2);
+    ASSERT_TRUE(RunPutAsyncUrmaGatherPerfOneSegment(2, 2, 0, 0));
 }
 
-TEST(TPutAsyncUrmaGather, Gather_SplitPerf_4Ranks)
+TEST(TPutAsyncUrmaGather, Gather_PerfBackends_4Ranks)
 {
-    if (std::getenv("PTO_URMA_GATHER_RUN_SPLIT_PERF") == nullptr) {
-        GTEST_SKIP() << "Set PTO_URMA_GATHER_RUN_SPLIT_PERF=1 to run the split benchmark.";
+    if (std::getenv("PTO_URMA_GATHER_RUN_PERF") == nullptr) {
+        GTEST_SKIP() << "Set PTO_URMA_GATHER_RUN_PERF=1 to run the three-backend benchmark.";
     }
     SKIP_IF_RANKS_LT(4);
-    ASSERT_TRUE(RunPutAsyncUrmaGatherSplitPerf(4, 4, 0, 0));
+    ASSERT_TRUE(RunPutAsyncUrmaGatherPerfOneSegment(4, 4, 0, 0));
 }
 
 int main(int argc, char** argv)

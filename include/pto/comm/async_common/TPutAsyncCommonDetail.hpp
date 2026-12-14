@@ -55,7 +55,8 @@ PTO_INTERNAL uint32_t TPutAsyncGetTotalElemCount(GlobalData& globalData)
 }
 
 template <typename GlobalDstData, typename GlobalSrcData>
-PTO_INTERNAL uint64_t TPutAsyncValidatePayload(GlobalDstData& dstGlobalData, GlobalSrcData& srcGlobalData)
+PTO_INTERNAL uint64_t
+TPutAsyncValidatePayload([[maybe_unused]] GlobalDstData& dstGlobalData, GlobalSrcData& srcGlobalData)
 {
     using SrcElem = typename GlobalSrcData::RawDType;
     static_assert(
@@ -70,13 +71,15 @@ PTO_INTERNAL uint64_t TPutAsyncValidatePayload(GlobalDstData& dstGlobalData, Glo
         "TPUT_ASYNC payload: src and dst tensors must be flat contiguous 1D.");
 
     const uint32_t srcElems = TPutAsyncGetTotalElemCount(srcGlobalData);
-    const uint32_t dstElems = TPutAsyncGetTotalElemCount(dstGlobalData);
-    PTO_ASSERT(dstElems >= srcElems, "TPUT_ASYNC payload: dst buffer too small for src data.");
+    PTO_ASSERT(
+        TPutAsyncGetTotalElemCount(dstGlobalData) >= srcElems,
+        "TPUT_ASYNC payload: dst buffer too small for src data.");
     return static_cast<uint64_t>(srcElems) * sizeof(SrcElem);
 }
 
 template <typename GlobalSignalData>
-PTO_INTERNAL void TPutAsyncValidateNotifySignal(GlobalSignalData& dstSignalData, NotifyOp notifyOp)
+PTO_INTERNAL void TPutAsyncValidateNotifySignal(
+    [[maybe_unused]] GlobalSignalData& dstSignalData, [[maybe_unused]] NotifyOp notifyOp)
 {
     static_assert(
         std::is_same_v<typename GlobalSignalData::RawDType, int32_t>, "TPUT_ASYNC_NOTIFY: signal type must be int32_t");

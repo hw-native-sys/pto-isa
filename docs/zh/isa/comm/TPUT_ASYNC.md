@@ -116,32 +116,37 @@ PTO_INTERNAL bool BuildAsyncSession(ScratchTile &scratchTile,
 // 不绑定目标rank，配合带 peer 的指令重载和Gather重载使用。
 template <DmaEngine engine>
 PTO_INTERNAL bool BuildAsyncSession(__gm__ uint8_t *workspace,
-                                    AsyncSession &session);
+                                    AsyncSession &session,
+                                    uint32_t syncId = 0U);
 
-// 同上，并传入Gather SIMT路径所需的UB scratch。
 template <DmaEngine engine, typename ScratchTile>
 PTO_INTERNAL bool BuildAsyncSession(__gm__ uint8_t *workspace,
                                     ScratchTile &scratchTile,
-                                    AsyncSession &session);
+                                    AsyncSession &session,
+                                    uint32_t syncId = 0U,
+                                    bool gatherUseSimt = false);
 
 // 绑定目标rank，配合不带 peer 的指令重载使用。
 template <DmaEngine engine>
 PTO_INTERNAL bool BuildAsyncSession(__gm__ uint8_t *workspace,
                                     uint32_t destRankId,
-                                    AsyncSession &session);
+                                    AsyncSession &session,
+                                    uint32_t syncId = 0U);
 #endif
 ```
 
 | 参数 | 说明 |
 |---|---|
-| `scratchTile` | 由kernel分配的UB scratch tile，仅Gather SIMT路径需要。|
+| `scratchTile` | 可选的 UB/Vec tile，至少 64 字节，用于暂存 WQE。 |
 | `workspace` | 由调用方分配并传给主机侧 `UrmaWorkspaceManager` 初始化的GM指针。|
 | `destRankId` | 连续Tensor重载使用的远端PE rank id。|
 | `session` | 输出的 `AsyncSession` 对象。|
+| `syncId` | 同步事件编号，范围为 0～7。使用 MTE3 时为 S ↔ MTE3 保留该编号。启用 SIMT 时还需为 S ↔ V 保留该编号。 |
+| `gatherUseSimt` | 仅对 Gather 启用 SIMT，默认关闭。 |
 
 不带 `peer` 的连续 Tensor 重载使用带 `destRankId` 的构建接口。带 `peer` 的连续 Tensor 和 Gather 重载可使用不绑定 rank 的构建接口。
 
-连续Tensor传输不需要 `scratchTile`，轮询通过 `ld_dev`/`st_dev` 硬件原语直接操作；Gather SIMT路径要求容量不小于 `sizeof(urma::UrmaGatherSimtScratch)`，未提供时自动回退Scalar路径。
+不传 `scratchTile` 时，URMA 以标量直写 SQ 并执行 `dcci`。传入后，可用 MTE3 将暂存的 WQE 搬入 SQ。显式启用 SIMT 时，如果当前编译环境不支持 SIMT 或 tile 小于 `sizeof(urma::UrmaGatherSimtScratch)`，构建返回 `false`。
 
 构建时按当前AI Core划分该核可用的URMA队列。`workspace` 无效，或当前block数超出workspace配置的队列容量时，返回 `false`。
 
@@ -253,6 +258,7 @@ URMA Gather重载：
 - URMA要求CANN Toolkit **>= 9.1.0**
 - 传给 `UrmaWorkspaceManager::Init()` 的对称数据缓冲区必须由大页内存支撑（使用 `ACL_MEM_MALLOC_HUGE_ONLY` 分配）。底层MR注册要求大页背景；`ACL_MEM_MALLOC_HUGE_FIRST` 在小尺寸分配时可能静默回退到4KB小页，导致注册失败
 - RDMA源、目的tensor必须是扁平连续的逻辑一维，且本地和远端完整传输范围必须位于Host初始化阶段注册的内存区域内
+- URMA 连续传输使用 `IMMEDIATE` 时，若任一选中 jetty 所需的 SQ 或 CQ 槽位超过该队列总容量，提交返回失败事件。
 - 单次RDMA传输不能超过 `0x7fffffff` 字节
 
 违反上述tensor约束时由 `PTO_ASSERT` 拦截。
@@ -270,6 +276,7 @@ Ascend 950上，`TPUT_ASYNC<DmaEngine::SDMA>` 是保持接口兼容的同步实�
 | A2/A3 SDMA | SDMA控制元数据与完成标志轮询，不承载payload | 8 |
 | Ascend 950 SDMA | payload分块暂存，tile大小即分块粒度 | 8 |
 | RDMA | WQE/CQE控制数据，不承载payload | 64 |
+| URMA | 可选的 MTE3 暂存区 | 64 |
 
 类型要求：必须是UB/Vec位置的 `pto::Tile`（`ScratchTile::Loc == TileType::Vec`）。
 

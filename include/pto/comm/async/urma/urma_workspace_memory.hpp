@@ -61,7 +61,8 @@ public:
         if (detail::ComputeLayout(
                 rankCount_, layout_, aivCount, jettiesPerCore, channels.Routes().RailCount(), workspace) !=
                 ACL_SUCCESS ||
-            workspaceAddr == nullptr || workspaceSize < workspace.totalBytes) {
+            workspaceAddr == nullptr || reinterpret_cast<uintptr_t>(workspaceAddr) % kCacheLineSize != 0U ||
+            workspaceSize < workspace.totalBytes) {
             PTO_HOST_LOG_ERROR("URMA", "invalid workspace layout or capacity");
             return false;
         }
@@ -125,12 +126,14 @@ public:
         return true;
     }
 
-    bool ExtractAndFillUrmaInfo(UrmaWorkspaceChannels& channels, std::vector<uint64_t>& peerBaseAddrs)
+    bool ExtractAndFillUrmaInfo(
+        UrmaWorkspaceChannels& channels, std::vector<uint64_t>& peerBaseAddrs, UrmaCqConsumer cqConsumer)
     {
         const UrmaWorkspaceExtract::Params params{
             comm_,          rankId_,    rankCount_,        symmetricAddr_,  symmetricSize_,
             layout_,        aivCount_,  jettiesPerCore_,   rowsPerPeer_,    urmaInfoDevice_,
-            urmaInfoBytes_, eidDevice_, notifyPoolDevice_, notifyPoolSize_, kUrmaSymMemTag};
+            urmaInfoBytes_, eidDevice_, notifyPoolDevice_, notifyPoolSize_, kUrmaSymMemTag,
+            cqConsumer};
         UrmaWorkspaceExtract extractor(params, channels, peerBaseAddrs);
         return extractor.ExtractAndFillUrmaInfo();
     }

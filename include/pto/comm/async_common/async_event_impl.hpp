@@ -16,7 +16,6 @@ See LICENSE in the root of the software repository for the full text of the Lice
 #include "pto/comm/async/sdma/sdma_async_intrin.hpp"
 #ifdef PTO_URMA_SUPPORTED
 #include "pto/comm/async/urma/urma_async_intrin.hpp"
-#include "pto/comm/async/urma/urma_gather_async.hpp"
 #endif
 #ifdef PTO_RDMA_SUPPORTED
 #include "pto/comm/async/rdma/rdma_async_intrin.hpp"
@@ -44,33 +43,40 @@ PTO_INTERNAL bool BuildAsyncSession(
 }
 
 #ifdef PTO_URMA_SUPPORTED
-// Scratch-carrying URMA builder. The scratch tile is what lets the SIMT gather
-// path run; sessions built without one fall back to the scalar path. Like the
-// other URMA builders it takes the workspace first, which also keeps it apart
-// from the SDMA overload above instead of colliding on (tile, workspace, session).
+// Reserve syncId on S <-> MTE3 and, for SIMT Gather, S <-> V.
+// An explicitly enabled SIMT session needs enough UB for one wave.
 template <DmaEngine engine, typename ScratchTile>
-PTO_INTERNAL bool BuildAsyncSession(__gm__ uint8_t* workspace, ScratchTile& scratchTile, AsyncSession& session)
+PTO_INTERNAL bool BuildAsyncSession(
+    __gm__ uint8_t* workspace, ScratchTile& scratchTile, AsyncSession& session, uint32_t syncId = 0U,
+    bool gatherUseSimt = false)
 {
     static_assert(engine == DmaEngine::URMA, "This overload is for URMA only");
-    if (!urma::BuildSession(workspace, session)) {
+    if (!urma::BuildSession(workspace, session, syncId)) {
         return false;
     }
     urma::BindSessionScratch(scratchTile, session);
-    return true;
+#if defined(PTO_URMA_GATHER_SIMT_AVAILABLE)
+    session.valid = !gatherUseSimt || session.tmpBufSize >= sizeof(urma::UrmaGatherSimtScratch);
+#else
+    session.valid = !gatherUseSimt;
+#endif
+    session.cfg.urma.gatherUseSimt = gatherUseSimt && session.valid;
+    return session.valid;
 }
 
 template <DmaEngine engine>
-PTO_INTERNAL bool BuildAsyncSession(__gm__ uint8_t* workspace, AsyncSession& session)
+PTO_INTERNAL bool BuildAsyncSession(__gm__ uint8_t* workspace, AsyncSession& session, uint32_t syncId = 0U)
 {
     static_assert(engine == DmaEngine::URMA, "This overload is for URMA only");
-    return urma::BuildSession(workspace, session);
+    return urma::BuildSession(workspace, session, syncId);
 }
 
 template <DmaEngine engine>
-PTO_INTERNAL bool BuildAsyncSession(__gm__ uint8_t* workspace, uint32_t destRankId, AsyncSession& session)
+PTO_INTERNAL bool BuildAsyncSession(
+    __gm__ uint8_t* workspace, uint32_t destRankId, AsyncSession& session, uint32_t syncId = 0U)
 {
     static_assert(engine == DmaEngine::URMA, "This overload is for URMA only");
-    if (!BuildAsyncSession<engine>(workspace, session)) {
+    if (!BuildAsyncSession<engine>(workspace, session, syncId)) {
         return false;
     }
     session.destRankId = destRankId;
@@ -117,87 +123,6 @@ PTO_INTERNAL bool BuildAsyncSession(
 // AsyncEvent::Wait / Test — AsyncSession overloads (primary user API)
 // ============================================================================
 
-#ifdef PTO_URMA_SUPPORTED
-// Shared by Wait/Test so the two cannot drift apart on which jetties they drain.
-PTO_INTERNAL bool UrmaEventComplete(const AsyncEvent& event, const AsyncSession& session, bool blocking)
-{
-    const uint16_t eventKind = event.urmaJettyCount;
-    if (urma::detail::IsUrmaGatherEventKind(eventKind)) {
-        return urma::detail::UrmaGatherEventComplete(event, session, blocking);
-    }
-    if (event.urmaJettyCount == 0U) {
-        return urma::detail::UrmaWaitEvent(event.handle, event.urmaTargetCqe, session, blocking);
-    }
-    uint32_t peer = 0U;
-    uint32_t unusedBb = 0U;
-    urma::detail::DecodeHandle(event.handle, peer, unusedBb);
-    return urma::detail::UrmaWaitEventMultiJetty(
-        peer, event.urmaJettyBase, event.urmaJettyCount, event.urmaTargetBbPerJetty, event.urmaTargetCqePerJetty,
-        blocking, session);
-}
-
-PTO_INTERNAL uint32_t UrmaEventCompletionRecordCount(const AsyncEvent& event, const AsyncSession& session)
-{
-    const uint16_t eventKind = event.urmaJettyCount;
-    if (urma::detail::IsUrmaGatherEventKind(eventKind)) {
-        return urma::detail::UrmaGatherCompletionRecordCount(event, session);
-    }
-    uint32_t peer = 0U;
-    uint32_t targetBb = 0U;
-    urma::detail::DecodeHandle(event.handle, peer, targetBb);
-    if (targetBb == 0U || event.urmaJettyCount > urma::kUrmaMaxJettiesPerCore) {
-        return kCompletionRecordCountError;
-    }
-
-    if (event.urmaJettyCount != 0U) {
-        // A multi-jetty post parks one CQE per jetty, so the consumer has to wait for all
-        // of them; reporting one would let it retire on the first slice. Validate every
-        // slice here so Count and At cannot disagree about a record's existence.
-        for (uint32_t idx = 0U; idx < event.urmaJettyCount; ++idx) {
-            AsyncCompletionRecord record{};
-            if (!urma::detail::GetUrmaCompletionRecordAt(
-                    session, peer, static_cast<uint32_t>(event.urmaJettyBase) + idx, event.urmaTargetCqePerJetty[idx],
-                    record)) {
-                return kCompletionRecordCountError;
-            }
-        }
-        return event.urmaJettyCount;
-    }
-    AsyncCompletionRecord record{};
-    return urma::detail::GetUrmaCompletionRecord(event.handle, event.urmaTargetCqe, session, record) ?
-               1U :
-               kCompletionRecordCountError;
-}
-
-PTO_INTERNAL AsyncCompletionRecord UrmaEventCompletionRecordAt(
-    const AsyncEvent& event, const AsyncSession& session, uint32_t idx, AsyncCompletionRecord& record)
-{
-    const uint16_t eventKind = event.urmaJettyCount;
-    if (urma::detail::IsUrmaGatherEventKind(eventKind)) {
-        return urma::detail::UrmaGatherCompletionRecordAt(event, session, idx);
-    }
-    uint32_t peer = 0U;
-    uint32_t targetBb = 0U;
-    urma::detail::DecodeHandle(event.handle, peer, targetBb);
-    if (targetBb == 0U) {
-        return record;
-    }
-    if (event.urmaJettyCount != 0U) {
-        if (idx >= event.urmaJettyCount) {
-            return record;
-        }
-        (void)urma::detail::GetUrmaCompletionRecordAt(
-            session, peer, static_cast<uint32_t>(event.urmaJettyBase) + idx, event.urmaTargetCqePerJetty[idx], record);
-        return record;
-    }
-    if (idx == 0U) {
-        (void)urma::detail::GetUrmaCompletionRecord(event.handle, event.urmaTargetCqe, session, record);
-    }
-    return record;
-}
-
-#endif
-
 PTO_INTERNAL bool AsyncEvent::Wait(const AsyncSession& session) const
 {
     if (postFailed) {
@@ -211,7 +136,7 @@ PTO_INTERNAL bool AsyncEvent::Wait(const AsyncSession& session) const
             return sdma::detail::SdmaWaitEvent(handle, session);
 #ifdef PTO_URMA_SUPPORTED
         case DmaEngine::URMA:
-            return UrmaEventComplete(*this, session, true);
+            return urma::detail::UrmaEventComplete(*this, session, true);
 #endif
 #ifdef PTO_RDMA_SUPPORTED
         case DmaEngine::RDMA:
@@ -235,7 +160,7 @@ PTO_INTERNAL bool AsyncEvent::Test(const AsyncSession& session) const
             return sdma::detail::SdmaTestEvent(handle, session);
 #ifdef PTO_URMA_SUPPORTED
         case DmaEngine::URMA:
-            return UrmaEventComplete(*this, session, false);
+            return urma::detail::UrmaEventComplete(*this, session, false);
 #endif
 #ifdef PTO_RDMA_SUPPORTED
         case DmaEngine::RDMA:
@@ -265,7 +190,7 @@ PTO_INTERNAL uint32_t AsyncEvent::CompletionRecordCount(const AsyncSession& sess
         }
 #ifdef PTO_URMA_SUPPORTED
         case DmaEngine::URMA:
-            return UrmaEventCompletionRecordCount(*this, session);
+            return urma::detail::UrmaEventCompletionRecordCount(*this, session);
 #endif
 #ifdef PTO_RDMA_SUPPORTED
         case DmaEngine::RDMA: {
@@ -299,7 +224,7 @@ PTO_INTERNAL AsyncCompletionRecord AsyncEvent::CompletionRecordAt(const AsyncSes
         }
 #ifdef PTO_URMA_SUPPORTED
         case DmaEngine::URMA:
-            return UrmaEventCompletionRecordAt(*this, session, idx, record);
+            return urma::detail::UrmaEventCompletionRecordAt(*this, session, idx);
 #endif
 #ifdef PTO_RDMA_SUPPORTED
         case DmaEngine::RDMA:

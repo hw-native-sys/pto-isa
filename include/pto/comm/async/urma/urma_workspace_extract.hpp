@@ -17,6 +17,7 @@ See LICENSE in the root of the software repository for the full text of the Lice
 
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <vector>
 
 #include "securec.h"
@@ -39,22 +40,6 @@ namespace urma {
 
 // Reads ChannelEntity back and fills the device-side UrmaInfo tables.
 class UrmaWorkspaceExtract {
-    // Host-side tables filled during extraction, sized to the active layout. In
-    // PerPeer both context rows (SQ/CQ) and target rows (mem/eid) are per
-    // (peer, queue); in SharedPool context rows are per-jetty and target rows are
-    // per (jetty, peer). Per-channel tokens live in memList rows because hcomm
-    // issues a fresh tokenId per channel even for one HcclCommMemReg.
-    struct UrmaPeerInfoTables {
-        UrmaPeerInfoTables(size_t ctxRows, size_t targetRows)
-            : wqList(ctxRows), cqList(ctxRows), memList(targetRows), eidTable(targetRows * kUrmaEidBytes, 0)
-        {}
-
-        std::vector<UrmaWQCtx> wqList;
-        std::vector<UrmaCqCtx> cqList;
-        std::vector<UrmaMemInfo> memList;
-        std::vector<uint8_t> eidTable;
-    };
-
 public:
     struct Params {
         HcclComm comm;
@@ -72,6 +57,7 @@ public:
         void* notifyPoolDevice;
         uint64_t notifyPoolSize;
         const char* symMemTag;
+        UrmaCqConsumer cqConsumer;
     };
 
     UrmaWorkspaceExtract(
@@ -94,7 +80,8 @@ public:
           channelHandles_(channels.ChannelHandles()),
           sharedPeerOrder_(channels.Routes().SharedPeerOrder()),
           channelsPerJetty_(channels.ChannelsPerJetty()),
-          peerBaseAddrs_(peerBaseAddrs)
+          peerBaseAddrs_(peerBaseAddrs),
+          cqConsumer_(params.cqConsumer)
     {}
 
     bool ExtractAndFillUrmaInfo()
@@ -108,7 +95,7 @@ public:
         if (!CtxRowsAreDistinctQueues(tables.wqList, tables.cqList)) {
             return false;
         }
-        if (!InitializeAsyncQueueState(tables.wqList, tables.cqList)) {
+        if (!InitializeAsyncQueueState(tables)) {
             return false;
         }
         peerBaseAddrs_.resize(rankCount_);
@@ -125,11 +112,22 @@ public:
     }
 
 private:
-    bool InitializeAsyncQueueState(std::vector<UrmaWQCtx>& wqList, const std::vector<UrmaCqCtx>& cqList)
+    bool InitializeAsyncQueueState(UrmaPeerInfoTables& tables)
     {
+        auto& wqList = tables.wqList;
+        auto& cqList = tables.cqList;
         for (size_t row = 0; row < wqList.size(); ++row) {
             if (wqList[row].depth == 0U) {
                 continue;
+            }
+            const auto& wq = wqList[row];
+            const auto& cq = cqList[row];
+            if (wq.tailAddr == 0U || cq.tailAddr == 0U || (wq.tailAddr | cq.tailAddr) % alignof(uint32_t) != 0U ||
+                wq.tailAddr == cq.tailAddr || wq.tailAddr == wq.headAddr || wq.tailAddr == cq.headAddr ||
+                cq.tailAddr == wq.headAddr || cq.tailAddr == cq.headAddr || wq.tailAddr == wq.dbAddr ||
+                wq.tailAddr == cq.dbAddr || cq.tailAddr == wq.dbAddr || cq.tailAddr == cq.dbAddr) {
+                PTO_HOST_LOG_ERROR("URMA", "ctx row=" << row << " requires distinct aligned SQ and CQ tails");
+                return false;
             }
             uint32_t sqHead = 0U;
             uint32_t sqTail = 0U;
@@ -147,7 +145,11 @@ private:
                 PTO_HOST_LOG_ERROR("URMA", "ctx row=" << row << " async queue initialization requires an empty SQ");
                 return false;
             }
+            // Seed both cached frontiers while the SQ is empty.
             wqList[row].submittedWqeCount = cqTail;
+            wqList[row].bbProducer = sqHead;
+            wqList[row].completedBb = sqTail;
+            cqList[row].completedCqe = cqTail;
         }
         return true;
     }
@@ -163,7 +165,7 @@ private:
                     tables.cqList[row] = UrmaCqCtx{};
                     tables.memList[row] = UrmaMemInfo{};
                     tables.memList[row].addr = reinterpret_cast<uint64_t>(symmetricAddr_);
-                    tables.memList[row].len = static_cast<uint32_t>(symmetricSize_);
+                    tables.memList[row].len = symmetricSize_;
                     continue;
                 }
                 if (!ExtractChannel(
@@ -201,7 +203,7 @@ private:
             const size_t selfRow = TargetRow(jetty, rankId_);
             tables.memList[selfRow] = UrmaMemInfo{};
             tables.memList[selfRow].addr = reinterpret_cast<uint64_t>(symmetricAddr_);
-            tables.memList[selfRow].len = static_cast<uint32_t>(symmetricSize_);
+            tables.memList[selfRow].len = symmetricSize_;
         }
         return true;
     }
@@ -212,7 +214,8 @@ private:
     {
         const bool same = refWq.wqn == wq.wqn && refWq.bufAddr == wq.bufAddr && refWq.dbAddr == wq.dbAddr &&
                           refWq.headAddr == wq.headAddr && refWq.tailAddr == wq.tailAddr && refCq.cqn == cq.cqn &&
-                          refCq.bufAddr == cq.bufAddr && refCq.headAddr == cq.headAddr;
+                          refCq.bufAddr == cq.bufAddr && refCq.headAddr == cq.headAddr &&
+                          refCq.tailAddr == cq.tailAddr && refCq.dbAddr == cq.dbAddr;
         if (!same) {
             PTO_HOST_LOG_ERROR(
                 "URMA", "shared jetty " << jetty << " not shared: peer=" << peer << " reports jfsID=" << wq.wqn
@@ -248,7 +251,8 @@ private:
         const bool wqAlias = wqList[prev].bufAddr == wq.bufAddr || wqList[prev].dbAddr == wq.dbAddr ||
                              wqList[prev].headAddr == wq.headAddr || wqList[prev].tailAddr == wq.tailAddr;
         const bool cqAlias = cqList[prev].bufAddr == cq.bufAddr || cqList[prev].tailAddr == cq.tailAddr;
-        if (!wqAlias && !cqAlias) {
+        const bool tailAlias = wqList[prev].tailAddr == cq.tailAddr || cqList[prev].tailAddr == wq.tailAddr;
+        if (!wqAlias && !cqAlias && !tailAlias) {
             return false;
         }
         PTO_HOST_LOG_ERROR(
@@ -293,7 +297,7 @@ private:
 
     bool ExtractPeerRegistrations(
         uint32_t peer, const PeerChannelState& state, RegedBufferEntity& symRemoteBuf, uint64_t& symRmaAddr,
-        uint32_t& symRmaSize, UrmaMemInfo& mem)
+        uint64_t& symRmaSize, UrmaMemInfo& mem)
     {
         if (!UrmaChannelHelper::SelectSymmetricRemoteBuffer(
                 comm_, kUrmaSymMemTag, symmetricSize_, state.handle, peer, state.entity, symRemoteBuf, symRmaAddr,
@@ -323,7 +327,7 @@ private:
         PeerChannelState state{};
         RegedBufferEntity symRemoteBuf{};
         uint64_t symRmaAddr = 0;
-        uint32_t symRmaSize = 0;
+        uint64_t symRmaSize = 0;
         if (!ReadPeerChannel(peer, channelIdx, state) ||
             !ExtractPeerRegistrations(peer, state, symRemoteBuf, symRmaAddr, symRmaSize, mem)) {
             return false;
@@ -337,8 +341,7 @@ private:
             return false;
         }
         detail::FillMemInfo(mem, state.sq, symRemoteBuf, symRmaAddr, symRmaSize);
-        (void)memcpy_s(eidDst, kUrmaEidBytes, state.sq.contextInfo.ubJfs.remoteEID, kUrmaEidBytes);
-        return true;
+        return memcpy_s(eidDst, kUrmaEidBytes, state.sq.contextInfo.ubJfs.remoteEID, kUrmaEidBytes) == EOK;
     }
 
     size_t TargetRow(uint32_t jetty, uint32_t peer) const
@@ -400,7 +403,10 @@ private:
         const size_t totalSize = static_cast<size_t>(urmaInfoBytes_);
 
         std::vector<uint8_t> hostBuf(totalSize, 0);
-        FillUrmaInfoLayout(hostBuf, tables);
+        if (!FillUrmaInfoLayout(hostBuf, tables)) {
+            PTO_HOST_LOG_ERROR("URMA", "memcpy_s(urmaInfo) failed");
+            return false;
+        }
 
         aclError err = aclrtMemcpy(urmaInfoDevice_, totalSize, hostBuf.data(), totalSize, ACL_MEMCPY_HOST_TO_DEVICE);
         if (err != ACL_SUCCESS) {
@@ -410,7 +416,7 @@ private:
         return true;
     }
 
-    void FillUrmaInfoLayout(std::vector<uint8_t>& hostBuf, const UrmaPeerInfoTables& tables)
+    bool FillUrmaInfoLayout(std::vector<uint8_t>& hostBuf, const UrmaPeerInfoTables& tables)
     {
         const size_t ctxRows = tables.wqList.size();
         auto* info = reinterpret_cast<UrmaInfo*>(hostBuf.data());
@@ -424,12 +430,11 @@ private:
         info->gatherRuntimeBase =
             reinterpret_cast<uint64_t>(static_cast<uint8_t*>(urmaInfoDevice_) + gatherRuntimeOffset);
         info->gatherRuntimeStride = static_cast<uint32_t>(GatherRuntimeStride());
-        info->gatherCompletionSlotStride = GatherCompletionSlotStride();
         info->gatherQueueStageCapacity = GatherQueueStageCapacity();
         info->localMrBase = reinterpret_cast<uint64_t>(symmetricAddr_);
         info->localMrLength = symmetricSize_;
 
-        uint8_t* devAddr = static_cast<uint8_t*>(urmaInfoDevice_) + sizeof(UrmaInfo);
+        uint8_t* devAddr = static_cast<uint8_t*>(urmaInfoDevice_) + kUrmaQueueMetadataOffset;
         info->sqPtr = reinterpret_cast<uint64_t>(devAddr);
         devAddr += sizeof(UrmaWQCtx) * ctxRows;
         info->rqPtr = reinterpret_cast<uint64_t>(devAddr);
@@ -440,29 +445,33 @@ private:
         devAddr += sizeof(UrmaCqCtx) * ctxRows;
         info->memPtr = reinterpret_cast<uint64_t>(devAddr);
 
-        FillUrmaInfoPayload(hostBuf, tables, ctxRows, info, gatherRuntimeOffset);
+        return FillUrmaInfoPayload(hostBuf, tables, ctxRows, info, gatherRuntimeOffset);
     }
 
-    void FillUrmaInfoPayload(
+    bool FillUrmaInfoPayload(
         std::vector<uint8_t>& hostBuf, const UrmaPeerInfoTables& tables, size_t ctxRows, const UrmaInfo* info,
         uint64_t gatherRuntimeOffset)
     {
-        uint8_t* hostAddr = hostBuf.data() + sizeof(UrmaInfo);
+        uint8_t* hostAddr = hostBuf.data() + kUrmaQueueMetadataOffset;
         auto* sqArr = reinterpret_cast<UrmaWQCtx*>(hostAddr);
         hostAddr += sizeof(UrmaWQCtx) * ctxRows;
         auto* rqArr = reinterpret_cast<UrmaWQCtx*>(hostAddr);
         hostAddr += sizeof(UrmaWQCtx) * ctxRows;
-        auto* scqArr = reinterpret_cast<UrmaCqCtx*>(hostAddr);
+        auto* scqBytes = hostAddr;
         hostAddr += sizeof(UrmaCqCtx) * ctxRows;
-        auto* rcqArr = reinterpret_cast<UrmaCqCtx*>(hostAddr);
+        auto* rcqBytes = hostAddr;
         hostAddr += sizeof(UrmaCqCtx) * ctxRows;
         auto* memArr = reinterpret_cast<UrmaMemInfo*>(hostAddr);
 
         for (size_t row = 0; row < ctxRows; ++row) {
             sqArr[row] = tables.wqList[row];
             rqArr[row] = tables.wqList[row];
-            scqArr[row] = tables.cqList[row];
-            rcqArr[row] = tables.cqList[row];
+            UrmaCqCtx cq = tables.cqList[row];
+            cq.cqConsumer = cqConsumer_;
+            if (memcpy_s(scqBytes + row * sizeof(cq), sizeof(cq), &cq, sizeof(cq)) != EOK ||
+                memcpy_s(rcqBytes + row * sizeof(cq), sizeof(cq), &cq, sizeof(cq)) != EOK) {
+                return false;
+            }
         }
         for (size_t row = 0; row < tables.memList.size(); ++row) {
             memArr[row] = tables.memList[row];
@@ -471,12 +480,10 @@ private:
         for (uint32_t aiv = 0U; aiv < aivCount_; ++aiv) {
             uint8_t* runtimeBase =
                 hostBuf.data() + gatherRuntimeOffset + static_cast<uint64_t>(aiv) * info->gatherRuntimeStride;
-            auto* header = reinterpret_cast<UrmaGatherAivRuntimeHeader*>(runtimeBase);
+            auto* header = reinterpret_cast<UrmaAivRuntimeHeader*>(runtimeBase);
             header->queueStageCapacity = info->gatherQueueStageCapacity;
-            auto* completionPool =
-                reinterpret_cast<UrmaGatherCompletionPoolState*>(runtimeBase + sizeof(UrmaGatherAivRuntimeHeader));
-            completionPool->nextGeneration = 1U;
         }
+        return true;
     }
 
     UrmaLayout Layout() const { return layout_; }
@@ -499,11 +506,6 @@ private:
     uint32_t GatherQueueStageCapacity() const
     {
         return detail::GatherQueueStageCapacity(layout_, rankCount_, aivCount_, jettiesPerCore_, rowsPerPeer_);
-    }
-
-    uint32_t GatherCompletionSlotStride() const
-    {
-        return detail::GatherCompletionSlotStride(layout_, rankCount_, aivCount_, jettiesPerCore_, rowsPerPeer_);
     }
 
     uint64_t GatherRuntimeStride() const
@@ -542,6 +544,7 @@ private:
     const std::vector<uint32_t>& sharedPeerOrder_;
     uint32_t channelsPerJetty_;
     std::vector<uint64_t>& peerBaseAddrs_;
+    UrmaCqConsumer cqConsumer_;
 };
 
 } // namespace urma

@@ -131,35 +131,38 @@ PTO_INTERNAL bool BuildAsyncSession(ScratchTile &scratchTile,
 // and with the Gather overload.
 template <DmaEngine engine>
 PTO_INTERNAL bool BuildAsyncSession(__gm__ uint8_t *workspace,
-                                    AsyncSession &session);
+                                    AsyncSession &session,
+                                    uint32_t syncId = 0U);
 
-// Same, plus the UB scratch required by the Gather SIMT path.
 template <DmaEngine engine, typename ScratchTile>
 PTO_INTERNAL bool BuildAsyncSession(__gm__ uint8_t *workspace,
                                     ScratchTile &scratchTile,
-                                    AsyncSession &session);
+                                    AsyncSession &session,
+                                    uint32_t syncId = 0U,
+                                    bool gatherUseSimt = false);
 
 // Binds the destination rank; use with the instruction overload without `peer`.
 template <DmaEngine engine>
 PTO_INTERNAL bool BuildAsyncSession(__gm__ uint8_t *workspace,
                                     uint32_t destRankId,
-                                    AsyncSession &session);
+                                    AsyncSession &session,
+                                    uint32_t syncId = 0U);
 #endif
 ```
 
 | Parameter | Description |
 |---|---|
-| `scratchTile` | UB scratch tile allocated by the kernel. Required only by the Gather SIMT path. |
+| `scratchTile` | Optional UB/Vec tile of at least 64 bytes for staging WQEs. |
 | `workspace` | GM pointer allocated by the caller and initialized by host-side `UrmaWorkspaceManager`. |
 | `destRankId` | Remote PE rank id used by the contiguous-tensor overload. |
 | `session` | Output `AsyncSession` object. |
+| `syncId` | Event ID from 0 to 7. Reserve it for S ↔ MTE3 when using MTE3. For SIMT, also reserve it for S ↔ V. |
+| `gatherUseSimt` | Enables SIMT for Gather only. Off by default. |
 
 The contiguous tensor overload without `peer` uses the builder that takes `destRankId`. The
 contiguous tensor and Gather overloads with `peer` can use the rank-independent builder.
 
-Contiguous transfers do not require `scratchTile`, because polling uses `ld_dev`/`st_dev` hardware
-intrinsics directly. The Gather SIMT path needs at least `sizeof(urma::UrmaGatherSimtScratch)` bytes
-of UB; without it Gather falls back to the scalar path.
+Without `scratchTile`, URMA uses scalar stores to the SQ followed by `dcci`. With a tile, URMA can use MTE3 to copy staged WQEs to the SQ. If SIMT is requested, construction returns `false` when the build lacks SIMT support or the tile is smaller than `sizeof(urma::UrmaGatherSimtScratch)`.
 
 Construction divides the URMA queues available to the current AI core. It returns `false` when
 `workspace` is invalid, or when the current block count exceeds the queue capacity configured in the
@@ -279,6 +282,7 @@ General constraints:
 - URMA requires CANN Toolkit **>= 9.1.0**
 - The symmetric data buffer passed to `UrmaWorkspaceManager::Init()` must be backed by huge-page memory (allocate with `ACL_MEM_MALLOC_HUGE_ONLY`). The underlying MR registration requires huge-page backing; `ACL_MEM_MALLOC_HUGE_FIRST` may silently fall back to 4KB pages for small allocations, causing registration to fail
 - RDMA source and destination tensors must be flat contiguous logical 1D, and the complete local and remote ranges must lie within memory regions registered during host initialization
+- An `IMMEDIATE` contiguous URMA transfer returns a failed event if it requires more SQ or CQ slots than any selected jetty can hold.
 - One RDMA transfer must not exceed `0x7fffffff` bytes
 
 Violations of the tensor constraints above are caught by `PTO_ASSERT`.
@@ -299,6 +303,7 @@ immediately. This path does not support [batch submission](#batch-submission).
 | A2/A3 SDMA | SDMA control metadata and completion flag polling; carries no payload | 8 |
 | Ascend 950 SDMA | Payload chunk staging; the tile size is the chunk granularity | 8 |
 | RDMA | WQE/CQE control data; carries no payload | 64 |
+| URMA | Optional MTE3 staging | 64 |
 
 Type requirement: must be a `pto::Tile` located in UB/Vec (`ScratchTile::Loc == TileType::Vec`).
 

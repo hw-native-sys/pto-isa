@@ -34,7 +34,7 @@ TEST(TPutAsyncNotifyUrma, Int32AtomicAddAndCanaries)
     ASSERT_TRUE(RunTPutAsyncNotifyUrma(2, 2, 0, 0, UrmaNotifyStMode::AtomicAdd));
 }
 
-// Verify 65 SET notifies repeatedly drain and reuse the eight-slot SET source ring.
+// Verify 65 SET notifies with inline values and a single wait at the end.
 TEST(TPutAsyncNotifyUrma, SixtyFiveSetBatchDrain)
 {
     SKIP_IF_RANKS_LT(2);

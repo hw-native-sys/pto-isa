@@ -25,14 +25,7 @@ PTO_INTERNAL void DiscardPendingAsyncPutBatch(const AsyncSession& session)
     if (session.engine == DmaEngine::SDMA) {
         session.rt.sdma.batchStagedDataSqeCount = 0U;
         session.rt.sdma.batchStagedOperationCount = 0U;
-        return;
     }
-    if (session.engine == DmaEngine::URMA) {
-        session.rt.urma.DiscardPendingBatch();
-        return;
-    }
-    // Any other engine (RDMA) keeps no staged batch state, and session.rt holds
-    // no alternative for it, so there is nothing to discard.
 }
 
 template <DmaEngine engine>

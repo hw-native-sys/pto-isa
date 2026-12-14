@@ -14,6 +14,10 @@ See LICENSE in the root of the software repository for the full text of the Lice
 #include <pto/cpu/comm/TGet.hpp>
 #include <pto/cpu/comm/TNotify.hpp>
 
+#ifdef PTO_URMA_SUPPORTED
+#include "pto/comm/async/urma/urma_notify_post.hpp"
+#endif
+
 namespace pto {
 namespace comm {
 template <typename GlobalDstData, typename GlobalSrcData, typename TileData, AtomicType atomicType>
@@ -33,22 +37,14 @@ PTO_INTERNAL AsyncEvent TPUT_ASYNC_IMPL(GlobalDstData& dst, GlobalSrcData& src, 
 {
     if constexpr (engine == DmaEngine::URMA) {
 #ifdef PTO_URMA_SUPPORTED
-        const uint64_t transferSize = AsyncTransferSize(dst, src);
-        const urma::detail::UrmaMultiPostResult result = urma::__urma_put_async(
-            reinterpret_cast<__gm__ uint8_t*>(dst.data()), reinterpret_cast<__gm__ uint8_t*>(src.data()), transferSize,
-            session);
+        const AsyncEvent result =
+            urma::detail::SubmitUrmaContiguous<urma::UrmaOpcode::WRITE>(dst, src, session, session.destRankId);
 #ifdef __CPU_SIM
-        uint32_t peer = 0U;
-        uint32_t unusedBb = 0U;
-        urma::detail::DecodeHandle(result.handle, peer, unusedBb);
-        for (uint32_t j = 0U; j < result.jettyCount; ++j) {
-            if (!urma::detail::CpuSimUrmaDrainPost(
-                    session, peer, static_cast<uint32_t>(result.jettyBase) + j, result.targetBb[j])) {
-                return AsyncEvent::Failed(engine);
-            }
+        if (!urma::detail::CpuSimUrmaDrainPublishedPeer(session, session.destRankId)) {
+            return AsyncEvent::Failed(engine);
         }
 #endif
-        return urma::MakeUrmaMultiJettyEvent(result);
+        return result;
 #else
         static_assert(engine != DmaEngine::URMA, "TPUT_ASYNC: URMA requires PTO_URMA_SUPPORTED.");
         return AsyncEvent(0, engine);
@@ -64,19 +60,13 @@ TPUT_ASYNC_IMPL(GlobalDstData& dst, GlobalSrcData& src, const AsyncSession& sess
 {
     if constexpr (engine == DmaEngine::URMA) {
 #ifdef PTO_URMA_SUPPORTED
-        const uint64_t transferSize = AsyncTransferSize(dst, src);
-        const urma::detail::UrmaMultiPostResult result = urma::__urma_put_async(
-            reinterpret_cast<__gm__ uint8_t*>(dst.data()), reinterpret_cast<__gm__ uint8_t*>(src.data()), transferSize,
-            session, peer);
+        const AsyncEvent result = urma::detail::SubmitUrmaContiguous<urma::UrmaOpcode::WRITE>(dst, src, session, peer);
 #ifdef __CPU_SIM
-        for (uint32_t j = 0U; j < result.jettyCount; ++j) {
-            if (!urma::detail::CpuSimUrmaDrainPost(
-                    session, peer, static_cast<uint32_t>(result.jettyBase) + j, result.targetBb[j])) {
-                return AsyncEvent::Failed(engine);
-            }
+        if (!urma::detail::CpuSimUrmaDrainPublishedPeer(session, peer)) {
+            return AsyncEvent::Failed(engine);
         }
 #endif
-        return urma::MakeUrmaMultiJettyEvent(result);
+        return result;
 #else
         static_assert(engine != DmaEngine::URMA, "TPUT_ASYNC: URMA requires PTO_URMA_SUPPORTED.");
         return AsyncEvent(0, engine);
@@ -92,19 +82,14 @@ PTO_INTERNAL AsyncEvent TPUT_ASYNC_NOTIFY_IMPL(
 {
     if constexpr (engine == DmaEngine::URMA) {
 #ifdef PTO_URMA_SUPPORTED
-        const uint64_t transferSize = AsyncTransferSize(dst, src);
-        const urma::detail::UrmaPostResult result = urma::__urma_put_async_notify(
-            reinterpret_cast<__gm__ uint8_t*>(dst.data()), reinterpret_cast<__gm__ uint8_t*>(src.data()), transferSize,
-            reinterpret_cast<__gm__ int32_t*>(dstSignalData.data()), signalValue, notifyOp, session, peer);
+        const AsyncEvent event =
+            urma::detail::TPUT_ASYNC_NOTIFY_URMA(dst, src, dstSignalData, signalValue, notifyOp, session, peer);
 #ifdef __CPU_SIM
-        uint32_t drainPeer = 0U;
-        uint32_t targetBb = 0U;
-        urma::detail::DecodeHandle(result.handle, drainPeer, targetBb);
-        if (!urma::detail::CpuSimUrmaDrainPost(session, drainPeer, result.jetty, targetBb)) {
+        if (!urma::detail::CpuSimUrmaDrainPublishedPeer(session, peer)) {
             return AsyncEvent::Failed(engine);
         }
 #endif
-        return urma::MakeUrmaNotifyEvent(result);
+        return event;
 #else
         static_assert(engine != DmaEngine::URMA, "TPUT_ASYNC_NOTIFY: URMA requires PTO_URMA_SUPPORTED.");
         return AsyncEvent::Failed(engine);

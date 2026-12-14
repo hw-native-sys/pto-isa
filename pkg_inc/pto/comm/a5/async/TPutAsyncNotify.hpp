@@ -14,6 +14,10 @@ See LICENSE in the root of the software repository for the full text of the Lice
 #include "pto/comm/a5/TNotify.hpp"
 #include "pto/comm/a5/async/TPutAsync.hpp"
 
+#ifdef PTO_URMA_SUPPORTED
+#include "pto/comm/async/urma/urma_notify_post.hpp"
+#endif
+
 namespace pto {
 namespace comm {
 namespace detail {
@@ -49,23 +53,6 @@ PTO_INTERNAL AsyncEvent TPUT_ASYNC_NOTIFY_MTE_FALLBACK(
     return AsyncEvent(0, DmaEngine::SDMA);
 }
 
-#ifdef PTO_URMA_SUPPORTED
-template <typename GlobalDstData, typename GlobalSrcData, typename GlobalSignalData>
-PTO_INTERNAL AsyncEvent TPUT_ASYNC_NOTIFY_URMA(
-    GlobalDstData& dstGlobalData, GlobalSrcData& srcGlobalData, GlobalSignalData& dstSignalData, int32_t signalValue,
-    NotifyOp notifyOp, const AsyncSession& session, uint32_t peer)
-{
-    const uint64_t transferSize = TPutAsyncCheckUrmaPayload(dstGlobalData, srcGlobalData, session, peer);
-    TPutAsyncValidateNotifySignal(dstSignalData, notifyOp);
-
-    const urma::detail::UrmaPostResult result = urma::__urma_put_async_notify(
-        reinterpret_cast<__gm__ uint8_t*>(dstGlobalData.data()),
-        reinterpret_cast<__gm__ uint8_t*>(srcGlobalData.data()), transferSize,
-        reinterpret_cast<__gm__ int32_t*>(dstSignalData.data()), signalValue, notifyOp, session, peer);
-    return urma::MakeUrmaNotifyEvent(result);
-}
-#endif
-
 } // namespace detail
 
 template <DmaEngine engine = DmaEngine::SDMA, typename GlobalDstData, typename GlobalSrcData, typename GlobalSignalData>
@@ -79,7 +66,7 @@ PTO_INTERNAL AsyncEvent TPUT_ASYNC_NOTIFY_IMPL(
             dstGlobalData, srcGlobalData, dstSignalData, signalValue, notifyOp, session);
     } else if constexpr (engine == DmaEngine::URMA) {
 #ifdef PTO_URMA_SUPPORTED
-        return detail::TPUT_ASYNC_NOTIFY_URMA(
+        return urma::detail::TPUT_ASYNC_NOTIFY_URMA(
             dstGlobalData, srcGlobalData, dstSignalData, signalValue, notifyOp, session, peer);
 #else
         static_assert(engine != DmaEngine::URMA, "TPUT_ASYNC_NOTIFY: A5 URMA requires NPU_ARCH 3510");

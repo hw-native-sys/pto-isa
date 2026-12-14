@@ -36,12 +36,12 @@ AICORE bool ProbeUrmaResources(__gm__ uint8_t* workspace, uint32_t rank, uint32_
 {
     namespace urma = pto::comm::urma;
     pto::comm::AsyncSession session;
-    urma::detail::UrmaGatherRuntimeView runtime{};
+    urma::detail::UrmaQueueRuntimeView runtime{};
     __gm__ urma::UrmaInfo* info = nullptr;
-    __gm__ urma::UrmaGatherQueueStage* stages = nullptr;
+    __gm__ urma::UrmaQueueStage* stages = nullptr;
     if (!pto::comm::BuildAsyncSession<pto::comm::DmaEngine::URMA>(workspace, session) ||
-        !urma::detail::GetUrmaGatherRuntime(session, runtime) ||
-        !urma::detail::GetUrmaGatherQueueStages(session, info, stages))
+        !urma::detail::GetUrmaQueueRuntime(session, runtime) ||
+        !urma::detail::GetUrmaQueueStages(session, info, stages))
         return false;
     result->qp = session.qpIdxBase;
     result->queue = urma::detail::GetWqContextAt(session, 1U - rank, session.qpIdxBase)->bufAddr;

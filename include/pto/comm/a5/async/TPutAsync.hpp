@@ -13,7 +13,7 @@ See LICENSE in the root of the software repository for the full text of the Lice
 
 #include "pto/comm/async_common/TPutAsyncCommonDetail.hpp"
 #ifdef PTO_URMA_SUPPORTED
-#include "pto/comm/async/urma/urma_async_intrin.hpp"
+#include "pto/comm/async/urma/urma_contiguous_submit.hpp"
 #endif
 #ifdef PTO_RDMA_SUPPORTED
 #include "pto/comm/async/rdma/rdma_tensor.hpp"
@@ -73,24 +73,10 @@ TPUT_ASYNC_MTE_FALLBACK(GlobalDstData& dstGlobalData, GlobalSrcData& srcGlobalDa
 
 #ifdef PTO_URMA_SUPPORTED
 template <typename GlobalDstData, typename GlobalSrcData>
-PTO_INTERNAL uint64_t TPutAsyncCheckUrmaPayload(
-    GlobalDstData& dstGlobalData, GlobalSrcData& srcGlobalData, const AsyncSession& session, uint32_t peer)
-{
-    PTO_ASSERT(urma::detail::ValidateUrmaSession(session, peer), "TPUT_ASYNC URMA: invalid session, peer or QP.");
-    const uint64_t transferSize = TPutAsyncValidatePayload(dstGlobalData, srcGlobalData);
-    return transferSize;
-}
-
-template <typename GlobalDstData, typename GlobalSrcData>
 PTO_INTERNAL AsyncEvent TPUT_ASYNC_URMA_IMPL(
     GlobalDstData& dstGlobalData, GlobalSrcData& srcGlobalData, const AsyncSession& session, uint32_t peer)
 {
-    const uint64_t transferSize = TPutAsyncCheckUrmaPayload(dstGlobalData, srcGlobalData, session, peer);
-
-    const urma::detail::UrmaMultiPostResult result = urma::__urma_put_async(
-        reinterpret_cast<__gm__ uint8_t*>(dstGlobalData.data()),
-        reinterpret_cast<__gm__ uint8_t*>(srcGlobalData.data()), transferSize, session, peer);
-    return urma::MakeUrmaMultiJettyEvent(result);
+    return urma::detail::SubmitUrmaContiguous<urma::UrmaOpcode::WRITE>(dstGlobalData, srcGlobalData, session, peer);
 }
 
 template <typename GlobalDstData, typename GlobalSrcData>

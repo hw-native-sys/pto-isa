@@ -14,6 +14,10 @@ See LICENSE in the root of the software repository for the full text of the Lice
 #include <cstddef>
 #include <cstdint>
 
+#if defined(__CCE_AICORE_SUPPORT_SIMT__)
+#define PTO_URMA_GATHER_SIMT_AVAILABLE
+#endif
+
 namespace pto {
 namespace comm {
 namespace urma {
@@ -21,7 +25,6 @@ namespace urma {
 // ============================================================================
 // Constants
 // ============================================================================
-constexpr uint32_t kUrmaAllPeers = UINT32_MAX;
 constexpr uint64_t kUrmaCyclesPerUs = 1000ULL;
 constexpr uint64_t kUrmaPollCqTimeoutUs = 10ULL * 1000ULL * 1000ULL;
 constexpr uint64_t kUrmaPollCqTimeoutCycles = kUrmaPollCqTimeoutUs * kUrmaCyclesPerUs;
@@ -52,38 +55,39 @@ constexpr uint32_t kUrmaSqeRmtEidHOffset = 24;
 constexpr uint32_t kUrmaSqeRmtAddrLOffset = 40;
 constexpr uint32_t kUrmaSqeRmtAddrHOffset = 44;
 
-constexpr uint32_t kUrmaNotifySetSlotCount = 8U;
 constexpr uint32_t kUrmaNotifyResourceCachelineBytes = 64U;
 constexpr uint32_t kUrmaMaxSgesPerSqe = 12U;
 
-// Bounds for the plan-free SIMT gather fast path.
+constexpr uint32_t kUrmaWqebbShift = 6U;
+constexpr uint32_t kUrmaWqebbSizeBytes = 1U << kUrmaWqebbShift;
+constexpr uint32_t kUrmaWordsPerWqebb = kUrmaWqebbSizeBytes / sizeof(uint64_t);
+constexpr uint32_t kUrmaCqeSizeBytes = 64U;
+constexpr uint32_t kUrmaMaxSyncId = 7U;
+constexpr uint32_t kUrmaHandleRankShift = 32U;
+constexpr uint32_t kUrmaNonZeroHandleTarget = 1U;
+constexpr uint32_t kUrmaCqDoorbellMask = 0xFFFFFFU;
+constexpr uint32_t kUrmaMaxCqeShiftBits = 62U;
+constexpr uint32_t kUrmaNotifySetBbCount = 1U;
+constexpr uint32_t kUrmaNotifyFaaBbCount = 2U;
+constexpr uint32_t kUrmaClosingNopBbCount = 1U;
+constexpr uint32_t kUrmaMinDeferBatchSize = 2U;
+constexpr uint32_t kUrmaMinCommunicatorRanks = 2U;
+
+// Bounds for one single-address SIMT wave.
 constexpr uint32_t kUrmaGatherSimtWarpSize = 32U;
 constexpr uint32_t kUrmaGatherSimtWarps = 32U;
-constexpr uint32_t kUrmaGatherSimtMaxQueues = 16U;
-// Consider SIMT above this estimated SQE count. A 4-rank A5 sweep with
-// 1/2/6/12 SGEs and 1/4 queues found a crossover near two SQEs.
-constexpr uint32_t kUrmaGatherSimtDispatchThreshold = 2U;
+constexpr uint32_t kUrmaGatherSimtMaxThreads = kUrmaGatherSimtWarpSize * kUrmaGatherSimtWarps;
 
-constexpr uint32_t kUrmaGatherSimtMaxSlotBbs = (kUrmaSqeSizeBytes + kUrmaMaxSgesPerSqe * kUrmaSgeSizeBytes + 63U) / 64U;
+constexpr uint32_t kUrmaGatherSimtMaxSlotBbs =
+    (kUrmaSqeSizeBytes + kUrmaMaxSgesPerSqe * kUrmaSgeSizeBytes + kUrmaWqebbSizeBytes - 1U) / kUrmaWqebbSizeBytes;
 static_assert(
-    kUrmaGatherSimtMaxSlotBbs * 8U <= kUrmaGatherSimtWarpSize,
+    kUrmaGatherSimtMaxSlotBbs * kUrmaWordsPerWqebb <= kUrmaGatherSimtWarpSize,
     "A fixed SQE slot must fit one 64-bit word per lane of a single warp");
 
-constexpr uint32_t kDefaultInflightGatherEventsPerAiv = 64U;
 constexpr size_t kUrmaGatherAlignment = 16U;
-constexpr uint16_t kUrmaGatherMultiJettyEvent = UINT16_MAX - 3U;
-constexpr uint16_t kUrmaGatherInlineEvent = UINT16_MAX - 2U;
-constexpr uint16_t kUrmaGatherNoCompletionEvent = UINT16_MAX - 1U;
-constexpr uint16_t kUrmaGatherSlotEvent = UINT16_MAX;
-
 struct UrmaNotifyResourceRegion {
-    int32_t setValues[kUrmaNotifySetSlotCount];
-    uint32_t nextSetSlot;
-    uint32_t setRingStarted;
     int32_t faaResult;
-    uint8_t reserved
-        [kUrmaNotifyResourceCachelineBytes - sizeof(setValues) - sizeof(nextSetSlot) - sizeof(setRingStarted) -
-         sizeof(faaResult)];
+    uint8_t reserved[kUrmaNotifyResourceCachelineBytes - sizeof(faaResult)];
 };
 
 static_assert(
@@ -144,56 +148,40 @@ struct UrmaInfo {
     uint32_t jettiesPerCore;
     uint64_t gatherRuntimeBase;
     uint32_t gatherRuntimeStride;
-    uint32_t gatherCompletionSlotStride;
-    uint32_t gatherQueueStageCapacity;
+    // Preserve the workspace ABI offsets of the queue capacity and MR fields.
+    alignas(uint64_t) uint32_t gatherQueueStageCapacity;
     uint64_t localMrBase;
     uint64_t localMrLength;
 };
 
-enum class UrmaGatherQueueState : uint8_t {
+enum class UrmaQueueState : uint8_t {
     Clean = 0,
     OpenNoCqePrefix = 1,
     FinalQueued = 2,
 };
 
-enum class UrmaGatherSlotState : uint8_t {
-    Allocated = 0,
-    Published = 1,
-    Retired = 2,
-};
-
-struct alignas(kUrmaGatherAlignment) UrmaGatherAivRuntimeHeader {
+struct alignas(kUrmaGatherAlignment) UrmaAivRuntimeHeader {
     uint32_t queueStageCapacity;
-    uint32_t reserved[3];
-    // One staged PUT target. Device code publishes this before submission so SIMT can load it.
-    uint64_t stagedTargetAddr;
-    uint32_t stagedTargetSegCount;
-    uint32_t stagedTargetPeer;
+    uint32_t publishedNoCqeQueueCount;
+    uint32_t activeEpoch; // Monotonic. 0 means no session has claimed this runtime.
+    uint32_t reserved[5];
 };
-static_assert(sizeof(UrmaGatherAivRuntimeHeader) == 32U, "URMA gather runtime header layout mismatch");
-static_assert(offsetof(UrmaGatherAivRuntimeHeader, stagedTargetAddr) == 16U, "URMA gather target offset mismatch");
+static_assert(sizeof(UrmaAivRuntimeHeader) == 32U, "URMA runtime header must be 32 bytes");
 
-struct alignas(kUrmaGatherAlignment) UrmaGatherCompletionPoolState {
-    uint32_t allocateSequence;
-    uint32_t reclaimSequence;
-    uint32_t nextGeneration;
-    uint32_t reserved;
-};
-static_assert(sizeof(UrmaGatherCompletionPoolState) == 16U, "URMA gather completion pool layout mismatch");
-
-struct alignas(kUrmaGatherAlignment) UrmaGatherQueueStage {
+struct alignas(kUrmaGatherAlignment) UrmaQueueStage {
     uint32_t publishedBbSequence;
     uint32_t nextBbSequence;
     uint32_t publishedCqeSequence;
     uint32_t nextCqeSequence;
-    uint32_t stagedOperationCount;
-    uint32_t peerStagedOperationCount; // Used in the first stage of each non-shared peer.
+    uint32_t unpublishedEpoch;    // Valid only while it equals the owning session's epoch.
+    uint32_t batchOperationCount; // Stored in the first stage of the physical queue group.
     uint32_t lastPeer;
-    UrmaGatherQueueState state;
+    UrmaQueueState state;
     uint8_t initialized;
-    uint8_t reserved[2];
+    uint8_t unpublishedTailNoCqe; // 1 while this session's unpublished tail on this queue carries no CQE.
+    uint8_t unpublishedFinalTail; // 1 while this session's unpublished tail was closed under Final policy.
 };
-static_assert(sizeof(UrmaGatherQueueStage) == 32U, "URMA gather queue stage layout mismatch");
+static_assert(sizeof(UrmaQueueStage) == 32U, "URMA queue stage layout mismatch");
 
 struct alignas(kUrmaGatherAlignment) UrmaGatherQueueSubmission {
     uint32_t peer;
@@ -212,72 +200,33 @@ struct alignas(kUrmaGatherAlignment) UrmaGatherQueueSubmission {
 };
 static_assert(sizeof(UrmaGatherQueueSubmission) == 48U, "URMA gather queue submission layout mismatch");
 
+constexpr uint64_t kUrmaGatherQueueRuntimeBytes = sizeof(UrmaQueueStage) + sizeof(UrmaGatherQueueSubmission);
+
 struct alignas(kUrmaGatherAlignment) UrmaGatherSubmissionPlan {
     uint32_t queueCount;
     uint32_t payloadSqeCount;
-    uint64_t completionSlotAddress;
-    uint32_t completionSlotGeneration;
-    uint32_t peerBatchOperationCount;
+    uint32_t batchOperationCount;
     uint32_t completionQueueCount; // Includes previously staged queues published by this call.
-    uint8_t slotBbCount;
 };
-static_assert(sizeof(UrmaGatherSubmissionPlan) == 32U, "URMA gather submission plan layout mismatch");
+static_assert(sizeof(UrmaGatherSubmissionPlan) == 4U * sizeof(uint32_t), "URMA gather submission plan layout mismatch");
 
 // ============================================================================
-// UB scratch for the plan-free SIMT gather fast path
-// ============================================================================
-// Everything the two SIMT passes share lives here instead of in GM: the
-// per-queue ring coordinates the fill needs, and the atomics that hand out SQE
-// slots. Keeping the counters in UB is what makes a per-SQE atomic affordable.
-struct UrmaGatherSimtQueueEntry {
-    uint64_t sqBaseAddress;
-    uint32_t workQueueDepth;
-    uint32_t baseBbSequence;
-    uint32_t sqeCount;
-    uint32_t fillCounter;
+namespace detail {
+struct UrmaGatherSimtWqe {
+    uint64_t remoteAddress;
+    uint64_t addrs[kUrmaMaxSgesPerSqe];
+    uint32_t lengths[kUrmaMaxSgesPerSqe];
+    uint32_t bbSequence;
+    uint16_t jetty;
+    uint8_t segments;
+    uint8_t flags;
 };
-static_assert(sizeof(UrmaGatherSimtQueueEntry) == 24U, "URMA gather SIMT queue entry layout mismatch");
+} // namespace detail
 
-struct UrmaGatherSimtActiveStage {
-    uint32_t stageKey;
-    uint32_t sqeCount;
-    uint32_t queueIndex;
-    uint32_t peer;
+struct alignas(uint64_t) UrmaGatherSimtScratch {
+    static constexpr uint32_t kMinBytes = 1024U;
+    uint8_t bytes[kMinBytes];
 };
-static_assert(sizeof(UrmaGatherSimtActiveStage) == 16U, "URMA gather SIMT active-stage layout mismatch");
-
-struct UrmaGatherSimtScratch {
-    UrmaGatherSimtActiveStage activeStages[kUrmaGatherSimtMaxQueues];
-    uint32_t warpSegmentSum[kUrmaGatherSimtWarps];
-    uint32_t warpSegmentBase[kUrmaGatherSimtWarps];
-    uint32_t warpSqeSum[kUrmaGatherSimtWarps];
-    uint32_t warpSqeBase[kUrmaGatherSimtWarps];
-    uint32_t maxSegmentCount;
-    uint32_t rejected;
-    uint32_t reserved[6];
-    UrmaGatherSimtQueueEntry queues[kUrmaGatherSimtMaxQueues];
-};
-static_assert(sizeof(UrmaGatherSimtScratch) == 1184U, "URMA gather SIMT scratch layout mismatch");
-
-struct UrmaCompletionTarget {
-    uint32_t peer;
-    uint16_t jettyIndex;
-    uint16_t reserved;
-    uint32_t targetBbSequence;
-    uint32_t beginCqeSequence;
-    uint32_t endCqeSequence;
-};
-static_assert(sizeof(UrmaCompletionTarget) == 20U, "URMA gather completion target layout mismatch");
-
-struct UrmaGatherCompletionSlotHeader {
-    uint32_t generation;
-    uint32_t targetCount;
-    uint32_t slotBytes;
-    uint8_t cqePolicy;
-    UrmaGatherSlotState state;
-    uint16_t reserved;
-};
-static_assert(sizeof(UrmaGatherCompletionSlotHeader) == 16U, "URMA gather completion slot layout mismatch");
 
 // ============================================================================
 // UrmaMemInfo — per-peer memory authentication info
@@ -285,16 +234,16 @@ static_assert(sizeof(UrmaGatherCompletionSlotHeader) == 16U, "URMA gather comple
 struct UrmaMemInfo {
     uint64_t addr;
     uint64_t eidAddr;
+    uint64_t len;
     uint32_t tpn;
     uint32_t tid;
     uint32_t rmtTokenValue;
-    uint32_t len;
     uint32_t localTokenId;
     uint32_t notifyTokenId;
     uint8_t tokenValueValid;
     uint8_t rmtJettyType;
     uint8_t targetHint;
-    uint8_t reserved[5];
+    uint8_t reserved;
 };
 
 // ============================================================================
@@ -314,8 +263,11 @@ struct UrmaWQCtx {
     uint32_t wqeShiftSize;
     uint32_t depth;
     UrmaDbMode dbMode;
-    uint32_t sl;
-    uint32_t reserved[2];
+    uint32_t publishedNoCqePeer; // Saved while the shared SQ has an unpublished tail.
+    // Cached SQ BB producer and completion cursors. Only external polling
+    // refreshes the completion cursor from tailAddr, on the slow path.
+    uint32_t bbProducer;
+    uint32_t completedBb;
     // Keep the mutable CQ-accounting counter at byte 60 in each 64-byte row.
     uint32_t submittedWqeCount;
 };
@@ -325,7 +277,9 @@ static_assert(sizeof(UrmaWQCtx) == 64U, "URMA WQ context layout mismatch");
 // ============================================================================
 // UrmaCqCtx — completion queue context
 // ============================================================================
-struct UrmaCqCtx {
+enum class UrmaCqConsumer : uint8_t { AivSelf, ExternalPoller };
+
+struct alignas(kCacheLineSize) UrmaCqCtx {
     uint64_t bufAddr;
     uint64_t headAddr;
     uint64_t tailAddr;
@@ -334,7 +288,21 @@ struct UrmaCqCtx {
     uint32_t cqeShiftSize;
     uint32_t depth;
     UrmaDbMode dbMode;
+    // Cached CQE consumer cursor. The external poller publishes full 32-bit
+    // SQ and CQ tails after updating the CQ doorbell, SQ tail first.
+    uint32_t completedCqe;
+    UrmaCqConsumer cqConsumer;
+#ifdef __CPU_SIM
+    bool simProgressValid;
+    uint32_t simExecutedBb;
+    uint32_t simProducedCqe;
+#endif
 };
+
+static_assert(sizeof(UrmaCqCtx) == kCacheLineSize, "URMA CQ context layout mismatch");
+
+constexpr uint64_t kUrmaQueueMetadataOffset = (sizeof(UrmaInfo) + kCacheLineSize - 1U) & ~(kCacheLineSize - 1U);
+constexpr uint64_t kUrmaQueueMetadataRowBytes = 2U * (sizeof(UrmaWQCtx) + sizeof(UrmaCqCtx));
 
 // Independent producer requirements for the WQ BB ring and CQE ring.
 // The producer sequences already include any software-staged entries.

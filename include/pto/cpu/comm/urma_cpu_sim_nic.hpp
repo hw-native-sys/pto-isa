@@ -15,51 +15,49 @@ See LICENSE in the root of the software repository for the full text of the Lice
 //
 // On real hardware a URMA op (put/get/notify) is fire-and-forget: the core
 // fills WQEs into a WQ ring, rings the doorbell, and the NIC asynchronously
-// reads the WQEs, performs the DMA, and later writes CQEs into the CQ ring that
-// the shared completion logic (WaitForUrmaCqe / UrmaPollCqAt) polls. None of
-// that NIC behaviour exists on CPU-SIM (no device, no DMA engine), so the
-// completion logic would spin forever waiting for CQEs that never come.
+// reads the WQEs, performs the DMA, and later writes requested CQEs into the
+// CQ ring that the shared completion logic (WaitForUrmaCqe / UrmaPollCqAt)
+// polls. None of that NIC behaviour exists on CPU-SIM (no device, no DMA
+// engine), so the completion logic relies on the simulated NIC to supply CQEs.
 //
 // This file supplies the missing NIC as a CPU-side simulation. The drain core
-// (CpuSimUrmaDrainNIC) lives in urma_async_intrin.hpp under __CPU_SIM so the
-// shared engine can call it from its ring-backpressure points: when a post
+// (CpuSimUrmaDrainNIC) lives in urma_queue_access.hpp under __CPU_SIM so the
+// shared engine can call it from its AivSelf ring-backpressure points: when a post
 // would fill the WQ/CQ ring, the engine lets the simulated NIC consume the
 // WQEs committed so far instead of waiting for an asynchronous completion that
 // can never arrive. The CPU-side TPut/TGet wrappers additionally call
-// CpuSimUrmaDrainPost after __urma_put_async / __urma_get_async /
-// __urma_put_async_notify returns, so any WQEs still queued are drained before
-// Wait/Test can run.
+// CpuSimUrmaDrainPublishedPeer after submission, so any published WQEs still
+// queued are drained before Wait/Test can run.
 //
 // The drain walks exactly the WQEs the core committed, performs the copy the
 // NIC would have done (WRITE local->remote, READ remote->local, FAA
-// signal-add), and writes one CQE per SQE with the owner bit flipped to match
-// what the consumer expects.
+// signal-add), and writes a CQE when the SQE requests one, with the owner bit
+// flipped to match what the consumer expects.
 //
 // The simulated NIC is a faithful reader of the shared ring format: it derives
 // the SQE/SGE layout, remote address, BB/CQE accounting and owner-bit rule from
 // the same urma_types.hpp structures the shared engine uses, so it stays in
-// lockstep with the real wire format without touching the shared headers. This
-// file is CPU-only (#ifdef __CPU_SIM) and is NOT compiled on NPU.
+// lockstep with the real wire format. This file is CPU-only (#ifdef __CPU_SIM)
+// and is NOT compiled on NPU.
 
 // Ring mechanics used below (producer/consumer convention):
 //   WQ (send work queue): the CORE is the producer and the NIC is the
 //       consumer. WQEs live in a ring of wq->depth slots; each slot is a BB
-//       (basic block) of 2^wq->wqeShiftSize bytes and holds one SQE with its
-//       SGE(s) immediately after it. The NIC's consumption frontier is
-//       wq->tailAddr (next BB to consume); the core's production frontier is
-//       wq->headAddr. The region of newly posted WQEs is therefore
-//       [tail, head), and 'targetBb' passed in from the post wrapper is the
-//       core's head, i.e. the number of BBs the post committed. Note this is a
-//       BB counter, not a WQE counter: an FAA WQE spans 2 BBs but counts as one
-//       submitted WQE (tracked separately in wq->submittedWqeCount for the
-//       completion side). Draining advances tail to head.
+//       (basic block) of 2^wq->wqeShiftSize bytes. An SQE and its SGEs may span
+//       several BBs. The simulated NIC's consumption frontier is
+//       cq->simExecutedBb (next BB to execute); the core's published frontier
+//       is wq->bbProducer. Draining executes the published region
+//       [simExecutedBb, targetBb). Note this is a BB counter, not a WQE counter:
+//       an FAA WQE spans 2 BBs but can produce one CQE. SQ slots are reclaimed
+//       through the last completed CQE.
 //   CQ (completion queue): the NIC is the producer and the CORE is the
 //       consumer. CQEs live in a ring of cq->depth slots of
-//       2^cq->cqeShiftSize bytes. cq->tailAddr is the next CQE index to
-//       produce; the consumer polls headAddr and checks each CQE's owner bit.
-//       The owner bit is 0 for the first cq->depth CQEs, 1 for the next
-//       cq->depth, and so on, flipping every wrap of the ring; the producer
-//       must write the bit the consumer expects for that sequence number.
+//       2^cq->cqeShiftSize bytes. cq->simProducedCqe is the next CQE sequence
+//       to produce. The AivSelf consumer starts at cq->completedCqe and checks
+//       each CQE's owner bit. The ready owner bit is 1 for the first cq->depth
+//       CQEs, 0 for the next cq->depth, and so on, flipping every wrap of the
+//       ring. In ExternalPoller mode the external poller advances both tails
+//       and rings the CQ doorbell.
 
 #ifdef __CPU_SIM
 
@@ -74,19 +72,20 @@ namespace comm {
 namespace urma {
 namespace detail {
 
-// Drain one jetty's slice of a just-posted operation. Resolves the jetty's WQ
-// and CQ from the shared workspace and performs the copy + CQE publication.
-// Called by the CPU-side TPut/TGet wrappers once per jetty right after the
-// shared engine commits the WQEs; targetBb is the number of BBs the post
-// committed for that jetty (0 means nothing to drain).
-AICORE inline bool CpuSimUrmaDrainPost(const AsyncSession& session, uint32_t peer, uint32_t jetty, uint32_t targetBb)
+AICORE inline bool CpuSimUrmaDrainPublishedPeer(const AsyncSession& session, uint32_t peer)
 {
-    if (targetBb == 0U) {
+    if (!ValidateUrmaSession(session, peer)) {
         return true;
     }
-    __gm__ UrmaWQCtx* wq = GetWqContextAt(session, peer, jetty);
-    __gm__ UrmaCqCtx* cq = GetCqContextAt(session, peer, jetty);
-    return CpuSimUrmaDrainNIC(session, peer, jetty, wq, cq, targetBb);
+    for (uint32_t slot = 0U; slot < session.cfg.urma.qpCount; ++slot) {
+        const uint32_t jetty = session.qpIdxBase + slot;
+        __gm__ UrmaWQCtx* wq = GetWqContextAt(session, peer, jetty);
+        __gm__ UrmaCqCtx* cq = GetCqContextAt(session, peer, jetty);
+        if (!CpuSimUrmaDrainNIC(session, peer, jetty, wq, cq, wq->bbProducer)) {
+            return false;
+        }
+    }
+    return true;
 }
 
 } // namespace detail

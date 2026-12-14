@@ -105,13 +105,15 @@ PTO_INTERNAL bool BuildAsyncSession(ScratchTile &scratchTile,
 #ifdef PTO_URMA_SUPPORTED
 template <DmaEngine engine>
 PTO_INTERNAL bool BuildAsyncSession(__gm__ uint8_t *workspace,
-                                    AsyncSession &session);
+                                    AsyncSession &session,
+                                    uint32_t syncId = 0U);
 
 // Binds the source rank; use with the instruction overload without `peer`.
 template <DmaEngine engine>
 PTO_INTERNAL bool BuildAsyncSession(__gm__ uint8_t *workspace,
                                     uint32_t destRankId,
-                                    AsyncSession &session);
+                                    AsyncSession &session,
+                                    uint32_t syncId = 0U);
 #endif
 ```
 
@@ -120,6 +122,7 @@ PTO_INTERNAL bool BuildAsyncSession(__gm__ uint8_t *workspace,
 | `workspace` | GM pointer allocated by the caller and initialized by host-side `UrmaWorkspaceManager`. |
 | `destRankId` | Remote PE rank id bound to this session. For `TGET_ASYNC` this is the source rank. |
 | `session` | Output `AsyncSession` object. |
+| `syncId` | Event ID from 0 to 7. Reserve it for S ↔ MTE3 when using MTE3. |
 
 Construction divides the URMA queues available to the current AI core. It returns `false` when
 `workspace` is invalid, or when the current block count exceeds the queue capacity configured in the
@@ -191,11 +194,14 @@ General constraints:
 - URMA requires CANN Toolkit **>= 9.1.0**
 - The symmetric data buffer passed to `UrmaWorkspaceManager::Init()` must be backed by huge-page memory (allocate with `ACL_MEM_MALLOC_HUGE_ONLY`). The underlying MR registration requires huge-page backing; `ACL_MEM_MALLOC_HUGE_FIRST` may silently fall back to 4KB pages for small allocations, causing registration to fail
 - RDMA source and destination tensors must be flat contiguous logical 1D, and the complete local and remote ranges must lie within memory regions registered during host initialization
+- An `IMMEDIATE` contiguous URMA transfer returns a failed event if it requires more SQ or CQ slots than any selected jetty can hold.
 - One RDMA transfer must not exceed `0x7fffffff` bytes
 
 Violations of the tensor constraints above are caught by `PTO_ASSERT`.
 
 ## scratchTile Role
+
+URMA can use an optional UB/Vec tile of at least 64 bytes to stage WQEs for MTE3. See [TPUT_ASYNC](TPUT_ASYNC.md) for the builder overload.
 
 `scratchTile` does not carry transferred data. It only serves as temporary UB workspace for SDMA
 control metadata and completion flag polling, and RDMA WQE/CQE control data. The

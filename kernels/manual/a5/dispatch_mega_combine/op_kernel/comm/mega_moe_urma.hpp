@@ -388,11 +388,12 @@ private:
         auto* mem = pto::comm::urma::detail::GetRemoteMemInfo(info, peer, session.qpIdxBase);
         if (bytes == 0U || remoteOffset > mem->len || bytes > mem->len - remoteOffset)
             trap();
-        const auto result = pto::comm::urma::detail::UrmaPostSend(
+        const auto event = pto::comm::urma::detail::UrmaPostSend(
             reinterpret_cast<__gm__ uint8_t*>(mem->addr) + remoteOffset, localAddr, bytes, opcode, session, peer);
-        if (result.jettyCount != session.cfg.urma.qpCount || result.jettyBase != session.qpIdxBase)
+        if (event.postFailed || event.urmaJettyCount != session.cfg.urma.qpCount ||
+            event.urmaJettyBase != session.qpIdxBase)
             trap();
-        return pto::comm::urma::MakeUrmaMultiJettyEvent(result);
+        return event;
     }
 
     const __gm__ MegaMoeTilingData* tilingData_ = nullptr;

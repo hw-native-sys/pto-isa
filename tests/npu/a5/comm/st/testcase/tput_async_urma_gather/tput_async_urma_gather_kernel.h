@@ -33,24 +33,20 @@ bool RunPutAsyncUrmaGatherLargeBatch(int n_ranks, int n_devices, int first_rank_
 bool RunPutAsyncUrmaGatherSubmitModes(
     int n_ranks, int n_devices, int first_rank_id, int first_device_id, bool shared_pool);
 
-bool RunPutAsyncUrmaGatherSlotReuse(
-    int n_ranks, int n_devices, int first_rank_id, int first_device_id, bool shared_pool);
-
-bool RunPutAsyncUrmaGatherRingBoundary(
-    int n_ranks, int n_devices, int first_rank_id, int first_device_id, bool shared_pool);
+// shapeMode 0: small NoCqe prefix closed by an empty Final.
+// shapeMode 1: a large NoCqe prefix closed by a small Final.
+// shapeMode 2: a large NoCqe prefix closed by an empty Final.
+bool RunPutAsyncUrmaGatherPrefixShape(
+    int n_ranks, int n_devices, int first_rank_id, int first_device_id, uint32_t shape_mode, bool shared_pool);
 
 bool RunPutAsyncUrmaGatherByteBoundary(int n_ranks, int n_devices, int first_rank_id, int first_device_id);
-
-bool RunPutAsyncUrmaGatherMultiAiv(
-    int n_ranks, int n_devices, int first_rank_id, int first_device_id, bool shared_pool);
 
 bool RunPutAsyncUrmaGatherSharedPool(
     int n_ranks, int n_devices, int first_rank_id, int first_device_id, uint32_t destinations_per_peer,
     uint32_t segments_per_destination, uint32_t jetties_per_core);
 
-bool RunPutAsyncUrmaGatherPerf(int n_ranks, int n_devices, int first_rank_id, int first_device_id);
-
-bool RunPutAsyncUrmaGatherSplitPerf(int n_ranks, int n_devices, int first_rank_id, int first_device_id);
+bool RunPutAsyncUrmaGatherQueueBoundary(int rankCount, bool sharedPool, bool wrap);
+bool RunPutAsyncUrmaGatherPerfOneSegment(int n_ranks, int n_devices, int first_rank_id, int first_device_id);
 
 bool RunPutAsyncUrmaGatherNoCqeFinal(int n_ranks, int n_devices, int first_rank_id, int first_device_id);
 
