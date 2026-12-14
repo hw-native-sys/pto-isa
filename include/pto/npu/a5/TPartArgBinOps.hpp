@@ -230,7 +230,7 @@ PTO_INTERNAL void TPartArgCheck(
         "Fix: TPARTARG output tile dstVal valid shape mismatch with input tile src0Val or src1Val valid shape");
     PTO_ASSERT(
         max(src0ValidRow, src1ValidRow) == dstValidRow && max(src0ValidCol, src1ValidCol) == dstValidCol,
-        "Fix: TPARTARG src validrow/validcol must smaller or equal to dst.");
+        "Fix: TPARTARG src validrow/validcol must be smaller or equal to dst.");
 }
 
 template <

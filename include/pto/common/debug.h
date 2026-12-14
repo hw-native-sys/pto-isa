@@ -16,18 +16,18 @@ See LICENSE in the root of the software repository for the full text of the Lice
 #ifndef PTO_DEBUG_H
 #define PTO_DEBUG_H
 
-#define DEBUG_CHECK(condition, message, ...)                                             \
-    do {                                                                                 \
-        if (!(condition)) {                                                              \
-            cce::printf(                                                                 \
-                "[PTO][ASSERT] Assertion failed.\n"                                      \
-                "  Condition: %s\n"                                                      \
-                "  Location: %s:%d\n"                                                    \
-                "  Values: " message "\n"                                                \
-                "  Hint: see docs/en/coding/debug.md (Fix recipes + assertion index)\n", \
-                #condition, __FILE__, __LINE__, ##__VA_ARGS__);                          \
-            trap();                                                                      \
-        }                                                                                \
+#define DEBUG_CHECK(condition, message, ...)                                           \
+    do {                                                                               \
+        if (!(condition)) {                                                            \
+            cce::printf(                                                               \
+                "[PTO][ASSERT] Assertion failed. "                                     \
+                "Condition: %s. "                                                      \
+                "Location: %s:%d. "                                                    \
+                "Values: " message " "                                                 \
+                "Hint: see docs/en/coding/debug.md (Fix recipes + assertion index)\n", \
+                #condition, __FILE__, __LINE__, ##__VA_ARGS__);                        \
+            trap();                                                                    \
+        }                                                                              \
     } while (0)
 
 #if defined(_DEBUG) && defined(PTO_RDMA_BACKEND_IN_DIE_SUPPORTED)
