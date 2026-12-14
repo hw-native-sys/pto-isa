@@ -137,25 +137,41 @@ Ascend 950PR/Ascend 950DT 和 CPU 模拟器），适用范围与配对规则见�
   `mode = AccToVecMode::{SingleModeVec0, SingleModeVec1, DualModeSplitM, DualModeSplitN}`。
 - 对于 `TileType::Acc -> TileType::Vec`，当目标为32位类型（`float`/`int32_t`）且使用 `DualModeSplitN` 时，切分前的 `ValidCol` 必须是 `32` 的整数倍。
 
-### A5 新增 ConvTile 提取路径
+### A5 和 CPU 模拟器的 ConvTile 提取路径
 
-除 A2A3 原有的 ConvTile `FRACTAL_Z` / `FRACTAL_Z_3D` 到 `Right` 提取路径外，A5 新增以下路径：
+A5 和 CPU 模拟器支持下表中的 ConvTile 到矩阵计算 Tile 的提取路径。
 
 | 目的 | 源布局 | 目的布局检查 | 说明 |
 | --- | --- | --- | --- |
-| `Left` / L0A | `NC1HWC0` | `SFractal == SLayout::RowMajor` | 源按 `[N,C1,H,W,C0]` 解释，行跨度取 `H*W` |
-| `Right` / L0B | `FRACTAL_Z` | 非转置：`SFractal == ColMajor` 且 `BLayout == RowMajor`；转置：`SFractal == RowMajor` 且 `BLayout == ColMajor` | 4D 源按 `[C1HW,N/16,16,C0]` 解释 |
+| `Left` / L0A | `NC1HWC0` | CPU-SIM 要求 `Nz`（`SFractal == RowMajor`、`BLayout == ColMajor`）；A5 仅检查 `SFractal == RowMajor` | 源按 `[N,C1,H,W,C0]` 解释，行跨度取 `H*W` |
+| `Right` / L0B | `FRACTAL_Z` | CPU-SIM：两种方向均要求 `Zn`（`SFractal == ColMajor`、`BLayout == RowMajor`）；A5 布局检查接受 `Zn` 和 `Nz` | 4D 源按 `[C1HW,N/16,16,C0]` 解释 |
 | `Right` / L0B | `FRACTAL_Z_3D` | 同上 | 5D 源按 `[C1,H,W,N,C0]` 解释 |
+
+在 A5 硬件上，已验证从 `FRACTAL_Z` 到 L0B 提取 `32 × 32` 的 `half` 窗口时，两种方向均以 `Zn` 格式写入。
+此情形应使用 `Zn`。
 
 该路径支持 `int8_t`、`uint8_t`、`int16_t`、`uint16_t`、`int32_t`、`uint32_t`、
 `half`、`bfloat16_t`、`float`，并要求源、目的元素宽度相同。
 4D `FRACTAL_Z` 源的最后两个静态维度必须为 `[16, 32 / sizeof(DType)]`。
 
-底层搬运是否转置由源 ConvTile 的 `SetTranspose()` 配置决定；目的布局只通过编译期检查接受
-上述非转置或转置形式。调用方须保证二者组合与期望的物理排列一致，并保证
-`indexRow` / `indexCol` 定位的窗口落在源 ConvTile 存储范围内。
+调用 `src.SetTranspose(true)` 可将提取窗口转置后写入目的 Tile。两种模式的 `indexRow` 和 `indexCol`
+均使用源坐标。对于 `NC1HWC0`，两个轴分别为空间位置和输入通道。对于卷积核布局，两个轴分别为展平的卷积核输入和输出通道。
+调用方需选择与结果方向匹配的目的布局和有效形状，并确保窗口落在源 ConvTile 存储范围内。
+CPU 模拟器在目的 Tile 的有效区域内模拟转置结果，并按 A5 物理布局计算面板跨度：
 
-当 ConvTile→L0A 路径的源 `H*W` 不是 `16` 的整数倍时，实现会改用特殊的 `1x1` IMG2COL 搬运。
+| 目的路径 | 物理面板跨度 |
+| --- | --- |
+| Left（NZ），`H*W` 是 16 的倍数 | `ceil(validRow/16)*16` 行 |
+| Left（NZ），`H*W` 不是 16 的倍数（IMG2COL） | `floor(Rows/16)*16` 行，使用目的 Tile 声明的 `Rows` |
+| Right（Zn），两种源布局 | `ceil(validCol/16)*16` 列 |
+
+动态有效形状仅影响基于 `validRow` 或 `validCol` 计算的跨度。当物理跨度与声明尺寸不同时，应使用跨度匹配的视图读取结果。
+如果目的面板会重叠，或写入会超出目的 Tile 存储范围，CPU 模拟器会拒绝该 Left 提取操作。
+
+对于 `NC1HWC0` 到 `Left` 的提取，CPU 模拟器在两种方向下均要求 `indexCol` 是 `C0` 的倍数。
+由于已测试的 A5 物理配置会对未对齐通道起点报错，模拟器会在复制前拒绝此类起点。`H*W` 不是 `16` 的倍数时，空间起点直接使用 `indexRow`。
+
+在 A5 上，当 ConvTile→L0A 路径的源 `H*W` 不是 `16` 的整数倍时，实现会改用特殊的 `1x1` IMG2COL 搬运。
 该路径会改写 A 侧 `fmatrix` / `l3d_rpt` / `padding` 寄存器。若后续 `TIMG2COL` 使用 A 侧
 `SetFmatrixMode::FMATRIX_A_MANUAL` 配置，则必须重新调用 `SETFMATRIX` / `SET_IMG2COL_RPT` /
 `SET_IMG2COL_PADDING` 设置所需寄存器值；`H*W` 为 `16` 的整数倍时不触发该副作用。

@@ -233,3 +233,187 @@ TEST_F(TEXTRACTTest, AccToConvTileNCDHWFloat) { TestAccToConvTileNCDHW<float, 2,
 TEST_F(TEXTRACTTest, AccToConvTileNCHWInt32) { TestAccToConvTileNCHW<int32_t, 2, 3, 2, 3>(); }
 
 TEST_F(TEXTRACTTest, AccToConvTileNCDHWInt32) { TestAccToConvTileNCDHW<int32_t, 2, 3, 2, 2, 2>(); }
+
+template <size_t Width, bool Transpose, uint16_t IndexCol = 8>
+void CheckLeftConvTileExtract()
+{
+    constexpr size_t c0 = 8;
+    constexpr size_t spatial = 4 * Width;
+    constexpr size_t channels = 8 * c0;
+    constexpr size_t rowStart = Width == 16 ? 16 : 3;
+    using Src = ConvTile<
+        TileType::Mat, int32_t, spatial * channels * sizeof(int32_t), Layout::NC1HWC0,
+        ConvTileShape<1, 8, 4, Width, c0>>;
+    // For IMG2COL, make the declared panel pitch (48) differ from the rounded valid rows (32).
+    using Dst = TileLeft<int32_t, Width == 16 ? 32 : 48, 48, 21, 35>;
+    std::vector<int32_t> input(spatial * channels);
+    std::vector<int32_t> output(Dst::StorageNumel, -1);
+    Src src;
+    Dst dst;
+    src.data() = input.data();
+    dst.data() = output.data();
+    src.SetTranspose(Transpose);
+    for (size_t group = 0; group < 8; ++group) {
+        for (size_t m = 0; m < spatial; ++m) {
+            for (size_t lane = 0; lane < c0; ++lane) {
+                input[(group * spatial + m) * c0 + lane] = 100 * m + group * c0 + lane;
+            }
+        }
+    }
+
+    if constexpr (IndexCol == 5) {
+        EXPECT_DEATH(TEXTRACT(dst, src, rowStart, IndexCol), "indexCol must be aligned to C0");
+    } else {
+        TEXTRACT(dst, src, rowStart, IndexCol);
+        for (size_t r = 0; r < dst.GetValidRow(); ++r) {
+            for (size_t c = 0; c < dst.GetValidCol(); ++c) {
+                const size_t expected =
+                    Transpose ? 100 * (rowStart + c) + IndexCol + r : 100 * (rowStart + r) + IndexCol + c;
+                ASSERT_EQ(dst.GetElement(r, c), expected) << "at " << r << ", " << c;
+            }
+        }
+        EXPECT_EQ(output[32 * c0 - 1], -1);
+        if constexpr (Width != 16) {
+            EXPECT_EQ(output[32 * c0], -1);
+        }
+    }
+}
+
+template <Layout SrcLayout>
+void CheckRightConvTileTranspose()
+{
+    constexpr size_t c0 = 16;
+    constexpr size_t filters = 64;
+    constexpr size_t groups = 4;
+    using SrcShape = std::conditional_t<
+        SrcLayout == Layout::FRACTAL_Z, ConvTileShape<groups, filters / 16, 16, c0>,
+        ConvTileShape<1, 2, 2, filters, c0>>;
+    using Src = ConvTile<TileType::Mat, uint16_t, groups * filters * c0 * sizeof(uint16_t), SrcLayout, SrcShape>;
+    using Dst = TileRight<uint16_t, 32, 48, 23, 35>;
+    std::vector<uint16_t> input(groups * filters * c0);
+    std::vector<uint16_t> output(Dst::StorageNumel, 0);
+    Src src;
+    Dst dst;
+    src.data() = input.data();
+    dst.data() = output.data();
+    src.SetTranspose(true);
+    for (size_t group = 0; group < groups; ++group) {
+        for (size_t n = 0; n < filters; ++n) {
+            for (size_t lane = 0; lane < c0; ++lane) {
+                input[(group * filters + n) * c0 + lane] = 100 * n + group * c0 + lane;
+            }
+        }
+    }
+
+    TEXTRACT(dst, src, 16, 32);
+
+    for (size_t r = 0; r < dst.GetValidRow(); ++r) {
+        for (size_t c = 0; c < dst.GetValidCol(); ++c) {
+            ASSERT_EQ(dst.GetElement(r, c), 100 * (32 + r) + 16 + c) << "at " << r << ", " << c;
+        }
+    }
+}
+
+TEST_F(TEXTRACTTest, NC1HWC0ToLeftTransposeAligned) { CheckLeftConvTileExtract<16, true>(); }
+TEST_F(TEXTRACTTest, NC1HWC0ToLeftTransposeUnalignedSpatialExtent) { CheckLeftConvTileExtract<13, true, 8>(); }
+TEST_F(TEXTRACTTest, NC1HWC0ToLeftUnalignedSpatialExtent) { CheckLeftConvTileExtract<13, false, 8>(); }
+TEST_F(TEXTRACTTest, NC1HWC0ToLeftTransposeRejectsUnalignedIndexCol) { CheckLeftConvTileExtract<13, true, 5>(); }
+TEST_F(TEXTRACTTest, NC1HWC0ToLeftRejectsUnalignedIndexCol) { CheckLeftConvTileExtract<13, false, 5>(); }
+TEST_F(TEXTRACTTest, NC1HWC0ToLeftRejectsOutOfRangeWindow)
+{
+    using Src =
+        ConvTile<TileType::Mat, int32_t, 52 * 64 * sizeof(int32_t), Layout::NC1HWC0, ConvTileShape<1, 8, 4, 13, 8>>;
+    using Dst = TileLeft<int32_t, 32, 48, 21, 35>;
+    std::vector<int32_t> input(52 * 64, 1);
+    std::vector<int32_t> output(Dst::StorageNumel, -1);
+    Src src;
+    Dst dst;
+    src.data() = input.data();
+    dst.data() = output.data();
+    src.SetTranspose(true);
+
+    EXPECT_DEATH(TEXTRACT(dst, src, 18, 40), "exceeds the source spatial extent");
+    EXPECT_DEATH(TEXTRACT(dst, src, 17, 48), "exceeds the source channel extent");
+    TEXTRACT(dst, src, 17, 40);
+    EXPECT_EQ(dst.GetElement(20, 34), 1);
+}
+TEST_F(TEXTRACTTest, FractalZToRightTranspose) { CheckRightConvTileTranspose<Layout::FRACTAL_Z>(); }
+TEST_F(TEXTRACTTest, FractalZ3DToRightTranspose) { CheckRightConvTileTranspose<Layout::FRACTAL_Z_3D>(); }
+
+template <bool Left, bool Transpose, bool Dynamic = false>
+void CheckConvTilePhysicalPitch()
+{
+    using Src = std::conditional_t<
+        Left, ConvTile<TileType::Mat, half, 2048, Layout::NC1HWC0, ConvTileShape<1, 2, 4, 8, 16>>,
+        ConvTile<TileType::Mat, half, 2048, Layout::FRACTAL_Z, ConvTileShape<2, 2, 16, 16>>>;
+    constexpr int validRows = Dynamic && Left ? 23 : 32;
+    constexpr int validCols = Dynamic && !Left ? 23 : 32;
+    constexpr int validExtent = Dynamic ? DYNAMIC : 32;
+    using Dst = std::conditional_t<
+        Left, TileLeft<half, 64, 32, validExtent, validExtent>, TileRight<half, 32, 64, validExtent, validExtent>>;
+    std::vector<half> input(1024);
+    std::vector<half> output(2048, half(0));
+    for (int i = 0; i < 1024; ++i)
+        input[i] = half(i + 1);
+    Src src;
+    Dst dst;
+    if constexpr (Dynamic) {
+        dst.SetValidShape(validRows, validCols);
+    }
+    src.data() = input.data();
+    dst.data() = output.data();
+    src.SetTranspose(Transpose);
+    TEXTRACT(dst, src, 0, 0);
+    int mismatches = 0;
+    for (int r = 0; r < validRows; ++r) {
+        for (int c = 0; c < validCols; ++c) {
+            int spatial = Left ? (Transpose ? c : r) : (Transpose ? r : c);
+            int channel = Left ? (Transpose ? r : c) : (Transpose ? c : r);
+            int source = (channel / 16 * 32 + spatial) * 16 + channel % 16;
+            int physical = Left ? (c / 16 * 32 + r) * 16 + c % 16 : (r / 16 * 32 + c) * 16 + r % 16;
+            mismatches += output[physical] != input[source];
+        }
+    }
+    EXPECT_EQ(mismatches, 0) << "mismatched physical elements out of " << validRows * validCols;
+}
+
+TEST_F(TEXTRACTTest, LeftPhysicalPitch) { CheckConvTilePhysicalPitch<true, false>(); }
+TEST_F(TEXTRACTTest, LeftTransposePhysicalPitch) { CheckConvTilePhysicalPitch<true, true>(); }
+TEST_F(TEXTRACTTest, RightPhysicalPitch) { CheckConvTilePhysicalPitch<false, false>(); }
+TEST_F(TEXTRACTTest, RightTransposePhysicalPitch) { CheckConvTilePhysicalPitch<false, true>(); }
+TEST_F(TEXTRACTTest, LeftDynamicPhysicalPitch) { CheckConvTilePhysicalPitch<true, false, true>(); }
+TEST_F(TEXTRACTTest, LeftTransposeDynamicPhysicalPitch) { CheckConvTilePhysicalPitch<true, true, true>(); }
+TEST_F(TEXTRACTTest, RightDynamicPhysicalPitch) { CheckConvTilePhysicalPitch<false, false, true>(); }
+TEST_F(TEXTRACTTest, RightTransposeDynamicPhysicalPitch) { CheckConvTilePhysicalPitch<false, true, true>(); }
+
+TEST_F(TEXTRACTTest, LeftSingleRowDestinationStorage)
+{
+    using Src = ConvTile<TileType::Mat, uint16_t, 1024, Layout::NC1HWC0, ConvTileShape<1, 2, 4, 4, 16>>;
+    std::vector<uint16_t> input(512, 42);
+    std::vector<uint16_t> output(16, 0);
+    Src src;
+    src.data() = input.data();
+    TileLeft<uint16_t, 1, 16> singlePanel;
+    TileLeft<uint16_t, 1, 32> twoPanels;
+    singlePanel.data() = output.data();
+
+    TEXTRACT(singlePanel, src, 0, 0);
+    EXPECT_EQ(singlePanel.data()[0], 42);
+    EXPECT_DEATH(TEXTRACT(twoPanels, src, 0, 0), "exceeds the destination storage");
+}
+
+TEST_F(TEXTRACTTest, LeftImg2colRejectsOverlappingPanels)
+{
+    using Src = ConvTile<TileType::Mat, uint16_t, 1280, Layout::NC1HWC0, ConvTileShape<1, 2, 4, 5, 16>>;
+    std::vector<uint16_t> input(640, 42);
+    std::vector<uint16_t> output(16, 0);
+    Src src;
+    src.data() = input.data();
+    TileLeft<uint16_t, 1, 16> singlePanel;
+    TileLeft<uint16_t, 1, 32> twoPanels;
+    singlePanel.data() = output.data();
+
+    TEXTRACT(singlePanel, src, 0, 0);
+    EXPECT_EQ(output[0], 42);
+    EXPECT_DEATH(TEXTRACT(twoPanels, src, 0, 0), "destination panels overlap");
+}
