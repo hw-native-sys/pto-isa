@@ -175,11 +175,46 @@ install_pto_isa_run() {
 }
 
 install_gtest() {
-  git clone https://github.com/google/googletest.git -b v1.14.x
-  cd googletest
-  mkdir build
-  cd build
-  cmake .. -DCMAKE_CXX_FLAGS="-fPIC"
+  local gtest_url="https://cann-3rd.obs.cn-north-4.myhuaweicloud.com/googletest/googletest-1.14.0.tar.gz"
+  local gtest_sha256="8ad598c73ad796e0d8280b082cebd82a630d73e73cd3c70057938a6501bba5d7"
+  GTEST_PKG="${DOWNLOAD_DIR}/googletest-1.14.0.tar.gz"
+
+  mkdir -p "${DOWNLOAD_DIR}"
+  if [[ ! -f "${GTEST_PKG}" ]]; then
+    info "downloading ${gtest_url}"
+    local http_code
+    http_code=$(curl -sSL -o "${GTEST_PKG}" -w '%{http_code}' --connect-timeout 15 "${gtest_url}" 2>/dev/null)
+    if [[ "${http_code}" != "200" ]]; then
+      rm -f "${GTEST_PKG}"
+      error "download gtest failed (http ${http_code}): ${gtest_url}"
+      exit 1
+    fi
+  fi
+
+  if ! echo "${gtest_sha256}  ${GTEST_PKG}" | sha256sum -c - >/dev/null 2>&1; then
+    rm -f "${GTEST_PKG}"
+    error "gtest package checksum verification failed: ${GTEST_PKG}"
+    exit 1
+  fi
+
+  local gtest_src="${DOWNLOAD_DIR}/googletest-src"
+  rm -rf "${gtest_src}"
+  mkdir -p "${gtest_src}"
+  if ! tar -xf "${GTEST_PKG}" -C "${gtest_src}"; then
+    error "extract gtest package failed: ${GTEST_PKG}"
+    exit 1
+  fi
+  if [[ ! -d "${gtest_src}/googletest-1.14.0" ]]; then
+    error "unexpected gtest archive layout, expected googletest-1.14.0 under ${gtest_src}"
+    exit 1
+  fi
+  cd "${gtest_src}/googletest-1.14.0" || { error "enter gtest source failed: ${gtest_src}"; exit 1; }
+  mkdir -p build
+  cd build || { error "enter gtest build directory failed"; exit 1; }
+  if ! cmake .. -DCMAKE_CXX_FLAGS="-fPIC"; then
+    error "configure gtest failed!"
+    exit 1
+  fi
 
   if make -j$(nproc); then
     info "build gtest success!"

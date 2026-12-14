@@ -10,6 +10,11 @@
 
 include_guard(GLOBAL)
 
+# Opt into CMP0135 NEW (extraction-time timestamps) and silence the policy warning on CMake >= 3.24.
+if(POLICY CMP0135)
+    cmake_policy(SET CMP0135 NEW)
+endif()
+
 unset(json_FOUND CACHE)
 unset(JSON_INCLUDE CACHE)
 
@@ -35,25 +40,23 @@ if(json_FOUND AND NOT FORCE_REBUILD_CANN_3RD)
     set(JSON_INCLUDE_DIR ${JSON_INSTALL_PATH}/include)
     add_library(json INTERFACE)
 else()
-    set(REQ_URL "https://gitcode.com/cann-src-third-party/json/releases/download/v3.12.0/include.zip")
+    set(REQ_URL "https://cann-3rd.obs.cn-north-4.myhuaweicloud.com/json/json-3.12.0.tar.gz")
 
     include(ExternalProject)
     ExternalProject_Add(third_party_json
             URL ${REQ_URL}
+            URL_HASH SHA256=4b92eb0c06d10683f7447ce9406cb97cd4b453be18d7279320f7b2f025c10187
             TLS_VERIFY OFF
             DOWNLOAD_DIR ${JSON_DOWNLOAD_PATH}
-            DOWNLOAD_NO_EXTRACT TRUE
-            SOURCE_DIR ${JSON_INSTALL_PATH}
             CONFIGURE_COMMAND ""
             BUILD_COMMAND ""
             INSTALL_COMMAND
-                ${CMAKE_COMMAND} -E make_directory ${JSON_INSTALL_PATH} &&
-                ${CMAKE_COMMAND} -E chdir ${JSON_INSTALL_PATH} ${CMAKE_COMMAND} -E tar xf "${JSON_DOWNLOAD_PATH}/include.zip" --format=zip
+                ${CMAKE_COMMAND} -E make_directory ${JSON_INSTALL_PATH}/include &&
+                ${CMAKE_COMMAND} -E copy_directory <SOURCE_DIR>/include ${JSON_INSTALL_PATH}/include
             UPDATE_COMMAND ""
     )
 
-    ExternalProject_Get_Property(third_party_json SOURCE_DIR)
-    set(JSON_INCLUDE_DIR ${SOURCE_DIR}/include)
+    set(JSON_INCLUDE_DIR ${JSON_INSTALL_PATH}/include)
     add_library(json INTERFACE)
     add_dependencies(json third_party_json)
 endif()

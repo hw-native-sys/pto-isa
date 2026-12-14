@@ -208,7 +208,7 @@ The root `README.md` keeps only the shortest onboarding path and the most common
 
 **GoogleTest (required for unit tests):**
 
-Download [GoogleTest 1.14.0](https://gitcode.com/cann-src-third-party/googletest/releases/download/v1.14.0/googletest-1.14.0.tar.gz) and install:
+Download [GoogleTest 1.14.0](https://cann-3rd.obs.cn-north-4.myhuaweicloud.com/googletest/googletest-1.14.0.tar.gz) and install:
 
 ```bash
 tar -xf googletest-1.14.0.tar.gz
