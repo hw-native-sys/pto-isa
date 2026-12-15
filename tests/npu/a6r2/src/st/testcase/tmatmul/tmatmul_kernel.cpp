@@ -668,6 +668,14 @@ void LaunchTMATMUL(uint8_t* out, uint8_t* src0, uint8_t* src1, void* stream)
         RunTMATMUL<float, bfloat16_t, float8_e5m2_t, float, 128, 96, 64, false><<<1, 0, stream>>>(
             reinterpret_cast<float*>(out), reinterpret_cast<bfloat16_t*>(src0), reinterpret_cast<float8_e5m2_t*>(src1),
             nullptr);
+    } else if constexpr (tilingKey == 17) {
+        RunTMATMUL<int32_t, int8_t, int4b_t, int8_t, 63, 128, 128, false><<<1, 0, stream>>>(
+            reinterpret_cast<int32_t*>(out), reinterpret_cast<int8_t*>(src0), reinterpret_cast<int4b_t*>(src1),
+            nullptr);
+    } else if constexpr (tilingKey == 18) {
+        RunTMATMUL<int32_t, int8_t, int4b_t, int8_t, 13, 122, 126, false><<<1, 0, stream>>>(
+            reinterpret_cast<int32_t*>(out), reinterpret_cast<int8_t*>(src0), reinterpret_cast<int4b_t*>(src1),
+            nullptr);
     }
 }
 
@@ -687,6 +695,8 @@ template void LaunchTMATMUL<13>(uint8_t* out, uint8_t* src0, uint8_t* src1, void
 template void LaunchTMATMUL<14>(uint8_t* out, uint8_t* src0, uint8_t* src1, void* stream);
 template void LaunchTMATMUL<15>(uint8_t* out, uint8_t* src0, uint8_t* src1, void* stream);
 template void LaunchTMATMUL<16>(uint8_t* out, uint8_t* src0, uint8_t* src1, void* stream);
+template void LaunchTMATMUL<17>(uint8_t* out, uint8_t* src0, uint8_t* src1, void* stream);
+template void LaunchTMATMUL<18>(uint8_t* out, uint8_t* src0, uint8_t* src1, void* stream);
 
 template <int32_t tilingKey>
 void LaunchTMATMULBIAS(uint8_t* out, uint8_t* src0, uint8_t* src1, uint8_t* src2, void* stream)

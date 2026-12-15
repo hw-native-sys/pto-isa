@@ -329,7 +329,7 @@ PTO_INTERNAL constexpr bool IsHIF4()
 template <typename T>
 PTO_INTERNAL constexpr bool IsFP4()
 {
-    return IsFP4E2M1<T>() || IsFP4E1M2<T>() || IsHIF4<T>();
+    return IsFP4E2M1<T>() || IsFP4E1M2<T>() || IsHIF4<T>() || IsInt4<T>();
 }
 
 template <typename T>

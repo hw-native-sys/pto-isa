@@ -20,6 +20,10 @@ bfloat16 = ml_dtypes.bfloat16
 fp8_e4m3fn = ml_dtypes.float8_e4m3fn
 fp8_e5m2 = ml_dtypes.float8_e5m2
 
+
+class int4b:
+    """Marker for packed signed 4-bit operands (two nibbles per byte)."""
+
 np.random.seed(19)
 
 def check(x,n):
@@ -36,6 +40,14 @@ def cast(c, dtype):
     elif dtype == 'fp32':
         c = np.array(c).astype(np.float32)
     return c
+
+
+def pack_int4b(values):
+    """Pack signed values into two low/high nibbles per byte."""
+    flat = np.asarray(values).reshape(-1).astype(np.int8)
+    if flat.size % 2 != 0:
+        flat = np.append(flat, 0)
+    return ((flat[0::2] & 0x0F) | ((flat[1::2] & 0x0F) << 4)).astype(np.uint8)
 
 
 def gen_cscale_data(n):
@@ -216,8 +228,9 @@ def gen_golden_data(case_name, param):
 
     m, k, n, is_bias, is_atrans, is_btrans = param.m, param.k, param.n, param.is_bias, False, False
 
+    b_is_int4b = b_type == int4b
     x1_gm = np.random.randint(-10, 10, [m, k]).astype(a_type)
-    x2_gm = np.random.randint(-10, 10, [k, n]).astype(b_type)
+    x2_gm = np.random.randint(-8, 8, [k, n]).astype(np.int8 if b_is_int4b else b_type)
     bias_gm = np.random.randint(1, 10, [n, ]).astype(bias_type)
     if param.enable_cscale:
         cscale_gm = gen_cscale_data(n)
@@ -228,7 +241,10 @@ def gen_golden_data(case_name, param):
         x2_gm = x2_gm.transpose()
 
     x1_gm.tofile("./x1_gm.bin")
-    x2_gm.tofile("./x2_gm.bin")
+    if b_is_int4b:
+        pack_int4b(x2_gm).tofile("./x2_gm.bin")
+    else:
+        x2_gm.tofile("./x2_gm.bin")
 
     if (is_hifloat):
         s1 = x1_gm.reshape(-1)
@@ -325,6 +341,8 @@ if __name__ == "__main__":
         "TMATMULTest.case14",
         "TMATMULTest.case15",
         "TMATMULTest.case16",
+        "TMATMULTest.case17",
+        "TMATMULTest.case18",
 
         "TMATMULTest.case_bias_1",
         "TMATMULTest.case_bias_2",
@@ -363,6 +381,8 @@ if __name__ == "__main__":
         tmatmulParams(np.float16, np.float16, np.float32, 50, 2048, 64, False),
         tmatmulParams(np.float16, fp8_e5m2, np.float32, 128, 96, 64, False),
         tmatmulParams(bfloat16, fp8_e5m2, np.float32, 128, 96, 64, False),
+        tmatmulParams(np.int8, int4b, np.int32, 63, 128, 128, False),
+        tmatmulParams(np.int8, int4b, np.int32, 13, 122, 126, False),
 
         tmatmulParams(np.int8, np.int8, np.int32, 8, 7, 6, True),
         tmatmulParams(np.float16, np.float16, np.float32, 16, 15, 16, True, np.float16),

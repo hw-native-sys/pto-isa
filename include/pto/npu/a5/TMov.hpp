@@ -20,11 +20,22 @@ namespace pto {
 template <typename T>
 PTO_INTERNAL constexpr bool IsTmovSupportedType()
 {
+#if defined(PTO_NPU_ARCH_A6) || defined(PTO_NPU_ARCH_A6R2)
+    // hifloat4x2_t and int4b_t are A6-family only here; the A5 compiler does
+    // not define the former and A5 TMOV does not enable the latter.
+    return std::disjunction_v<
+        std::is_same<T, int8_t>, std::is_same<T, uint8_t>, std::is_same<T, int16_t>, std::is_same<T, uint16_t>,
+        std::is_same<T, int32_t>, std::is_same<T, uint32_t>, std::is_same<T, float8_e4m3_t>,
+        std::is_same<T, float8_e5m2_t>, std::is_same<T, hifloat8_t>, std::is_same<T, half>, std::is_same<T, bfloat16_t>,
+        std::is_same<T, float>, std::is_same<T, float4_e2m1x2_t>, std::is_same<T, float4_e1m2x2_t>,
+        std::is_same<T, hifloat4x2_t>, std::is_same<T, int4b_t>>;
+#else
     return std::disjunction_v<
         std::is_same<T, int8_t>, std::is_same<T, uint8_t>, std::is_same<T, int16_t>, std::is_same<T, uint16_t>,
         std::is_same<T, int32_t>, std::is_same<T, uint32_t>, std::is_same<T, float8_e4m3_t>,
         std::is_same<T, float8_e5m2_t>, std::is_same<T, hifloat8_t>, std::is_same<T, half>, std::is_same<T, bfloat16_t>,
         std::is_same<T, float>, std::is_same<T, float4_e2m1x2_t>, std::is_same<T, float4_e1m2x2_t>>;
+#endif
 }
 
 template <typename DstTileData, typename SrcTileData>
@@ -210,7 +221,7 @@ __tf__ AICORE void TMovCcToUb(
 {
     using dstType = typename DstTileData::DType;
     using srcType = typename SrcTileData::DType;
-#if defined(PTO_NPU_ARCH_A6)
+#if defined(PTO_NPU_ARCH_A6) || defined(PTO_NPU_ARCH_A6R2)
     static_assert(mode == AccToVecMode::SingleModeVec0, "A6 L0C2UB TMOV only supports AccToVecMode::SingleModeVec0.");
 #endif
     constexpr int32_t c0Size = BLOCK_BYTE_SIZE / sizeof(dstType);
@@ -276,7 +287,7 @@ __tf__ AICORE void TMovCcToUb(
 {
     using dstType = typename DstTileData::DType;
     using srcType = typename SrcTileData::DType;
-#if defined(PTO_NPU_ARCH_A6)
+#if defined(PTO_NPU_ARCH_A6) || defined(PTO_NPU_ARCH_A6R2)
     static_assert(mode == AccToVecMode::SingleModeVec0, "A6 L0C2UB TMOV only supports AccToVecMode::SingleModeVec0.");
 #endif
     constexpr bool subBlockId = (mode == AccToVecMode::SingleModeVec1);
@@ -363,9 +374,9 @@ PTO_INTERNAL constexpr void CommonCheck()
 {
     static_assert(
         IsTmovSupportedType<typename DstTileData::DType>(),
-        "TMov: Unsupported data type! Supported types: int8_t, uint8_t, int16_t, uint16_t, int32_t, uint32_t, \
-        hifloat8_t, float8_e5m2_t, float8_e4m3_t, \
-            half, bfloat16_t, float, float4_e2m1x2_t, float4_e1m2x2_t");
+        "TMov: Unsupported data type! Supported types: int8_t, hifloat8_t, float8_e5m2_t, float8_e4m3_t, \
+            uint8_t, int16_t, uint16_t, int32_t, uint32_t, half, bfloat16_t, float, float4_e2m1x2_t, \
+            float4_e1m2x2_t; hifloat4x2_t and int4b_t are supported on A6/A6R2");
     static_assert(
         std::is_same<typename DstTileData::DType, typename SrcTileData::DType>::value,
         "TMov: Destination and Source tile data types must be the same.");
@@ -379,9 +390,18 @@ PTO_INTERNAL constexpr void CommonCheck()
 template <typename DstTileData, typename SrcTileData>
 PTO_INTERNAL constexpr void CommonCheckMX()
 {
+#if defined(PTO_NPU_ARCH_A6) || defined(PTO_NPU_ARCH_A6R2)
+    // On the CCE side, the storage type of float8_e8m0_t is uint8_t; TLoad's MX/HIF4
+    // checks also keep L1 scale tiles in uint8_t. Keep hif4_scale for packed GM tiles.
+    static_assert(
+        std::is_same_v<typename DstTileData::DType, float8_e8m0_t> ||
+            std::is_same_v<typename DstTileData::DType, hif4_scale>,
+        "TMov MX: Unsupported data type! Only float8_e8m0_t, and hif4_scale are supported.");
+#else
     static_assert(
         std::is_same_v<typename DstTileData::DType, float8_e8m0_t>,
         "TMov MX: Unsupported data type! Only float8_e8m0_t is supported.");
+#endif
     static_assert(
         std::is_same<typename DstTileData::DType, typename SrcTileData::DType>::value,
         "TMov: Destination and Source tile data types must be the same.");
@@ -852,7 +872,8 @@ AICORE void TMovToRight(DstTileData& dst, SrcTileData& src)
     static_assert(
         DstTileData::SFractal == SLayout::ColMajor && DstTileData::isRowMajor, "TMov: DstTile Invalid Fractal.");
     constexpr bool isFp4Type = std::is_same<typename SrcTileData::DType, float4_e2m1x2_t>::value ||
-                               std::is_same<typename SrcTileData::DType, float4_e1m2x2_t>::value;
+                               std::is_same<typename SrcTileData::DType, float4_e1m2x2_t>::value ||
+                               std::is_same<typename SrcTileData::DType, pto::int4b_t>::value;
     if constexpr (DstTileData::SFractal == SrcTileData::SFractal) {
         if constexpr (DstTileData::Compact == CompactMode::Normal) {
             TExtractToBCompact<DstTileData, SrcTileData, isFp4Type>(

@@ -55,8 +55,8 @@ AICORE inline void MxSetupLoadExtractA(
     wait_flag(PIPE_MTE2, PIPE_MTE1, EVENT_ID0);
 #endif
 
-    TEXTRACT(al0, aMatTile, 0, 0);
-    TEXTRACT(aScaleL0, aScaleTile, 0, 0);
+    TMOV(al0, aMatTile);
+    TMOV(aScaleL0, aScaleTile);
 }
 
 template <typename AccTile, typename LeftTile, typename LeftScaleTile, typename RightTile, typename RightScaleTile>
