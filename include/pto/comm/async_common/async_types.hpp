@@ -21,18 +21,11 @@ namespace comm {
 
 namespace urma {
 
-// Controls completion generation for URMA Gather TPUT_ASYNC and contiguous URMA TGET_ASYNC.
-// Contiguous URMA TPUT_ASYNC does not read this field.
+// Controls completion generation for URMA Gather/contiguous TPUT_ASYNC and contiguous TGET_ASYNC.
 enum class UrmaCqePolicy : uint8_t {
     NoCqe = 0,
     OneCqe = 1,
     Final = 2,
-};
-
-enum class UrmaBatchKind : uint8_t {
-    None = 0,
-    Continuous = 1,
-    Gather = 2,
 };
 
 } // namespace urma
@@ -154,26 +147,117 @@ namespace urma {
 struct UrmaSessionConfig {
     uint32_t qpCount;
     UrmaCqePolicy cqePolicy;
-    uint8_t reserved[3];
+    bool gatherUseSimt;
 };
 
 namespace detail {
 
+// SQE words that are fixed for a (peer, jetty) queue, hoisted out of the per-WQE
+// fill. The fields behind them live in GM, so rebuilding them for every WQE cost
+// nine GM loads that the queue had already determined. Keyed rather than simply
+// cached: a shared-pool session reaches several peers through the same queues.
+//
+// A zero valid means empty, which is what a runtime reset leaves behind -- the
+// key fields alone could not say so, since peer and jetty zero are both real.
+// The word layout belongs to urma::detail::BuildUrmaSqeTemplate; this header
+// carries the struct only because UrmaRuntimeContext has to embed it.
+struct UrmaSqeTemplate {
+    uint64_t word0Static;
+    uint64_t word1;
+    uint64_t eidL;
+    uint64_t eidH;
+    uint64_t word4;
+    uint64_t remoteAddr;
+    uint64_t remoteLen;
+    uint32_t localTokenId;
+    uint32_t notifyTokenId;
+    uint32_t peer;
+    uint16_t jettyIndex;
+    uint8_t valid;
+};
+
+// State of the UB staging arena: which WQEBBs are built in UB and not yet moved
+// to the SQ. Accumulation is driven by contiguity: WQEs keep piling up while
+// they target the same SQ at consecutive ring positions, so one MTE3 move
+// publishes the lot; the first WQE that breaks the run flushes what came before.
+// A zero sqBaseAddr / stagedBbCount means nothing is staged.
+struct UrmaStagingState {
+    uint64_t sqBaseAddr;
+    uint32_t sqDepth;
+    uint32_t sqBbSizeBytes;
+    uint32_t firstHead;
+    uint32_t stagedBbCount;
+};
+
+constexpr uint8_t kUrmaPendingActiveBatch = 0x01U;
+constexpr uint8_t kUrmaPendingSpilledQueue = 0x02U;
+constexpr uint8_t kUrmaPendingPublishedNoCqe = 0x04U;
+
 struct UrmaRuntimeContext {
     uint32_t batchStagedWqeCount;
     uint32_t batchStagedOperationCount;
-    uint32_t batchWqeCount;
     uint32_t batchPeer;
-    uint32_t batchStagedStartWqeSeq;
+    uint32_t batchFirstStagedWqeSeq;
+    uint32_t batchUnpublishedEndWqeSeq;
+    // Unpublished BBs, CQEs, and last target peer per jetty slot for the active queue group.
+    uint32_t stagedWqesPerJetty[urma::kUrmaMaxJettiesPerCore];
+    uint32_t stagedCqePerJetty[urma::kUrmaMaxJettiesPerCore];
+    uint32_t batchBeginCqePerJetty[urma::kUrmaMaxJettiesPerCore];
+    uint32_t batchLastPeerPerJetty[urma::kUrmaMaxJettiesPerCore];
     uint32_t nextWqeSeq;
-    UrmaBatchKind batchKind;
-    uint8_t reserved[3];
+    // Copied from the per-AIV runtime header. Unpublished queue records with a different epoch are ignored.
+    uint32_t sessionEpoch;
+    // Queues this session has staged but not published. A new session starts at zero and does not adopt them.
+    uint32_t unpublishedQueueCount;
+    UrmaCqePolicy batchCqePolicy;
+    uint8_t batchActiveSlotMask;
+    uint8_t batchTailNoCqeMask;
+    // Single-byte clean gate: 0 iff no active batch, no spilled queues, and no published NoCqe prefix.
+    uint8_t pendingStateMask;
+    uint8_t scalarSqPending;
+    // Number of leading UB staging slots whose static SQE/SGE header words match sqeTemplate.
+    uint16_t stagingPrefilledBbCount;
+    UrmaSqeTemplate sqeTemplate;
+    UrmaStagingState staging;
+    __gm__ const uint32_t* batchUbCompletedCqe;
+    uint32_t batchUbFirstCqe;
+    uint32_t batchUbLimit;
+    uint32_t batchUbMaxBb;
+    uint32_t batchUbMaxCqe;
 
-    AICORE void DiscardPendingBatch()
+    // Clears everything a finished or abandoned batch owns. The SQE template and
+    // the staging key survive because they describe the queue and the UB arena
+    // rather than the batch, and a batch boundary is exactly where the next post
+    // would want them still warm.
+    AICORE void ResetBatchState()
     {
-        const uint32_t next = nextWqeSeq - batchStagedWqeCount;
-        *this = {};
-        nextWqeSeq = next;
+        if (batchActiveSlotMask <= 1U) {
+            stagedWqesPerJetty[0] = 0U;
+            stagedCqePerJetty[0] = 0U;
+            batchBeginCqePerJetty[0] = 0U;
+            batchLastPeerPerJetty[0] = 0U;
+        } else {
+            for (uint32_t slot = 0U; slot < urma::kUrmaMaxJettiesPerCore; ++slot) {
+                stagedWqesPerJetty[slot] = 0U;
+                stagedCqePerJetty[slot] = 0U;
+                batchBeginCqePerJetty[slot] = 0U;
+                batchLastPeerPerJetty[slot] = 0U;
+            }
+        }
+        batchStagedWqeCount = 0U;
+        batchStagedOperationCount = 0U;
+        batchPeer = 0U;
+        batchFirstStagedWqeSeq = 0U;
+        batchUnpublishedEndWqeSeq = 0U;
+        batchCqePolicy = UrmaCqePolicy::OneCqe;
+        batchActiveSlotMask = 0U;
+        batchTailNoCqeMask = 0U;
+        pendingStateMask = static_cast<uint8_t>(pendingStateMask & ~kUrmaPendingActiveBatch);
+        batchUbCompletedCqe = nullptr;
+        batchUbFirstCqe = 0U;
+        batchUbLimit = 0U;
+        batchUbMaxBb = 0U;
+        batchUbMaxCqe = 0U;
     }
 };
 

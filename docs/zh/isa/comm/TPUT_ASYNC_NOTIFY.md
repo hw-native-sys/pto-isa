@@ -169,7 +169,8 @@ PTO_INTERNAL bool BuildAsyncSession(
 #ifdef PTO_URMA_SUPPORTED
 template <DmaEngine engine>
 PTO_INTERNAL bool BuildAsyncSession(__gm__ uint8_t *workspace,
-                                    AsyncSession &session);
+                                    AsyncSession &session,
+                                    uint32_t syncId = 0U);
 #endif
 ```
 
@@ -177,9 +178,9 @@ PTO_INTERNAL bool BuildAsyncSession(__gm__ uint8_t *workspace,
 |---|---|
 | `workspace` | 由调用方分配并传给Host侧 `UrmaWorkspaceManager` 初始化的GM指针。 |
 | `session` | 输出的 `AsyncSession`。 |
+| `syncId` | 同步事件编号，范围为 0～7。使用 MTE3 时为 S ↔ MTE3 保留该编号。 |
 
-URMA不需要 `scratchTile`，要求CANN Toolkit >= 9.1.0。Session不绑定目标rank，目标由指令的 `peer` 参数
-指定。
+URMA 要求 CANN Toolkit >= 9.1.0，由指令的 `peer` 参数指定目标 rank。
 
 ### RDMA构建（仅NPU_ARCH 2201和3510）
 
@@ -219,6 +220,8 @@ if (comm::BuildAsyncSession<comm::DmaEngine::RDMA>(
 
 ### scratchTile
 
+URMA 可选用至少 64 字节的 UB/Vec tile 暂存 WQE，再由 MTE3 搬入 SQ。构建重载见 [TPUT_ASYNC](TPUT_ASYNC.md)。
+
 `scratchTile` 是SDMA和RDMA Session使用的临时UB工作区。A2/A3 SDMA和RDMA用它处理控制数据；
 Ascend 950 SDMA还用它分块暂存payload。它必须是UB/Vec内存中的 `pto::Tile`，并在相关Event完成前保持有效。
 
@@ -237,7 +240,7 @@ Ascend 950 SDMA还用它分块暂存payload。它必须是UB/Vec内存中的 `pt
 - payload目的地址范围不得与 `dstSignalData` 重叠。
 - 对于URMA和RDMA，payload目的地址与signal必须属于同一个目标peer；本地payload、远端payload和远端
   signal的完整地址范围都必须位于Host初始化阶段注册的内存区域内。
-- URMA payload无单次大小上限：超过256 MB（单WQE传输上限）的payload由实现自动拆分为多个WQE，对调用方透明，且signal仍保证在所有payload分片之后最后完成。单次RDMA payload不得超过 `0x7fffffff` 字节。
+- 若单次 URMA 请求所需的 SQ 或 CQ 槽位超过目标队列总容量，提交返回失败事件。URMA 在全部数据传输完成后才更新信号。单次 RDMA payload 不得超过 `0x7fffffff` 字节。
 - SDMA workspace必须由Host侧 `SdmaWorkspaceManager` 初始化；URMA workspace必须由Host侧
   `UrmaWorkspaceManager` 初始化。
 - 传给 `UrmaWorkspaceManager::Init()` 的对称数据buffer必须是可由HCCL注册的设备内存；分配方式遵循

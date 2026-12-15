@@ -147,25 +147,45 @@ For Mat-to-Left/Right layout extraction:
   `mode = AccToVecMode::{SingleModeVec0, SingleModeVec1, DualModeSplitM, DualModeSplitN}`.
 - For `TileType::Acc -> TileType::Vec` with a 32-bit destination type (`float`/`int32_t`), when using `DualModeSplitN` the `ValidCol` (before the split) must be a multiple of `32`.
 
-### A5 additional ConvTile extraction paths
+### ConvTile extraction on A5 and CPU-SIM
 
-Besides the A2A3 ConvTile paths from `FRACTAL_Z` / `FRACTAL_Z_3D` to `Right`, A5 adds the following paths:
+A5 and CPU-SIM support the following ConvTile-to-cube extraction paths.
 
 | Destination | Source layout | Destination layout check | Description |
 | --- | --- | --- | --- |
-| `Left` / L0A | `NC1HWC0` | `SFractal == SLayout::RowMajor` | Source is interpreted as `[N,C1,H,W,C0]`; the row extent is `H*W` |
-| `Right` / L0B | `FRACTAL_Z` | Non-transposed: `SFractal == ColMajor` and `BLayout == RowMajor`; transposed: `SFractal == RowMajor` and `BLayout == ColMajor` | The 4-D source is interpreted as `[C1HW,N/16,16,C0]` |
+| `Left` / L0A | `NC1HWC0` | CPU-SIM requires `Nz` (`SFractal == RowMajor`, `BLayout == ColMajor`); A5 checks `SFractal == RowMajor` only | Source is interpreted as `[N,C1,H,W,C0]`; the row extent is `H*W` |
+| `Right` / L0B | `FRACTAL_Z` | CPU-SIM: `Zn` (`SFractal == ColMajor`, `BLayout == RowMajor`) for both orientations. A5 layout check accepts `Zn` and `Nz`. | The 4-D source is interpreted as `[C1HW,N/16,16,C0]` |
 | `Right` / L0B | `FRACTAL_Z_3D` | Same as above | The 5-D source is interpreted as `[C1,H,W,N,C0]` |
+
+On A5 hardware, ConvTile extraction to L0B was observed to write `Zn` packing for a 32 × 32 `half` `FRACTAL_Z`
+window in both orientations. Use `Zn` for that case.
 
 These paths support `int8_t`, `uint8_t`, `int16_t`, `uint16_t`, `int32_t`, `uint32_t`, `half`, `bfloat16_t`, and `float`,
 and require equal source and destination element widths. The last two static dimensions of a 4-D `FRACTAL_Z` source
 must be `[16, 32 / sizeof(DType)]`.
 
-Whether the underlying move is transposed is controlled by the source ConvTile `SetTranspose()` configuration. The destination
-layout check accepts the non-transposed or transposed form above. The caller must ensure that the combination matches the intended
-physical arrangement and that the window located by `indexRow` / `indexCol` lies within source ConvTile storage.
+Call `src.SetTranspose(true)` to write the transposed window. `indexRow` and `indexCol` locate the window in source coordinates
+in either mode. For `NC1HWC0`, the source axes are spatial position and input channel. For the filter layouts, they are
+flattened kernel input and output filter. Choose the destination layout and valid shape for the resulting orientation,
+and keep the extraction window within source ConvTile storage. CPU-SIM models the transposed result over the destination's valid region.
 
-When the source `H*W` of the ConvTile-to-L0A path is not a multiple of `16`, the implementation uses a special `1x1` IMG2COL move.
+CPU-SIM models the A5 physical panel pitches:
+
+| Destination path | Physical panel pitch |
+| --- | --- |
+| Left (NZ), `H*W` divisible by 16 | `ceil(validRow/16)*16` rows |
+| Left (NZ), `H*W` not divisible by 16 (IMG2COL) | `floor(Rows/16)*16` rows, using the declared destination `Rows` |
+| Right (Zn), either source layout | `ceil(validCol/16)*16` columns |
+
+Dynamic valid shapes affect only the pitches based on `validRow` or `validCol`. When the physical pitch differs
+from the declared extent, use a view with the matching pitch to read the packed result. CPU-SIM rejects Left
+extractions whose destination panels would overlap or whose writes would exceed tile storage.
+
+For `NC1HWC0` extraction to `Left`, CPU-SIM requires `indexCol` to be a multiple of `C0` in both orientations.
+It rejects unaligned channel starts before copying, because the tested physical A5 configuration faults on them.
+When `H*W` is not a multiple of `16`, the spatial start is exactly `indexRow`.
+
+On A5, when the source `H*W` of the ConvTile-to-L0A path is not a multiple of `16`, the implementation uses a special `1x1` IMG2COL move.
 That path overwrites the A-side `fmatrix` / `l3d_rpt` / `padding` registers. If a subsequent `TIMG2COL` uses A-side
 `SetFmatrixMode::FMATRIX_A_MANUAL`, the required register values must be restored with `SETFMATRIX` / `SET_IMG2COL_RPT` /
 `SET_IMG2COL_PADDING`. This side effect is not triggered when `H*W` is a multiple of `16`.

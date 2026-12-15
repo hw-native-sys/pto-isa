@@ -11,9 +11,99 @@ See LICENSE in the root of the software repository for the full text of the Lice
 #include "test_common.h"
 #include "acl/acl.h"
 #include <gtest/gtest.h>
+#include <cstdlib>
 
 using namespace std;
 using namespace PtoTestCommon;
+
+void launchConvPhysicalPitch(float* out, uint16_t* input, uint16_t* identity, bool left, bool transpose, void* stream);
+
+class ConvPhysicalPitchTest : public testing::Test {
+protected:
+    int device = 0;
+    bool initialized = false;
+    bool deviceSet = false;
+    aclrtStream stream = nullptr;
+    uint16_t* inputDevice = nullptr;
+    uint16_t* identityDevice = nullptr;
+    float* outputDevice = nullptr;
+
+    void SetUp() override
+    {
+        if (const char* id = std::getenv("PTO_TEST_DEVICE")) {
+            device = std::atoi(id);
+        }
+        ASSERT_EQ(aclInit(nullptr), ACL_SUCCESS);
+        initialized = true;
+        ASSERT_EQ(aclrtSetDevice(device), ACL_SUCCESS);
+        deviceSet = true;
+        ASSERT_EQ(aclrtCreateStream(&stream), ACL_SUCCESS);
+    }
+
+    void TearDown() override
+    {
+        for (auto* ptr :
+             {static_cast<void*>(inputDevice), static_cast<void*>(identityDevice), static_cast<void*>(outputDevice)}) {
+            if (ptr) {
+                EXPECT_EQ(aclrtFree(ptr), ACL_SUCCESS);
+            }
+        }
+        if (stream) {
+            EXPECT_EQ(aclrtDestroyStream(stream), ACL_SUCCESS);
+        }
+        if (deviceSet) {
+            EXPECT_EQ(aclrtResetDevice(device), ACL_SUCCESS);
+        }
+        if (initialized) {
+            EXPECT_EQ(aclFinalize(), ACL_SUCCESS);
+        }
+    }
+
+    void check(bool left, bool transpose)
+    {
+        _Float16 input[1024];
+        uint16_t identity[1024]{};
+        float output[1024]{};
+        for (int i = 0; i < 1024; ++i) {
+            input[i] = static_cast<_Float16>(i + 1);
+        }
+        for (int i = 0; i < 32; ++i) {
+            identity[(i / 16 * 32 + i) * 16 + i % 16] = 0x3c00; // FP16 one.
+        }
+        ASSERT_EQ(
+            aclrtMalloc(reinterpret_cast<void**>(&inputDevice), sizeof(input), ACL_MEM_MALLOC_HUGE_FIRST), ACL_SUCCESS);
+        ASSERT_EQ(
+            aclrtMalloc(reinterpret_cast<void**>(&identityDevice), sizeof(identity), ACL_MEM_MALLOC_HUGE_FIRST),
+            ACL_SUCCESS);
+        ASSERT_EQ(
+            aclrtMalloc(reinterpret_cast<void**>(&outputDevice), sizeof(output), ACL_MEM_MALLOC_HUGE_FIRST),
+            ACL_SUCCESS);
+        ASSERT_EQ(
+            aclrtMemcpy(inputDevice, sizeof(input), input, sizeof(input), ACL_MEMCPY_HOST_TO_DEVICE), ACL_SUCCESS);
+        ASSERT_EQ(
+            aclrtMemcpy(identityDevice, sizeof(identity), identity, sizeof(identity), ACL_MEMCPY_HOST_TO_DEVICE),
+            ACL_SUCCESS);
+        launchConvPhysicalPitch(outputDevice, inputDevice, identityDevice, left, transpose, stream);
+        ASSERT_EQ(aclrtSynchronizeStream(stream), ACL_SUCCESS) << aclGetRecentErrMsg();
+        ASSERT_EQ(
+            aclrtMemcpy(output, sizeof(output), outputDevice, sizeof(output), ACL_MEMCPY_DEVICE_TO_HOST), ACL_SUCCESS);
+        int mismatches = 0;
+        for (int r = 0; r < 32; ++r) {
+            for (int c = 0; c < 32; ++c) {
+                int spatial = left ? (transpose ? c : r) : (transpose ? r : c);
+                int channel = left ? (transpose ? r : c) : (transpose ? c : r);
+                int source = (channel / 16 * 32 + spatial) * 16 + channel % 16;
+                mismatches += output[r * 32 + c] != static_cast<float>(input[source]);
+            }
+        }
+        EXPECT_EQ(mismatches, 0) << "mismatched physical elements out of 1024";
+    }
+};
+
+TEST_F(ConvPhysicalPitchTest, Left) { check(true, false); }
+TEST_F(ConvPhysicalPitchTest, LeftTranspose) { check(true, true); }
+TEST_F(ConvPhysicalPitchTest, Right) { check(false, false); }
+TEST_F(ConvPhysicalPitchTest, RightTranspose) { check(false, true); }
 
 template <int32_t tilingKey>
 void launchTEXTRACTAcc2Mat(uint8_t* out, uint8_t* src0, uint8_t* src1, void* stream);

@@ -11,6 +11,11 @@
 cmake_minimum_required(VERSION 3.16)
 project(pto_cpu_sim_comm_st)
 
+# Opt into CMP0135 NEW (extraction-time timestamps) and silence the policy warning on CMake >= 3.24.
+if(POLICY CMP0135)
+    cmake_policy(SET CMP0135 NEW)
+endif()
+
 option(PTO_CPU_SIM_ENABLE_BF16 "Enable CPU-SIM BF16 coverage. Requires C++23 std::bfloat16_t support." OFF)
 option(PTO_CPU_SIM_TRACE_MODE "Enable PTO instruction tracing in CPU-SIM." OFF)
 option(PTO_CPU_SIM_PREFER_FETCH_GTEST "Build googletest from source instead of using a preinstalled package." OFF)
@@ -98,7 +103,8 @@ if (NOT PTO_CPU_SIM_GTEST_TARGET OR NOT PTO_CPU_SIM_GTEST_MAIN_TARGET)
     set(BUILD_GMOCK OFF CACHE BOOL "" FORCE)
     FetchContent_Declare(
         googletest
-        URL https://github.com/google/googletest/archive/refs/tags/v1.14.0.zip
+        URL https://cann-3rd.obs.cn-north-4.myhuaweicloud.com/googletest/googletest-1.14.0.tar.gz
+        URL_HASH SHA256=8ad598c73ad796e0d8280b082cebd82a630d73e73cd3c70057938a6501bba5d7
     )
     FetchContent_MakeAvailable(googletest)
     set(PTO_CPU_SIM_GTEST_TARGET gtest)

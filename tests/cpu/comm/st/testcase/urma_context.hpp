@@ -98,7 +98,6 @@ private:
 namespace {
 
 using pto::comm::urma::kCacheLineSize;
-using pto::comm::urma::kDefaultInflightGatherEventsPerAiv;
 using pto::comm::urma::kUrmaAutoAivCount;
 using pto::comm::urma::kUrmaAutoJettiesPerCore;
 using pto::comm::urma::kUrmaCompletionRecordMinCqDepth;
@@ -106,18 +105,17 @@ using pto::comm::urma::kUrmaEidBytes;
 using pto::comm::urma::kUrmaMaxJettiesPerCore;
 using pto::comm::urma::kUrmaMaxRowsPerPeer;
 using pto::comm::urma::kUrmaNotifyResourceCachelineBytes;
-using pto::comm::urma::UrmaCompletionTarget;
+using pto::comm::urma::kUrmaQueueMetadataOffset;
+using pto::comm::urma::kUrmaQueueMetadataRowBytes;
+using pto::comm::urma::UrmaAivRuntimeHeader;
 using pto::comm::urma::UrmaCqCtx;
 using pto::comm::urma::UrmaDbMode;
-using pto::comm::urma::UrmaGatherAivRuntimeHeader;
-using pto::comm::urma::UrmaGatherCompletionPoolState;
-using pto::comm::urma::UrmaGatherCompletionSlotHeader;
-using pto::comm::urma::UrmaGatherQueueStage;
 using pto::comm::urma::UrmaGatherQueueSubmission;
 using pto::comm::urma::UrmaInfo;
 using pto::comm::urma::UrmaLayout;
 using pto::comm::urma::UrmaMemInfo;
 using pto::comm::urma::UrmaNotifyResourceRegion;
+using pto::comm::urma::UrmaQueueStage;
 using pto::comm::urma::UrmaWQCtx;
 
 constexpr uint32_t kCpuAivCount = 4U;   // simulated AIV cores
@@ -190,28 +188,17 @@ public:
         ctxRows_ = (layout == UrmaLayout::PER_PEER) ? rankCount_ * rowsPerPeer_ : aivCount_ * jettiesPerCore_;
         targetRows_ = (layout == UrmaLayout::PER_PEER) ? ctxRows_ : ctxRows_ * rankCount_;
 
-        // Gather runtime: the master engine gates every submission on a per-AIV
-        // staging/completion pool (PublishQueuedUrmaFinals /
-        // ValidateUrmaSubmissionTransition). Mirror UrmaWorkspaceManager's
-        // ComputeLayout so the CPU workspace has the same region.
+        // Mirror the per-AIV queue staging region of the device workspace.
         gatherQueueCapacity_ = (layout == UrmaLayout::PER_PEER) ? rankCount_ * jettiesPerCore_ : jettiesPerCore_;
         if (gatherQueueCapacity_ == 0U || gatherQueueCapacity_ > 0xFFFFU || ctxRows_ > 0xFFFFU) {
             return false;
         }
-        const uint64_t gatherCompletionSlotBytes =
-            sizeof(UrmaGatherCompletionSlotHeader) + gatherQueueCapacity_ * sizeof(UrmaCompletionTarget);
-        gatherCompletionSlotStride_ =
-            static_cast<uint32_t>((gatherCompletionSlotBytes + 16U - 1U) & ~(uint64_t{16U} - 1U));
         const uint64_t gatherRuntimeBytes =
-            sizeof(UrmaGatherAivRuntimeHeader) + sizeof(UrmaGatherCompletionPoolState) +
-            gatherQueueCapacity_ * sizeof(UrmaGatherQueueStage) +
-            gatherQueueCapacity_ * sizeof(UrmaGatherQueueSubmission) +
-            static_cast<uint64_t>(kDefaultInflightGatherEventsPerAiv) * gatherCompletionSlotStride_;
+            sizeof(UrmaAivRuntimeHeader) + gatherQueueCapacity_ * pto::comm::urma::kUrmaGatherQueueRuntimeBytes;
         gatherRuntimeStride_ = static_cast<uint32_t>(AlignUp64(gatherRuntimeBytes));
 
-        const uint64_t queueMetadataBytes = sizeof(UrmaInfo) +
-                                            ctxRows_ * (2U * sizeof(UrmaWQCtx) + 2U * sizeof(UrmaCqCtx)) +
-                                            targetRows_ * sizeof(UrmaMemInfo);
+        const uint64_t queueMetadataBytes =
+            kUrmaQueueMetadataOffset + ctxRows_ * kUrmaQueueMetadataRowBytes + targetRows_ * sizeof(UrmaMemInfo);
         gatherRuntimeOffset_ = AlignUp64(queueMetadataBytes);
         const uint64_t infoBytes = gatherRuntimeOffset_ + static_cast<uint64_t>(aivCount_) * gatherRuntimeStride_;
         eidOffset_ = AlignUp64(infoBytes);
@@ -223,7 +210,7 @@ public:
         wqDepth_ = (sqDepth != 0U) ? NextPowerOfTwo(sqDepth) : kCpuWqDepth;
         cqDepth_ = kCpuCqDepth;
 
-        workspaceMem_ = AllocZeroed(totalBytes_);
+        workspaceMem_ = static_cast<uint8_t*>(std::aligned_alloc(kCacheLineSize, AlignUp64(totalBytes_)));
         if (workspaceMem_ == nullptr) {
             return false;
         }
@@ -290,12 +277,11 @@ private:
         info->jettiesPerCore = jettiesPerCore_;
         info->gatherRuntimeBase = reinterpret_cast<uint64_t>(workspaceMem_ + gatherRuntimeOffset_);
         info->gatherRuntimeStride = gatherRuntimeStride_;
-        info->gatherCompletionSlotStride = gatherCompletionSlotStride_;
         info->gatherQueueStageCapacity = gatherQueueCapacity_;
         info->localMrBase = reinterpret_cast<uint64_t>(symmetricAddr_);
         info->localMrLength = symmetricSize_;
 
-        uint8_t* base = workspaceMem_ + sizeof(UrmaInfo);
+        uint8_t* base = workspaceMem_ + kUrmaQueueMetadataOffset;
         info->sqPtr = reinterpret_cast<uint64_t>(base);
         base += sizeof(UrmaWQCtx) * ctxRows_;
         info->rqPtr = reinterpret_cast<uint64_t>(base);
@@ -322,7 +308,7 @@ private:
             wq.tailAddr = reinterpret_cast<uint64_t>(wqCounters_[row] + sizeof(uint32_t));
             wq.dbAddr = reinterpret_cast<uint64_t>(wqCounters_[row] + 2U * sizeof(uint32_t));
             wq.dbMode = UrmaDbMode::SW_DB;
-            wq.sl = 0U;
+            wq.publishedNoCqePeer = 0U;
             wq.submittedWqeCount = 0U;
             rqArr[row] = wq;
 
@@ -347,7 +333,7 @@ private:
             mem.tpn = peer;
             mem.tid = 0U;
             mem.rmtTokenValue = 0U;
-            mem.len = static_cast<uint32_t>(symmetricSize_);
+            mem.len = symmetricSize_;
             mem.localTokenId = 0U;
             mem.notifyTokenId = 0U;
             mem.tokenValueValid = 1U;
@@ -355,17 +341,14 @@ private:
             mem.targetHint = 0U;
         }
 
-        // Initialise each simulated AIV's gather runtime header/pool. The CPU
+        // Initialise each simulated AIV's gather runtime header. The CPU
         // get_block_idx() is 0, but every AIV slot is stamped so the workspace
         // matches the NPU extractor regardless of which block runs.
         for (uint32_t aiv = 0U; aiv < aivCount_; ++aiv) {
             uint8_t* runtimeBase =
                 workspaceMem_ + gatherRuntimeOffset_ + static_cast<uint64_t>(aiv) * gatherRuntimeStride_;
-            auto* header = reinterpret_cast<UrmaGatherAivRuntimeHeader*>(runtimeBase);
+            auto* header = reinterpret_cast<UrmaAivRuntimeHeader*>(runtimeBase);
             header->queueStageCapacity = gatherQueueCapacity_;
-            auto* completionPool =
-                reinterpret_cast<UrmaGatherCompletionPoolState*>(runtimeBase + sizeof(UrmaGatherAivRuntimeHeader));
-            completionPool->nextGeneration = 1U;
         }
         return true;
     }
@@ -387,7 +370,6 @@ private:
     uint64_t notifyBytes_{0U};
     uint64_t totalBytes_{0U};
     uint32_t gatherQueueCapacity_{0U};
-    uint32_t gatherCompletionSlotStride_{0U};
     uint32_t gatherRuntimeStride_{0U};
     uint64_t gatherRuntimeOffset_{0U};
     uint32_t wqDepth_{0U};

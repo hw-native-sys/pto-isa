@@ -15,6 +15,77 @@ See LICENSE in the root of the software repository for the full text of the Lice
 using namespace pto;
 using fp8_e8m0_t = uint8_t;
 
+template <bool Left>
+AICORE void runConvPhysicalPitch(__gm__ float* out, __gm__ half* input, __gm__ half* identity, bool transpose)
+{
+    using Src = std::conditional_t<
+        Left, ConvTile<TileType::Mat, half, 1024, Layout::NC1HWC0, ConvTileShape<1, 2, 4, 8, 16>>,
+        ConvTile<TileType::Mat, half, 1024, Layout::FRACTAL_Z, ConvTileShape<2, 2, 16, 16>>>;
+    using Input = std::conditional_t<
+        Left, GlobalTensor<half, Shape<1, 2, 4, 8, 16>, pto::Stride<1024, 512, 128, 16, 1>, Layout::NC1HWC0>,
+        GlobalTensor<half, Shape<1, 2, 2, 16, 16>, pto::Stride<1024, 512, 256, 16, 1>, Layout::FRACTAL_Z>>;
+    using Dst = std::conditional_t<Left, TileLeft<half, 64, 32, 32, 32>, TileRight<half, 32, 64, 32, 32>>;
+    using Flat = GlobalTensor<half, Shape<1, 1, 1, 1, 1024>, pto::Stride<1024, 1024, 1024, 1024, 1>>;
+    using Identity = Tile<TileType::Mat, half, 1, 1024, BLayout::RowMajor>;
+    using Result = GlobalTensor<float, Shape<1, 1, 1, 32, 32>, pto::Stride<1024, 1024, 1024, 32, 1>>;
+    Src src;
+    Dst dst;
+    Identity eye;
+    TileLeft<half, 32, 32> packedLeft;
+    TileRight<half, 32, 32> packedRight;
+    TileAcc<float, 32, 32> acc;
+    Input inputGlobal(input);
+    Flat eyeGlobal(identity);
+    Result result(out);
+    TASSIGN(src, 0);
+    TASSIGN(eye, 0x10000);
+    TASSIGN(dst, 0);
+    // Read the extraction through a packed view of the same L0 address.
+    TASSIGN(packedLeft, 0);
+    TASSIGN(packedRight, 0);
+    TASSIGN(acc, 0);
+    src.SetTranspose(transpose);
+    TLOAD(src, inputGlobal);
+    TLOAD(eye, eyeGlobal);
+    set_flag(PIPE_MTE2, PIPE_MTE1, EVENT_ID0);
+    wait_flag(PIPE_MTE2, PIPE_MTE1, EVENT_ID0);
+    TEXTRACT(dst, src, 0, 0);
+    // The 32x32 identity has the same bytes in Nz and Zn.
+    if constexpr (Left) {
+        using Zn = Tile<TileType::Mat, half, 32, 32, BLayout::RowMajor, 32, 32, SLayout::ColMajor, 512>;
+        Zn view;
+        TASSIGN(view, 0x10000);
+        TMOV(packedRight, view);
+    } else {
+        using Nz = Tile<TileType::Mat, half, 32, 32, BLayout::ColMajor, 32, 32, SLayout::RowMajor, 512>;
+        Nz view;
+        TASSIGN(view, 0x10000);
+        TMOV(packedLeft, view);
+    }
+    set_flag(PIPE_MTE1, PIPE_M, EVENT_ID0);
+    wait_flag(PIPE_MTE1, PIPE_M, EVENT_ID0);
+    TMATMUL(acc, packedLeft, packedRight);
+    set_flag(PIPE_M, PIPE_FIX, EVENT_ID0);
+    wait_flag(PIPE_M, PIPE_FIX, EVENT_ID0);
+    TSTORE(result, acc);
+}
+
+extern "C" __global__ AICORE void convPhysicalPitch(
+    __gm__ float* out, __gm__ half* input, __gm__ half* identity, int left, int transpose)
+{
+    if (left) {
+        runConvPhysicalPitch<true>(out, input, identity, transpose != 0);
+    } else {
+        runConvPhysicalPitch<false>(out, input, identity, transpose != 0);
+    }
+}
+
+void launchConvPhysicalPitch(float* out, uint16_t* input, uint16_t* identity, bool left, bool transpose, void* stream)
+{
+    convPhysicalPitch<<<1, nullptr, stream>>>(
+        out, reinterpret_cast<half*>(input), reinterpret_cast<half*>(identity), left, transpose);
+}
+
 template <typename TileDataDst, typename TileDataSrc0, typename TileDataSrc1>
 __tf__ PTO_INTERNAL void tf_mad_mx(
     typename TileDataDst::TileDType __out__ dst, typename TileDataSrc0::TileDType __in__ src0,

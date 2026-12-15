@@ -207,7 +207,7 @@ Windows 特定选项（如需要）：
 
 **GoogleTest（单元测试所需）：**
 
-下载 [GoogleTest 1.14.0](https://gitcode.com/cann-src-third-party/googletest/releases/download/v1.14.0/googletest-1.14.0.tar.gz) 并安装：
+下载 [GoogleTest 1.14.0](https://cann-3rd.obs.cn-north-4.myhuaweicloud.com/googletest/googletest-1.14.0.tar.gz) 并安装：
 
 ```bash
 tar -xf googletest-1.14.0.tar.gz

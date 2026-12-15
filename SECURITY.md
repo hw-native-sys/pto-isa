@@ -25,8 +25,10 @@
 | 类型 | 开源 URL | 文件 | 公网 URL | 目的 |
 | :--: | :--: | --- | --- | --- |
 | 依赖 | N/A | cmake/fetch_cann_cmake.cmake | https://gitcode.com/cann/cmake.git | 拉取 CANN 工程公共 cmake 仓 |
-| 依赖 | N/A | cmake/third_party/json.cmake | https://gitcode.com/cann-src-third-party/json/releases/download/v3.12.0/include.zip | 下载 `json` 头文件作为构建依赖 |
-| 依赖 | N/A | cmake/third_party/gtest.cmake | https://gitcode.com/cann-src-third-party/googletest/releases/download/v1.14.0/googletest-1.14.0.tar.gz | 下载 GoogleTest 作为构建/测试依赖 |
+| 依赖 | N/A | cmake/third_party/json.cmake | https://cann-3rd.obs.cn-north-4.myhuaweicloud.com/json/json-3.12.0.tar.gz | 下载 `json` 头文件作为构建依赖 |
+| 依赖 | N/A | cmake/third_party/gtest.cmake | https://cann-3rd.obs.cn-north-4.myhuaweicloud.com/googletest/googletest-1.14.0.tar.gz | 下载 GoogleTest 作为构建/测试依赖 |
+| 依赖 | N/A | scripts/install_pto.sh | https://cann-3rd.obs.cn-north-4.myhuaweicloud.com/googletest/googletest-1.14.0.tar.gz | 安装脚本下载 Googletest 源码并构建安装 |
+| 依赖 | N/A | tests/costmodel/{st,perf_sim_st,st_a5_fit,st_fit}/CMakeLists.txt、tests/cpu/{st,comm/st}/CMakeLists.txt | https://cann-3rd.obs.cn-north-4.myhuaweicloud.com/googletest/googletest-1.14.0.tar.gz | 单元测试缺少 GTest 时回退下载 GoogleTest |
 
 ## 附录
 

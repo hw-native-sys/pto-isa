@@ -15,8 +15,10 @@ See LICENSE in the root of the software repository for the full text of the Lice
 #error "urma_workspace_layout.hpp is a host-only header and cannot be included in device code."
 #endif
 
+#include <cstddef>
 #include <cstdint>
 #include <limits>
+#include <vector>
 
 #include "acl/acl.h"
 
@@ -150,14 +152,19 @@ inline bool ResolveLayoutConfig(
 
 inline uint64_t AlignUp(uint64_t value, uint64_t alignment) { return (value + alignment - 1U) / alignment * alignment; }
 
+inline uint64_t GatherRuntimeStride(uint64_t queueCapacity)
+{
+    return AlignUp(sizeof(UrmaAivRuntimeHeader) + queueCapacity * kUrmaGatherQueueRuntimeBytes, kCacheLineSize);
+}
+
 inline aclError ComputeLayout(
     uint32_t rankCount, UrmaLayout layout, uint32_t aivCount, uint32_t jettiesPerCore, uint32_t autoSharedJetties,
     WorkspaceLayout& out)
 {
     WorkspaceLayout result{};
-    if (rankCount < 2U || !ResolveLayoutConfig(
-                              layout, aivCount, jettiesPerCore, result.aivCount, result.jettiesPerCore,
-                              result.rowsPerPeer, autoSharedJetties)) {
+    if (rankCount < kUrmaMinCommunicatorRanks || !ResolveLayoutConfig(
+                                                     layout, aivCount, jettiesPerCore, result.aivCount,
+                                                     result.jettiesPerCore, result.rowsPerPeer, autoSharedJetties)) {
         return ACL_ERROR_INVALID_PARAM;
     }
     const uint64_t ctxRows = layout == UrmaLayout::PER_PEER ?
@@ -167,22 +174,15 @@ inline aclError ComputeLayout(
     if (targetRows > UINT32_MAX) {
         return ACL_ERROR_INVALID_PARAM;
     }
-    const uint64_t queueMetadataBytes = sizeof(UrmaInfo) + ctxRows * (2U * sizeof(UrmaWQCtx) + 2U * sizeof(UrmaCqCtx)) +
-                                        targetRows * sizeof(UrmaMemInfo);
+    const uint64_t queueMetadataBytes =
+        kUrmaQueueMetadataOffset + ctxRows * kUrmaQueueMetadataRowBytes + targetRows * sizeof(UrmaMemInfo);
     const uint64_t gatherQueueCapacity = layout == UrmaLayout::PER_PEER ?
                                              static_cast<uint64_t>(rankCount) * result.jettiesPerCore :
                                              result.jettiesPerCore;
     if (gatherQueueCapacity > std::numeric_limits<uint16_t>::max() || ctxRows > std::numeric_limits<uint16_t>::max()) {
         return ACL_ERROR_INVALID_PARAM;
     }
-    const uint64_t gatherCompletionSlotStride =
-        AlignUp(sizeof(UrmaGatherCompletionSlotHeader) + gatherQueueCapacity * sizeof(UrmaCompletionTarget), 16U);
-    const uint64_t gatherRuntimeStride = AlignUp(
-        sizeof(UrmaGatherAivRuntimeHeader) + sizeof(UrmaGatherCompletionPoolState) +
-            gatherQueueCapacity * sizeof(UrmaGatherQueueStage) +
-            gatherQueueCapacity * sizeof(UrmaGatherQueueSubmission) +
-            static_cast<uint64_t>(kDefaultInflightGatherEventsPerAiv) * gatherCompletionSlotStride,
-        kCacheLineSize);
+    const uint64_t gatherRuntimeStride = GatherRuntimeStride(gatherQueueCapacity);
     result.infoBytes =
         AlignUp(queueMetadataBytes, kCacheLineSize) + static_cast<uint64_t>(result.aivCount) * gatherRuntimeStride;
     result.eidOffset = (result.infoBytes + kCacheLineSize - 1) & ~(uint64_t{kCacheLineSize} - 1);
@@ -238,38 +238,38 @@ inline uint32_t GatherQueueStageCapacity(
     return layout == UrmaLayout::PER_PEER ? rankCount * jettiesPerCore : jettiesPerCore;
 }
 
-inline uint32_t GatherCompletionSlotStride(
-    UrmaLayout layout, uint32_t rankCount, uint32_t aivCount, uint32_t jettiesPerCore, uint32_t rowsPerPeer)
-{
-    const uint64_t bytes =
-        sizeof(UrmaGatherCompletionSlotHeader) +
-        static_cast<uint64_t>(GatherQueueStageCapacity(layout, rankCount, aivCount, jettiesPerCore, rowsPerPeer)) *
-            sizeof(UrmaCompletionTarget);
-    return static_cast<uint32_t>(AlignUp(bytes, 16U));
-}
-
 inline uint64_t GatherRuntimeStride(
     UrmaLayout layout, uint32_t rankCount, uint32_t aivCount, uint32_t jettiesPerCore, uint32_t rowsPerPeer)
 {
-    const uint64_t queueCapacity = GatherQueueStageCapacity(layout, rankCount, aivCount, jettiesPerCore, rowsPerPeer);
-    const uint64_t bytes = sizeof(UrmaGatherAivRuntimeHeader) + sizeof(UrmaGatherCompletionPoolState) +
-                           queueCapacity * sizeof(UrmaGatherQueueStage) +
-                           queueCapacity * sizeof(UrmaGatherQueueSubmission) +
-                           static_cast<uint64_t>(kDefaultInflightGatherEventsPerAiv) *
-                               GatherCompletionSlotStride(layout, rankCount, aivCount, jettiesPerCore, rowsPerPeer);
-    return AlignUp(bytes, kCacheLineSize);
+    return GatherRuntimeStride(GatherQueueStageCapacity(layout, rankCount, aivCount, jettiesPerCore, rowsPerPeer));
 }
 
 inline uint64_t QueueMetadataBytes(
     UrmaLayout layout, uint32_t rankCount, uint32_t aivCount, uint32_t jettiesPerCore, uint32_t rowsPerPeer)
 {
-    return sizeof(UrmaInfo) +
-           CtxRowCount(layout, rankCount, aivCount, jettiesPerCore, rowsPerPeer) *
-               (2U * sizeof(UrmaWQCtx) + 2U * sizeof(UrmaCqCtx)) +
+    return kUrmaQueueMetadataOffset +
+           CtxRowCount(layout, rankCount, aivCount, jettiesPerCore, rowsPerPeer) * kUrmaQueueMetadataRowBytes +
            TargetRowCount(layout, rankCount, aivCount, jettiesPerCore, rowsPerPeer) * sizeof(UrmaMemInfo);
 }
 
 } // namespace detail
+
+// Host-side tables filled during extraction, sized to the active layout. In
+// PerPeer both context rows (SQ/CQ) and target rows (mem/eid) are per
+// (peer, queue); in SharedPool context rows are per-jetty and target rows are
+// per (jetty, peer). Per-channel tokens live in memList rows because hcomm
+// issues a fresh tokenId per channel even for one HcclCommMemReg.
+struct UrmaPeerInfoTables {
+    UrmaPeerInfoTables(size_t ctxRows, size_t targetRows)
+        : wqList(ctxRows), cqList(ctxRows), memList(targetRows), eidTable(targetRows * kUrmaEidBytes, 0)
+    {}
+
+    std::vector<UrmaWQCtx> wqList;
+    std::vector<UrmaCqCtx> cqList;
+    std::vector<UrmaMemInfo> memList;
+    std::vector<uint8_t> eidTable;
+};
+
 } // namespace urma
 } // namespace comm
 } // namespace pto

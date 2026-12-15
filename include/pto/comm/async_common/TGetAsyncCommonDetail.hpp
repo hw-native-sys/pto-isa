@@ -84,8 +84,8 @@ TGET_ASYNC_SDMA_IMPL(GlobalDstData& dstGlobalData, GlobalSrcData& srcGlobalData,
         "Multi-dimensional or non-contiguous tensors are not supported by SDMA async path.");
 
     const uint32_t srcElems = TGetAsyncGetTotalElemCount(srcGlobalData);
-    const uint32_t dstElems = TGetAsyncGetTotalElemCount(dstGlobalData);
-    PTO_ASSERT(dstElems >= srcElems, "TGET_ASYNC SDMA: dst buffer too small for src data.");
+    PTO_ASSERT(
+        TGetAsyncGetTotalElemCount(dstGlobalData) >= srcElems, "TGET_ASYNC SDMA: dst buffer too small for src data.");
 
     using T = typename GlobalSrcData::RawDType;
     const uint64_t eventHandle =

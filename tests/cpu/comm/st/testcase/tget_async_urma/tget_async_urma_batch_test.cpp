@@ -17,7 +17,7 @@ See LICENSE in the root of the software repository for the full text of the Lice
 #include <gtest/gtest.h>
 
 #include <pto/pto-inst.hpp>
-#include <pto/comm/async/urma/urma_async_batch.hpp>
+#include <pto/comm/async/urma/urma_contiguous_submit.hpp>
 #include <pto/comm/async/urma/urma_gather_async.hpp>
 #include <pto/comm/async/urma/urma_gather_protocol.hpp>
 
@@ -30,6 +30,8 @@ using pto::comm::AsyncSubmitMode;
 using pto::comm::DmaEngine;
 namespace urma = pto::comm::urma;
 namespace ud = pto::comm::urma::detail;
+
+constexpr uint32_t kBatchIterations = 65U; // One more batch than the former 64-slot completion pool.
 
 uint32_t QueueHead(const AsyncSession& session, uint32_t peer, uint32_t slot)
 {
@@ -44,8 +46,7 @@ void CompleteQueue(const AsyncSession& session, uint32_t peer, uint32_t slot)
     const uint32_t jetty = session.qpIdxBase + slot;
     auto* wq = ud::GetWqContextAt(session, peer, jetty);
     auto* cq = ud::GetCqContextAt(session, peer, jetty);
-    *reinterpret_cast<uint32_t*>(wq->tailAddr) = QueueHead(session, peer, slot);
-    *reinterpret_cast<uint32_t*>(cq->tailAddr) = wq->submittedWqeCount;
+    ud::PublishCqAndWqTails(QueueHead(session, peer, slot), wq->submittedWqeCount, cq, wq);
 }
 
 class UrmaGatherBatchTest : public testing::Test {
@@ -121,9 +122,9 @@ TEST_F(UrmaGatherBatchTest, ImmediateGatherPutFlushesBothJettiesForItsPeer)
         ASSERT_TRUE(ud::CpuSimUrmaDrainNIC(
             session, 1U, jetty, ud::GetWqContextAt(session, 1U, jetty), ud::GetCqContextAt(session, 1U, jetty),
             QueueHead(session, 1U, slot), false));
-        EXPECT_EQ(ud::UrmaGatherEventComplete(submitted, session, false), slot == 0U);
+        EXPECT_EQ(submitted.Test(session), slot == 0U);
     }
-    EXPECT_TRUE(ud::UrmaGatherEventComplete(submitted, session, true));
+    EXPECT_TRUE(submitted.Wait(session));
     EXPECT_EQ(buffers[1][0], 17U);
     EXPECT_EQ(buffers[1][1], 23U);
 }
@@ -142,15 +143,15 @@ TEST_F(UrmaGatherBatchTest, DeferredFinalKeepsBothReadsStagedUntilSubmit)
     session.submitMode = AsyncSubmitMode::DEFER_AND_SUBMIT;
     const auto submitted = ud::SubmitUrmaContiguousRead(peers[0], peers[1], 0U, 1U, session);
     ASSERT_TRUE(submitted.valid());
-    EXPECT_EQ(ud::UrmaGatherCompletionRecordCount(submitted, session), 2U);
+    EXPECT_EQ(submitted.CompletionRecordCount(session), 2U);
     EXPECT_EQ(QueueHead(session, 1U, 0U), 1U);
     EXPECT_EQ(QueueHead(session, 1U, 1U), 1U);
     CompleteQueue(session, 1U, 0U);
-    EXPECT_FALSE(ud::UrmaGatherEventComplete(submitted, session, false));
+    EXPECT_FALSE(submitted.Test(session));
     CompleteQueue(session, 1U, 1U);
-    EXPECT_TRUE(ud::UrmaGatherEventComplete(submitted, session, true));
-    EXPECT_TRUE(ud::UrmaGatherEventComplete(first, session, true));
-    EXPECT_TRUE(ud::UrmaGatherEventComplete(second, session, true));
+    EXPECT_TRUE(submitted.Wait(session));
+    EXPECT_TRUE(first.Wait(session));
+    EXPECT_TRUE(second.Wait(session));
 }
 
 TEST_F(UrmaGatherBatchTest, GatherPutRetainsDeferredEventsWithoutCompletionSlots)
@@ -159,15 +160,13 @@ TEST_F(UrmaGatherBatchTest, GatherPutRetainsDeferredEventsWithoutCompletionSlots
     for (size_t index = 0U; index < segments.size(); ++index) {
         segments[index] = {peers[0] + index, 1U};
     }
-    ud::UrmaGatherRuntimeView runtime{};
-    ASSERT_TRUE(ud::GetUrmaGatherRuntime(session, runtime));
-    for (uint32_t batch = 0U; batch <= urma::kDefaultInflightGatherEventsPerAiv; ++batch) {
+    for (uint32_t batch = 0U; batch < kBatchIterations; ++batch) {
         session.submitMode = AsyncSubmitMode::DEFER;
         const auto staged = ud::SubmitUrmaGatherPut(peers[1], segments.data(), segments.size(), 1U, session);
         ASSERT_TRUE(staged.valid()) << batch;
-        ASSERT_EQ(ud::UrmaGatherCompletionRecordCount(staged, session), 3U);
+        ASSERT_EQ(staged.CompletionRecordCount(session), 3U);
         for (uint32_t record = 0U; record < 3U; ++record) {
-            EXPECT_NE(ud::UrmaGatherCompletionRecordAt(staged, session, record).addr, nullptr);
+            EXPECT_NE(staged.CompletionRecordAt(session, record).addr, nullptr);
         }
 
         session.submitMode = AsyncSubmitMode::DEFER_AND_SUBMIT;
@@ -175,12 +174,11 @@ TEST_F(UrmaGatherBatchTest, GatherPutRetainsDeferredEventsWithoutCompletionSlots
         ASSERT_TRUE(submitted.valid()) << batch;
         CompleteQueue(session, 1U, 0U);
         CompleteQueue(session, 1U, 1U);
-        ASSERT_TRUE(ud::UrmaGatherEventComplete(submitted, session, true));
+        ASSERT_TRUE(submitted.Wait(session));
         if (batch == 0U) {
-            EXPECT_TRUE(ud::UrmaGatherEventComplete(staged, session, true));
+            EXPECT_TRUE(staged.Wait(session));
         }
     }
-    EXPECT_EQ(runtime.completionPool->allocateSequence, 0U);
 }
 
 TEST_F(UrmaGatherBatchTest, GetForAnotherPeerLeavesTensorPutStaged)
@@ -189,16 +187,17 @@ TEST_F(UrmaGatherBatchTest, GetForAnotherPeerLeavesTensorPutStaged)
     buffers[0][1] = 23U;
     buffers[2][0] = 41U;
     session.submitMode = AsyncSubmitMode::DEFER;
-    const auto firstPut = ud::UrmaDeferAsyncPut(peers[1], peers[0], 1U, session, 1U);
+    const auto firstPut = ud::StageUrmaContiguous(peers[1], peers[0], 1U, session, 1U);
     ASSERT_TRUE(firstPut.valid());
 
-    ASSERT_TRUE(ud::PrepareUrmaFollowupSubmission(session, 2U));
+    pto::comm::AsyncEvent flushed;
+    ASSERT_TRUE(ud::PrepareUrmaBatchHandoff<true>(session, 2U, &flushed));
     const auto read = ud::SubmitUrmaContiguousRead(peers[0] + 2U, peers[2], 1U, 2U, session);
     ASSERT_TRUE(read.valid() && !read.postFailed);
     EXPECT_EQ(QueueHead(session, 1U, 0U), 0U);
     EXPECT_EQ(session.rt.urma.batchStagedWqeCount, 1U);
 
-    const auto secondPut = ud::UrmaDeferAsyncPut(peers[1] + 1U, peers[0] + 1U, 1U, session, 1U);
+    const auto secondPut = ud::StageUrmaContiguous(peers[1] + 1U, peers[0] + 1U, 1U, session, 1U);
     ASSERT_TRUE(secondPut.valid());
     const auto submittedPut = ud::FinishUrmaAsyncPutBatch(session, 1U);
     ASSERT_TRUE(submittedPut.valid());
@@ -216,7 +215,7 @@ TEST_F(UrmaGatherBatchTest, GetForAnotherPeerLeavesTensorPutStaged)
     EXPECT_EQ(buffers[1][1], 23U);
 
     session.submitMode = AsyncSubmitMode::DEFER_AND_SUBMIT;
-    ASSERT_TRUE(ud::PrepareUrmaFollowupSubmission(session, 2U));
+    ASSERT_TRUE(ud::PrepareUrmaBatchHandoff<true>(session, 2U, &flushed));
     const auto submittedGet = ud::SubmitUrmaContiguousRead(peers[0] + 3U, peers[2], 1U, 2U, session);
     ASSERT_TRUE(submittedGet.valid() && !submittedGet.postFailed);
     ASSERT_EQ(QueueHead(session, 2U, 1U), 2U);
@@ -242,13 +241,14 @@ TEST(UrmaGatherBatchTestStandalone, GetForAnotherPeerPublishesTensorPutOnSharedJ
     buffers[0][0] = 19U;
     buffers[2][0] = 47U;
     session.submitMode = AsyncSubmitMode::DEFER;
-    const auto write = ud::UrmaDeferAsyncPut(peers[1], peers[0], 1U, session, 1U);
+    const auto write = ud::StageUrmaContiguous(peers[1], peers[0], 1U, session, 1U);
     ASSERT_TRUE(write.valid());
     EXPECT_EQ(QueueHead(session, 1U, 0U), 0U);
 
-    ASSERT_TRUE(ud::PrepareUrmaFollowupSubmission(session, 2U));
+    pto::comm::AsyncEvent flushed;
+    ASSERT_TRUE(ud::PrepareUrmaBatchHandoff<true>(session, 2U, &flushed));
     ASSERT_EQ(QueueHead(session, 1U, 0U), 1U);
-    EXPECT_EQ(session.rt.urma.batchWqeCount, 0U);
+    EXPECT_EQ(session.rt.urma.batchStagedWqeCount, 0U);
 
     session.submitMode = AsyncSubmitMode::IMMEDIATE;
     const auto read = ud::SubmitUrmaContiguousRead(peers[0] + 1U, peers[2], 1U, 2U, session);
@@ -279,7 +279,7 @@ void CheckNotifyWithStagedPut(urma::UrmaLayout layout, uint32_t notifyPeer)
     buffers[0][0] = 17;
     buffers[0][1] = 23;
     session.submitMode = AsyncSubmitMode::DEFER;
-    const auto staged = ud::UrmaDeferAsyncPut(peers[putPeer], peers[0], sizeof(int32_t), session, putPeer);
+    const auto staged = ud::StageUrmaContiguous(peers[putPeer], peers[0], sizeof(int32_t), session, putPeer);
     ASSERT_TRUE(staged.valid());
     EXPECT_EQ(QueueHead(session, putPeer, 0U), 0U);
 
@@ -347,7 +347,7 @@ TEST(UrmaGatherBatchTestStandalone, SharedBatchEventCoversReadsFromDifferentPeer
     session.cfg.urma.cqePolicy = urma::UrmaCqePolicy::Final;
     const auto submitted = ud::SubmitUrmaContiguousRead(peers[0] + 1U, peers[2], 1U, 2U, session);
     ASSERT_TRUE(submitted.valid());
-    EXPECT_EQ(ud::UrmaGatherCompletionRecordCount(submitted, session), 2U);
+    EXPECT_EQ(submitted.CompletionRecordCount(session), 2U);
     ASSERT_EQ(QueueHead(session, 1U, 0U), 1U);
     ASSERT_EQ(QueueHead(session, 2U, 1U), 1U);
 
@@ -357,17 +357,17 @@ TEST(UrmaGatherBatchTestStandalone, SharedBatchEventCoversReadsFromDifferentPeer
         ASSERT_TRUE(ud::CpuSimUrmaDrainNIC(
             session, peer, jetty, ud::GetWqContextAt(session, peer, jetty), ud::GetCqContextAt(session, peer, jetty),
             QueueHead(session, peer, slot), false));
-        EXPECT_EQ(ud::UrmaGatherEventComplete(submitted, session, false), slot == 0U);
+        EXPECT_EQ(submitted.Test(session), slot == 0U);
     }
-    EXPECT_TRUE(ud::UrmaGatherEventComplete(submitted, session, true));
+    EXPECT_TRUE(submitted.Wait(session));
     EXPECT_EQ(buffers[0][0], 11U);
     EXPECT_EQ(buffers[0][1], 29U);
 }
 
 TEST(UrmaGatherBatchTestStandalone, LargeDeferredGetsReleaseNoCompletionSlots)
 {
-    const auto size = static_cast<size_t>(urma::kUrmaMaxWqeTransferBytes + 1U);
-    const auto allocate = [size] {
+    constexpr auto size = static_cast<size_t>(urma::kUrmaMaxWqeTransferBytes + 1U);
+    const auto allocate = [] {
         return std::unique_ptr<uint8_t, decltype(&std::free)>(static_cast<uint8_t*>(std::calloc(size, 1U)), &std::free);
     };
     const auto local = allocate();
@@ -381,13 +381,11 @@ TEST(UrmaGatherBatchTestStandalone, LargeDeferredGetsReleaseNoCompletionSlots)
     AsyncSession session;
     ASSERT_TRUE(
         pto::comm::BuildAsyncSession<DmaEngine::URMA>(static_cast<uint8_t*>(workspace.GetWorkspaceAddr()), session));
-    ud::UrmaGatherRuntimeView runtime{};
-    ASSERT_TRUE(ud::GetUrmaGatherRuntime(session, runtime));
-    for (uint32_t batch = 0U; batch <= urma::kDefaultInflightGatherEventsPerAiv; ++batch) {
+    for (uint32_t batch = 0U; batch < kBatchIterations; ++batch) {
         session.submitMode = AsyncSubmitMode::DEFER;
         const auto staged = ud::SubmitUrmaContiguousRead(local.get(), remote.get(), size, 1U, session);
         ASSERT_TRUE(staged.valid()) << batch;
-        ASSERT_EQ(ud::UrmaGatherCompletionRecordCount(staged, session), 2U);
+        ASSERT_EQ(staged.CompletionRecordCount(session), 2U);
 
         session.submitMode = AsyncSubmitMode::DEFER_AND_SUBMIT;
         const auto submitted = ud::SubmitUrmaContiguousRead(local.get(), remote.get(), 1U, 1U, session);
@@ -396,10 +394,9 @@ TEST(UrmaGatherBatchTestStandalone, LargeDeferredGetsReleaseNoCompletionSlots)
         CompleteQueue(session, 1U, 1U);
         ASSERT_TRUE(submitted.Wait(session));
         if (batch == 0U) {
-            EXPECT_TRUE(ud::UrmaGatherEventComplete(staged, session, true));
+            EXPECT_TRUE(staged.Wait(session));
         }
     }
-    EXPECT_EQ(runtime.completionPool->allocateSequence, 0U);
 }
 
 TEST(UrmaGatherBatchTestStandalone, LargeGatherSegmentKeepsOrderAndBatchesAsOneCall)
@@ -448,10 +445,10 @@ TEST(UrmaGatherBatchTestStandalone, LargeGatherSegmentKeepsOrderAndBatchesAsOneC
         ASSERT_TRUE(ud::CpuSimUrmaDrainNIC(
             session, 1U, jetty, ud::GetWqContextAt(session, 1U, jetty), ud::GetCqContextAt(session, 1U, jetty),
             QueueHead(session, 1U, slot), false));
-        EXPECT_EQ(ud::UrmaGatherEventComplete(submitted, session, false), slot == 1U);
+        EXPECT_EQ(submitted.Test(session), slot == 1U);
     }
-    EXPECT_TRUE(ud::UrmaGatherEventComplete(submitted, session, true));
-    EXPECT_TRUE(ud::UrmaGatherEventComplete(staged, session, true));
+    EXPECT_TRUE(submitted.Wait(session));
+    EXPECT_TRUE(staged.Wait(session));
     EXPECT_EQ(remote.get()[0], 47U);
     EXPECT_EQ(remote.get()[1], 17U);
     EXPECT_EQ(remote.get()[limit], 23U);

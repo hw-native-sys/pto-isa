@@ -40,42 +40,22 @@ namespace comm {
 // activates the URMA cfg/rt alternatives). The URMA engine headers are
 // SDMA-free, so unlike async_event_impl.hpp this is safe to include on CPU.
 template <DmaEngine engine>
-PTO_INTERNAL bool BuildAsyncSession(__gm__ uint8_t* workspace, AsyncSession& session)
+PTO_INTERNAL bool BuildAsyncSession(__gm__ uint8_t* workspace, AsyncSession& session, uint32_t syncId = 0U)
 {
     static_assert(engine == DmaEngine::URMA, "This overload is for URMA only");
-    return urma::BuildSession(workspace, session);
+    return urma::BuildSession(workspace, session, syncId);
 }
 
 template <DmaEngine engine>
-PTO_INTERNAL bool BuildAsyncSession(__gm__ uint8_t* workspace, uint32_t destRankId, AsyncSession& session)
+PTO_INTERNAL bool BuildAsyncSession(
+    __gm__ uint8_t* workspace, uint32_t destRankId, AsyncSession& session, uint32_t syncId = 0U)
 {
     static_assert(engine == DmaEngine::URMA, "This overload is for URMA only");
-    if (!BuildAsyncSession<engine>(workspace, session)) {
+    if (!BuildAsyncSession<engine>(workspace, session, syncId)) {
         return false;
     }
     session.destRankId = destRankId;
     return session.valid;
-}
-
-// Shared by Wait/Test so the two cannot drift apart on which jetties they drain.
-PTO_INTERNAL bool UrmaEventComplete(const AsyncEvent& event, const AsyncSession& session, bool blocking)
-{
-    // Gather events encode their kind in urmaJettyCount using sentinel values
-    // (UINT16_MAX-2 .. UINT16_MAX). CPU-SIM does not support gather, and using
-    // such a value as a jetty count would index the fixed-size per-jetty arrays
-    // (kUrmaMaxJettiesPerCore entries) out of bounds. Reject it instead.
-    if (event.urmaJettyCount > urma::kUrmaMaxJettiesPerCore) {
-        return false;
-    }
-    if (event.urmaJettyCount == 0U) {
-        return urma::detail::UrmaWaitEvent(event.handle, event.urmaTargetCqe, session, blocking);
-    }
-    uint32_t peer = 0U;
-    uint32_t unusedBb = 0U;
-    urma::detail::DecodeHandle(event.handle, peer, unusedBb);
-    return urma::detail::UrmaWaitEventMultiJetty(
-        peer, event.urmaJettyBase, event.urmaJettyCount, event.urmaTargetBbPerJetty, event.urmaTargetCqePerJetty,
-        blocking, session);
 }
 
 #endif // PTO_URMA_SUPPORTED
@@ -94,7 +74,7 @@ PTO_INTERNAL bool AsyncEvent::Wait(const AsyncSession& session) const
             return true;
 #ifdef PTO_URMA_SUPPORTED
         case DmaEngine::URMA:
-            return UrmaEventComplete(*this, session, true);
+            return urma::detail::UrmaEventComplete(*this, session, true);
 #endif
         default:
             return true;
@@ -114,7 +94,7 @@ PTO_INTERNAL bool AsyncEvent::Test(const AsyncSession& session) const
             return true;
 #ifdef PTO_URMA_SUPPORTED
         case DmaEngine::URMA:
-            return UrmaEventComplete(*this, session, false);
+            return urma::detail::UrmaEventComplete(*this, session, false);
 #endif
         default:
             return true;
@@ -131,32 +111,8 @@ PTO_INTERNAL uint32_t AsyncEvent::CompletionRecordCount(const AsyncSession& sess
     }
     switch (session.engine) {
 #ifdef PTO_URMA_SUPPORTED
-        case DmaEngine::URMA: {
-            uint32_t peer = 0U;
-            uint32_t targetBb = 0U;
-            urma::detail::DecodeHandle(handle, peer, targetBb);
-            if (targetBb == 0U || urmaJettyCount > urma::kUrmaMaxJettiesPerCore) {
-                return kCompletionRecordCountError;
-            }
-            if (urmaJettyCount != 0U) {
-                // A multi-jetty post parks one CQE per jetty, so the consumer has to wait for all
-                // of them; reporting one would let it retire on the first slice. Validate every
-                // slice here so Count and At cannot disagree about a record's existence.
-                for (uint32_t idx = 0U; idx < urmaJettyCount; ++idx) {
-                    AsyncCompletionRecord record{};
-                    if (!urma::detail::GetUrmaCompletionRecordAt(
-                            session, peer, static_cast<uint32_t>(urmaJettyBase) + idx, urmaTargetCqePerJetty[idx],
-                            record)) {
-                        return kCompletionRecordCountError;
-                    }
-                }
-                return urmaJettyCount;
-            }
-            AsyncCompletionRecord record{};
-            return urma::detail::GetUrmaCompletionRecord(handle, urmaTargetCqe, session, record) ?
-                       1U :
-                       kCompletionRecordCountError;
-        }
+        case DmaEngine::URMA:
+            return urma::detail::UrmaEventCompletionRecordCount(*this, session);
 #endif
         default:
             return kCompletionRecordCountError;
@@ -171,31 +127,8 @@ PTO_INTERNAL AsyncCompletionRecord AsyncEvent::CompletionRecordAt(const AsyncSes
     }
     switch (session.engine) {
 #ifdef PTO_URMA_SUPPORTED
-        case DmaEngine::URMA: {
-            uint32_t peer = 0U;
-            uint32_t targetBb = 0U;
-            urma::detail::DecodeHandle(handle, peer, targetBb);
-            if (targetBb == 0U) {
-                return record;
-            }
-            // Same guard as UrmaEventComplete: a gather sentinel (or any value
-            // above the real jetty limit) must not index the fixed-size arrays.
-            if (urmaJettyCount > urma::kUrmaMaxJettiesPerCore) {
-                return record;
-            }
-            if (urmaJettyCount != 0U) {
-                if (idx >= urmaJettyCount) {
-                    return record;
-                }
-                (void)urma::detail::GetUrmaCompletionRecordAt(
-                    session, peer, static_cast<uint32_t>(urmaJettyBase) + idx, urmaTargetCqePerJetty[idx], record);
-                return record;
-            }
-            if (idx == 0U) {
-                (void)urma::detail::GetUrmaCompletionRecord(handle, urmaTargetCqe, session, record);
-            }
-            return record;
-        }
+        case DmaEngine::URMA:
+            return urma::detail::UrmaEventCompletionRecordAt(*this, session, idx);
 #endif
         default:
             return record;

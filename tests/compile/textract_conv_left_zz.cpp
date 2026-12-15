@@ -7,5 +7,14 @@ THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, E
 INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
 See LICENSE in the root of the software repository for the full text of the License.
 */
-// A6 reuses the A5 async batched-PUT backend (URMA aggregate path).
-#include "pto/comm/a5/async/TPutAsyncBatch.hpp"
+
+// Must fail with the CPU TEXTRACT Left Nz layout assertion:
+// g++ -std=c++20 -D__CPU_SIM -Include -fsyntax-only tests/compile/textract_conv_left_zz.cpp
+#include <pto/pto-inst.hpp>
+
+using namespace pto;
+
+using Feature = ConvTile<TileType::Mat, float, 32 * 32 * sizeof(float), Layout::NC1HWC0, ConvTileShape<1, 4, 4, 8, 8>>;
+using LeftZz = Tile<TileType::Left, float, 32, 32, BLayout::RowMajor, 32, 32, SLayout::RowMajor>;
+
+void extractToLeftZz(LeftZz& dst, Feature& src) { TEXTRACT(dst, src, 0, 0); }

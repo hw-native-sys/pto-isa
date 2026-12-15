@@ -132,7 +132,7 @@ public:
 
     static bool SelectSymmetricRemoteBuffer(
         HcclComm comm, const char* symMemTag, uint64_t symmetricSize, ChannelHandle handle, uint32_t peer,
-        const ChannelEntity& entity, RegedBufferEntity& selected, uint64_t& rmaAddr, uint32_t& rmaSize)
+        const ChannelEntity& entity, RegedBufferEntity& selected, uint64_t& rmaAddr, uint64_t& rmaSize)
     {
         void* symAddr = nullptr;
         uint64_t symSize = 0;
@@ -140,7 +140,7 @@ public:
             return false;
         }
         rmaAddr = reinterpret_cast<uint64_t>(symAddr);
-        rmaSize = static_cast<uint32_t>(symSize);
+        rmaSize = symSize;
 
         if (entity.remoteBufferAddr == nullptr || entity.remoteBufferNum == 0) {
             return false;

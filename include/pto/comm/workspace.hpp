@@ -78,6 +78,7 @@ struct UrmaTransportConfig {
     uint32_t aivCount{urma::kUrmaAutoAivCount};
     uint32_t jettiesPerCore{1};
     uint32_t sqDepth{0};
+    urma::UrmaCqConsumer cqConsumer{urma::UrmaCqConsumer::AivSelf};
 };
 #endif
 
@@ -230,13 +231,15 @@ inline aclError CreateUrmaWorkspace(
     const auto* urmaConfig = req.urma;
     bool initOk = false;
     try {
-        initOk = manager->Init(
-                     comm, req.rankId, req.rankNum, req.symmetricAddr, req.symmetricBytes, workspaceAddr, workspaceSize,
-                     urmaConfig != nullptr ? urmaConfig->layout : urma::UrmaLayout::PER_PEER,
-                     urmaConfig != nullptr ? urmaConfig->aivCount : urma::kUrmaAutoAivCount,
-                     urmaConfig != nullptr ? urmaConfig->jettiesPerCore : 1U,
-                     urmaConfig != nullptr ? urmaConfig->sqDepth : 0U) &&
-                 manager->GetWorkspaceAddr() != nullptr;
+        initOk =
+            manager->Init(
+                comm, req.rankId, req.rankNum, req.symmetricAddr, req.symmetricBytes, workspaceAddr, workspaceSize,
+                urmaConfig != nullptr ? urmaConfig->layout : urma::UrmaLayout::PER_PEER,
+                urmaConfig != nullptr ? urmaConfig->aivCount : urma::kUrmaAutoAivCount,
+                urmaConfig != nullptr ? urmaConfig->jettiesPerCore : 1U,
+                urmaConfig != nullptr ? urmaConfig->sqDepth : 0U, urma::UrmaWorkspaceManager::kDefaultSharedTagPrefix,
+                urmaConfig != nullptr ? urmaConfig->cqConsumer : urma::UrmaCqConsumer::AivSelf) &&
+            manager->GetWorkspaceAddr() != nullptr;
     } catch (...) {
         // Route an Init exception through the same failure policy as a false
         // return so a Retain caller still receives the partially initialized

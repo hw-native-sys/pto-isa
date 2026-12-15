@@ -11,6 +11,11 @@
 cmake_minimum_required(VERSION 3.16)
 project(pto_test_perf_sim_st)
 
+# Opt into CMP0135 NEW (extraction-time timestamps) and silence the policy warning on CMake >= 3.24.
+if(POLICY CMP0135)
+    cmake_policy(SET CMP0135 NEW)
+endif()
+
 set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_POSITION_INDEPENDENT_CODE ON)
@@ -30,7 +35,8 @@ if (NOT GTest_FOUND)
     set(BUILD_GMOCK OFF CACHE BOOL "" FORCE)
     FetchContent_Declare(
         googletest
-        URL https://github.com/google/googletest/archive/refs/tags/v1.14.0.zip
+        URL https://cann-3rd.obs.cn-north-4.myhuaweicloud.com/googletest/googletest-1.14.0.tar.gz
+        URL_HASH SHA256=8ad598c73ad796e0d8280b082cebd82a630d73e73cd3c70057938a6501bba5d7
     )
     FetchContent_MakeAvailable(googletest)
     if (NOT TARGET GTest::gtest)

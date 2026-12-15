@@ -11,6 +11,7 @@ See LICENSE in the root of the software repository for the full text of the Lice
 #ifndef TEXTRACT_HPP
 #define TEXTRACT_HPP
 
+#include <bit>
 #include <cassert>
 #include "common.hpp"
 #include "ConvTileTransfer.hpp"
@@ -51,47 +52,8 @@ PTO_INTERNAL void TExtract_Impl(
     }
 }
 
-template <typename T>
-__tf__ PTO_INTERNAL void copy_fractal_shapes(
-    T* dst, T* src, uint16_t indexC, uint16_t indexR, uint16_t dstC, uint16_t dstR, uint16_t srcStride,
-    uint16_t dstStride)
-{
-    // All indices and strides represent number of fractals
-    constexpr const uint16_t BLOCK_SIZE_ELEM = CUBE_BLOCK_SIZE / sizeof(T);
-    src = src + indexR * srcStride * BLOCK_SIZE_ELEM;
-    const size_t kCopySize = dstC * BLOCK_SIZE_ELEM;
-    cpu::parallel_for_rows(dstR, dstR * dstC * BLOCK_SIZE_ELEM, [&](std::size_t r) {
-        T* srcBase = src + (r * srcStride + indexC) * BLOCK_SIZE_ELEM;
-        T* dstBase = dst + r * dstStride * BLOCK_SIZE_ELEM;
-        std::copy(srcBase, srcBase + kCopySize, dstBase);
-    });
-}
-
 template <typename DstTileData, typename SrcTileData>
-__tf__ PTO_INTERNAL void TExtractToBConv(
-    typename DstTileData::TileDType __out__ dst, typename SrcTileData::TileDType __in__ src, uint16_t srcCol,
-    uint16_t dstValidRow, uint16_t dstValidCol, uint16_t indexRow, uint16_t indexCol)
-{
-    using DataType = typename SrcTileData::DType;
-    constexpr int c0Size = BLOCK_BYTE_SIZE / sizeof(DataType);
-
-    __cbuf__ DataType* srcAddr = (__cbuf__ DataType*)__cce_get_tile_ptr(src);
-    __cb__ DataType* dstAddr = (__cb__ DataType*)__cce_get_tile_ptr(dst);
-    uint16_t dstValidColAlign = CeilDivision(dstValidCol, FRACTAL_NZ_ROW) * FRACTAL_NZ_ROW;
-    uint16_t dstValidRowAlign = CeilDivision(dstValidRow, c0Size) * c0Size;
-
-    uint16_t mStartPosition = indexCol >> SHIFT_BLOCK_LEN;
-    uint16_t kStartPosition = (indexRow * sizeof(DataType)) >> SHIFT_BLOCK_BYTE;
-    uint16_t mStep = dstValidColAlign >> SHIFT_BLOCK_LEN;
-    uint16_t kStep = (dstValidRowAlign * sizeof(DataType)) >> SHIFT_BLOCK_BYTE;
-    uint16_t srcStride = srcCol >> SHIFT_BLOCK_LEN;
-    uint16_t dstStride = DstTileData::Cols >> SHIFT_BLOCK_LEN;
-
-    copy_fractal_shapes<DataType>(dstAddr, srcAddr, mStartPosition, kStartPosition, mStep, kStep, srcStride, dstStride);
-}
-
-template <typename DstTileData, typename SrcTileData>
-PTO_INTERNAL void TextractConvTileCheck(DstTileData& dst, SrcTileData& src)
+PTO_INTERNAL void TextractConvTileCheck()
 {
     static_assert(
         std::is_same_v<typename DstTileData::DType, int8_t> || std::is_same_v<typename DstTileData::DType, uint8_t> ||
@@ -104,34 +66,145 @@ PTO_INTERNAL void TextractConvTileCheck(DstTileData& dst, SrcTileData& src)
             std::is_same_v<typename DstTileData::DType, float>,
         "Fix: Data type must be int8_t/uint8_t/int16_t/uint16_t/int32_t/uint32_t/half/bfloat16_t/float!");
     static_assert(SrcTileData::Loc == pto::TileType::Mat, "Fix: Src TileType must be Mat!");
-    static_assert(DstTileData::Loc == pto::TileType::Right, "Fix: Dst TileType must be Right!");
+    static_assert(
+        DstTileData::Loc == TileType::Left || DstTileData::Loc == TileType::Right,
+        "TEXTRACT: ConvTile destination must be Left or Right.");
     static_assert(
         sizeof(typename DstTileData::DType) == sizeof(typename SrcTileData::DType),
         "Fix: Source dtype must be same with dst dtype!");
 
+    if constexpr (DstTileData::Loc == TileType::Left) {
+        static_assert(SrcTileData::layout == Layout::NC1HWC0, "TEXTRACT: Left requires an NC1HWC0 source.");
+        static_assert(
+            DstTileData::SFractal == SLayout::RowMajor && DstTileData::BFractal == BLayout::ColMajor,
+            "TEXTRACT: CPU-SIM ConvTile extraction to Left requires an Nz destination.");
+    } else {
+        static_assert(
+            SrcTileData::layout == Layout::FRACTAL_Z || SrcTileData::layout == Layout::FRACTAL_Z_3D,
+            "TEXTRACT: Right requires a FRACTAL_Z or FRACTAL_Z_3D source.");
+        static_assert(
+            DstTileData::SFractal == SLayout::ColMajor && DstTileData::BFractal == BLayout::RowMajor,
+            "TEXTRACT: CPU-SIM ConvTile extraction to Right requires a Zn destination.");
+        if constexpr (SrcTileData::totalDimCount == 4) {
+            constexpr size_t C0 = C0_SIZE_BYTE / sizeof(typename SrcTileData::DType);
+            static_assert(
+                SrcTileData::staticShape[2] == FRACTAL_NZ_ROW && SrcTileData::staticShape[3] == C0,
+                "TEXTRACT: The last two FRACTAL_Z dimensions must be [16, 32 / sizeof(DType)].");
+        }
+    }
+}
+
+template <typename DstTileData, typename SrcTileData>
+PTO_INTERNAL void checkConvTileLeftExtract(
+    const DstTileData& dst, const SrcTileData& src, size_t spatialSize, size_t spatialStart, uint16_t indexCol,
+    size_t dstPitch)
+{
+    constexpr size_t C0 = C0_SIZE_BYTE / sizeof(typename SrcTileData::DType);
     static_assert(
-        (SrcTileData::layout == Layout::FRACTAL_Z) || (SrcTileData::layout == Layout::FRACTAL_Z_3D),
-        "TExtract: Source layout only support FRACTAL_Z or FRACTAL_Z_3D.");
+        DstTileData::InnerRows == FRACTAL_NZ_ROW && DstTileData::InnerCols == C0,
+        "TEXTRACT: CPU-SIM ConvTile extraction to Left requires complete L0A fractals.");
+    PTO_CPU_ASSERT(indexCol % C0 == 0, "TEXTRACT ConvTile to Left: indexCol must be aligned to C0.");
+    const size_t rows = dst.GetValidRow();
+    const size_t cols = dst.GetValidCol();
+    if (rows == 0 || cols == 0) {
+        return;
+    }
+
+    const bool transpose = src.GetTranspose();
+    const size_t channelCount = src.GetShape(1) * src.GetShape(4);
+    const size_t spatialCount = transpose ? cols : rows;
+    const size_t channelsToCopy = transpose ? rows : cols;
+    PTO_CPU_ASSERT(
+        spatialCount <= spatialSize && spatialStart <= spatialSize - spatialCount,
+        "TEXTRACT: Left extraction window exceeds the source spatial extent.");
+    PTO_CPU_ASSERT(
+        channelsToCopy <= channelCount && indexCol / C0 * C0 <= channelCount - channelsToCopy,
+        "TEXTRACT: Left extraction window exceeds the source channel extent.");
+
+    PTO_CPU_ASSERT(cols <= C0 || dstPitch >= rows, "TEXTRACT: Left destination panels overlap.");
+    const size_t lastCol = cols - 1;
+    const size_t lastOffset = (lastCol / C0 * dstPitch + rows - 1) * C0 + lastCol % C0;
+    PTO_CPU_ASSERT(
+        lastOffset < DstTileData::StorageNumel, "TEXTRACT: Left extraction exceeds the destination storage.");
+}
+
+template <typename DstTileData, typename SrcTileData>
+PTO_INTERNAL void extractConvTileToLeft(DstTileData& dst, SrcTileData& src, uint16_t indexRow, uint16_t indexCol)
+{
+    using DstType = typename DstTileData::DType;
+    constexpr size_t C0 = C0_SIZE_BYTE / sizeof(typename SrcTileData::DType);
+    const size_t spatialSize = src.GetShape(2) * src.GetShape(3);
+    const bool aligned = spatialSize % FRACTAL_NZ_ROW == 0;
+    const size_t spatialStart = aligned ? indexRow / FRACTAL_NZ_ROW * FRACTAL_NZ_ROW : indexRow;
+    const bool transpose = src.GetTranspose();
+    const size_t rows = dst.GetValidRow();
+    const size_t cols = dst.GetValidCol();
+    // The aligned load uses the valid extent; IMG2COL SetRepeat encodes declared Rows in whole blocks.
+    const size_t dstPitch = aligned ? CeilDivision(rows, FRACTAL_NZ_ROW) * FRACTAL_NZ_ROW :
+                                      DstTileData::Rows / FRACTAL_NZ_ROW * FRACTAL_NZ_ROW;
+    checkConvTileLeftExtract(dst, src, spatialSize, spatialStart, indexCol, dstPitch);
+
+    // Keep the CANN simulator's channel-block selection separate from the alignment check.
+    const size_t channelStart = indexCol / C0 * C0;
+
+    for (size_t row = 0; row < rows; ++row) {
+        for (size_t col = 0; col < cols; ++col) {
+            const size_t position = spatialStart + (transpose ? col : row);
+            const size_t channel = channelStart + (transpose ? row : col);
+            const size_t offset = (channel / C0 * spatialSize + position) * C0 + channel % C0;
+            const size_t dstOffset = (col / C0 * dstPitch + row) * C0 + col % C0;
+            dst.data()[dstOffset] = std::bit_cast<DstType>(src.data()[offset]);
+        }
+    }
+}
+
+template <typename DstTileData, typename SrcTileData>
+PTO_INTERNAL void extractConvTileToRight(DstTileData& dst, SrcTileData& src, uint16_t indexRow, uint16_t indexCol)
+{
+    using DstType = typename DstTileData::DType;
+    constexpr size_t C0 = C0_SIZE_BYTE / sizeof(typename SrcTileData::DType);
+    constexpr size_t FILTERS_PER_FRACTAL = FRACTAL_NZ_ROW;
     static_assert(
-        DstTileData::SFractal == SLayout::ColMajor && DstTileData::isRowMajor,
-        "TExtract: Destination layout only support SLayout is ColMajor ang BLayout is RowMajor.");
+        DstTileData::InnerRows == C0 && DstTileData::InnerCols == FILTERS_PER_FRACTAL && DstTileData::Rows % C0 == 0,
+        "TEXTRACT: CPU-SIM ConvTile extraction to Right requires complete L0B fractals.");
+
+    size_t filterCount;
+    if constexpr (SrcTileData::totalDimCount == 4) {
+        // [C1HW, N/16, 16, C0]
+        filterCount = src.GetShape(1) * src.GetShape(2);
+    } else {
+        // [C1, H, W, N, C0]
+        filterCount = src.GetShape(3);
+    }
+    const size_t filterPitch = CeilDivision(filterCount, FILTERS_PER_FRACTAL) * FILTERS_PER_FRACTAL;
+    const size_t kernelInputStart = indexRow / C0 * C0;
+    const size_t filterStart = indexCol / FILTERS_PER_FRACTAL * FILTERS_PER_FRACTAL;
+
+    const bool transpose = src.GetTranspose();
+    const size_t rows = dst.GetValidRow();
+    const size_t cols = dst.GetValidCol();
+    // A5 packs Zn row panels using the rounded valid column count, not the declared Cols.
+    const size_t dstPitch = CeilDivision(cols, FILTERS_PER_FRACTAL) * FILTERS_PER_FRACTAL;
+    for (size_t row = 0; row < rows; ++row) {
+        for (size_t col = 0; col < cols; ++col) {
+            const size_t kernelInput = kernelInputStart + (transpose ? col : row);
+            const size_t filter = filterStart + (transpose ? row : col);
+
+            const size_t offset = (kernelInput / C0 * filterPitch + filter) * C0 + kernelInput % C0;
+            const size_t dstOffset = (row / C0 * dstPitch + col) * C0 + row % C0;
+            dst.data()[dstOffset] = std::bit_cast<DstType>(src.data()[offset]);
+        }
+    }
 }
 
 template <typename DstTileData, typename SrcTileData>
 PTO_INTERNAL void TEXTRACT_CONVTILE_IMPL(DstTileData& dst, SrcTileData& src, uint16_t indexRow, uint16_t indexCol)
 {
-    TextractConvTileCheck<DstTileData, SrcTileData>(dst, src);
-    constexpr uint32_t c0ElemCount = C0_SIZE_BYTE / sizeof(typename SrcTileData::DType);
-    if constexpr (SrcTileData::totalDimCount == 4) { // ConvTile layout is [C1HW,N/16,16,C0]
-        static_assert(
-            SrcTileData::staticShape[2] == FRACTAL_NZ_ROW && SrcTileData::staticShape[3] == c0ElemCount,
-            "Fix: The SrcTileData last 2 dim must be static and satisfy [16, 32 / sizeof(DataType)]");
-        uint16_t srcCol = src.GetShape(1) * src.GetShape(2);
-        TExtractToBConv<DstTileData, SrcTileData>(
-            dst.data(), src.data(), srcCol, dst.GetValidRow(), dst.GetValidCol(), indexRow, indexCol);
-    } else { //  [C1,H,W,N,C0]
-        TExtractToBConv<DstTileData, SrcTileData>(
-            dst.data(), src.data(), src.GetShape(3), dst.GetValidRow(), dst.GetValidCol(), indexRow, indexCol);
+    TextractConvTileCheck<DstTileData, SrcTileData>();
+    if constexpr (DstTileData::Loc == TileType::Left) {
+        extractConvTileToLeft(dst, src, indexRow, indexCol);
+    } else {
+        extractConvTileToRight(dst, src, indexRow, indexCol);
     }
 }
 

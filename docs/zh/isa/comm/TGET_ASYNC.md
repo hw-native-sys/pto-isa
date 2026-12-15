@@ -98,13 +98,15 @@ PTO_INTERNAL bool BuildAsyncSession(ScratchTile &scratchTile,
 #ifdef PTO_URMA_SUPPORTED
 template <DmaEngine engine>
 PTO_INTERNAL bool BuildAsyncSession(__gm__ uint8_t *workspace,
-                                    AsyncSession &session);
+                                    AsyncSession &session,
+                                    uint32_t syncId = 0U);
 
 // 绑定源rank，配合不带 peer 的指令重载使用。
 template <DmaEngine engine>
 PTO_INTERNAL bool BuildAsyncSession(__gm__ uint8_t *workspace,
                                     uint32_t destRankId,
-                                    AsyncSession &session);
+                                    AsyncSession &session,
+                                    uint32_t syncId = 0U);
 #endif
 ```
 
@@ -113,6 +115,7 @@ PTO_INTERNAL bool BuildAsyncSession(__gm__ uint8_t *workspace,
 | `workspace` | 由调用方分配并传给主机侧 `UrmaWorkspaceManager` 初始化的GM指针。|
 | `destRankId` | 此会话绑定的远端PE rank id。对于 `TGET_ASYNC`，这是数据来源的源rank。|
 | `session` | 输出的 `AsyncSession` 对象。|
+| `syncId` | 同步事件编号，范围为 0～7。使用 MTE3 时为 S ↔ MTE3 保留该编号。 |
 
 构建时按当前AI Core划分该核可用的URMA队列。`workspace` 无效，或当前block数超出workspace配置的队列容量时，返回 `false`。
 
@@ -181,11 +184,14 @@ if (comm::BuildAsyncSession<comm::DmaEngine::RDMA>(scratchTile, rdmaWorkspace, m
 - URMA要求CANN Toolkit **>= 9.1.0**
 - 传给 `UrmaWorkspaceManager::Init()` 的对称数据缓冲区必须由大页内存支撑（使用 `ACL_MEM_MALLOC_HUGE_ONLY` 分配）。底层MR注册要求大页背景；`ACL_MEM_MALLOC_HUGE_FIRST` 在小尺寸分配时可能静默回退到4KB小页，导致注册失败
 - RDMA源、目的tensor必须是扁平连续的逻辑一维，且本地和远端完整传输范围必须位于Host初始化阶段注册的内存区域内
+- URMA 连续传输使用 `IMMEDIATE` 时，若任一选中 jetty 所需的 SQ 或 CQ 槽位超过该队列总容量，提交返回失败事件。
 - 单次RDMA传输不能超过 `0x7fffffff` 字节
 
 违反上述tensor约束时由 `PTO_ASSERT` 拦截。
 
 ## scratchTile的作用
+
+URMA 可选用至少 64 字节的 UB/Vec tile 暂存 WQE，再由 MTE3 搬入 SQ。构建重载见 [TPUT_ASYNC](TPUT_ASYNC.md)。
 
 `scratchTile` 不承载传输数据，仅作为SDMA控制元数据和完成标志轮询，以及RDMA WQE/CQE控制数据的临时UB工作区。payload始终沿远端GM → DMA引擎 → 本地GM路径传输。
 

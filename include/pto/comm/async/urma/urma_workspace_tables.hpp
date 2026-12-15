@@ -40,7 +40,7 @@ inline void FillWqCtx(UrmaWQCtx& wq, const SqContext& sq)
     wq.tailAddr = sq.contextInfo.ubJfs.tailAddr;
     wq.dbMode = UrmaDbMode::SW_DB;
     wq.dbAddr = sq.contextInfo.ubJfs.dbVa;
-    wq.sl = 0;
+    wq.publishedNoCqePeer = 0U;
 }
 
 inline void FillCqCtx(UrmaCqCtx& cqCtx, const CqContext& cq)
@@ -57,7 +57,7 @@ inline void FillCqCtx(UrmaCqCtx& cqCtx, const CqContext& cq)
 
 inline void FillMemInfo(
     UrmaMemInfo& mem, const SqContext& sq, const RegedBufferEntity& symRemoteBuf, uint64_t symRmaAddr,
-    uint32_t symRmaSize)
+    uint64_t symRmaSize)
 {
     mem.tokenValueValid = true;
     mem.rmtJettyType = 1;

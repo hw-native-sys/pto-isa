@@ -25,8 +25,10 @@ This repository contains references to the following public URLs:
 | Type       | Open-source URL | File                              | Public URL                                                                                                                                    | Purpose                                      |
 | :--------: | :-------------: | --------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------- |
 | Dependency | N/A             | cmake/fetch_cann_cmake.cmake      | https://gitcode.com/cann/cmake.git                                                                                                            | Pulls the shared CANN engineering cmake repo |
-| Dependency | N/A             | cmake/third_party/json.cmake      | https://gitcode.com/cann-src-third-party/json/releases/download/v3.12.0/include.zip                                                           | Downloads `json` headers as a build dep      |
-| Dependency | N/A             | cmake/third_party/gtest.cmake     | https://gitcode.com/cann-src-third-party/googletest/releases/download/v1.14.0/googletest-1.14.0.tar.gz                                        | Downloads GoogleTest as a build/test dep     |
+| Dependency | N/A             | cmake/third_party/json.cmake      | https://cann-3rd.obs.cn-north-4.myhuaweicloud.com/json/json-3.12.0.tar.gz                                                           | Downloads `json` headers as a build dep      |
+| Dependency | N/A             | cmake/third_party/gtest.cmake     | https://cann-3rd.obs.cn-north-4.myhuaweicloud.com/googletest/googletest-1.14.0.tar.gz                                        | Downloads GoogleTest as a build/test dep     |
+| Dependency | N/A             | scripts/install_pto.sh                                                                                                                        | https://cann-3rd.obs.cn-north-4.myhuaweicloud.com/googletest/googletest-1.14.0.tar.gz | Downloads and installs GoogleTest in the installer |
+| Dependency | N/A             | tests/costmodel/{st,perf_sim_st,st_a5_fit,st_fit}/CMakeLists.txt, tests/cpu/{st,comm/st}/CMakeLists.txt                                         | https://cann-3rd.obs.cn-north-4.myhuaweicloud.com/googletest/googletest-1.14.0.tar.gz | Falls back to downloading GoogleTest when unit tests cannot find GTest |
 
 ## Appendix
 

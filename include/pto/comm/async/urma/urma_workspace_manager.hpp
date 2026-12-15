@@ -69,7 +69,7 @@ public:
         HcclComm comm, uint32_t rankId, uint32_t rankCount, void* symmetricAddr, uint64_t symmetricSize,
         void* workspaceAddr, uint64_t workspaceSize, UrmaLayout layout = UrmaLayout::PER_PEER,
         uint32_t aivCount = kUrmaAutoAivCount, uint32_t jettiesPerCore = 1, uint32_t sqDepth = 0,
-        const char* sharedTagPrefix = kDefaultSharedTagPrefix)
+        const char* sharedTagPrefix = kDefaultSharedTagPrefix, UrmaCqConsumer cqConsumer = UrmaCqConsumer::AivSelf)
     {
         if (initialized_) {
             return memory_.IsBoundTo(workspaceAddr, workspaceSize);
@@ -98,7 +98,7 @@ public:
         if (!channels_.BuildChannels()) {
             return false;
         }
-        if (!memory_.ExtractAndFillUrmaInfo(channels_, peerBaseAddrs_)) {
+        if (!memory_.ExtractAndFillUrmaInfo(channels_, peerBaseAddrs_, cqConsumer)) {
             return false;
         }
 
@@ -146,7 +146,7 @@ public:
 private:
     static bool ValidateInitParams(uint32_t rankId, uint32_t rankCount, void* symmetricAddr, uint64_t symmetricSize)
     {
-        if (rankCount < 2U || rankId >= rankCount) {
+        if (rankCount < kUrmaMinCommunicatorRanks || rankId >= rankCount) {
             PTO_HOST_LOG_ERROR(
                 "URMA", "rankId=" << rankId << " rankCount=" << rankCount
                                   << " is not a usable group; need rankCount >= 2 and rankId < rankCount");

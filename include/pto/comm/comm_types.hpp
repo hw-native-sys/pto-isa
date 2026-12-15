@@ -221,6 +221,8 @@ struct AsyncEvent {
     uint16_t urmaJettyBase{0};
     uint16_t urmaJettyCount{0};
     bool postFailed{false};
+    uint8_t urmaActiveSlotMask{0};
+    // A selected jetty exposes every CQE in (begin, target], including sequence wrap.
     uint32_t urmaBeginCqePerJetty[urma::kUrmaMaxJettiesPerCore]{};
 
     AICORE constexpr AsyncEvent() = default;
