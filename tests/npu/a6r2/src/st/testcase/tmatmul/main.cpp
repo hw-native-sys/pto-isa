@@ -43,7 +43,8 @@ template <typename T, typename U, typename S, int32_t key>
 void tmatmul_test(uint32_t M, uint32_t K, uint32_t N)
 {
     size_t aFileSize = M * K * sizeof(U);
-    size_t bFileSize = K * N * sizeof(S);
+    constexpr bool isSPacked4 = std::is_same_v<S, pto::int4b_t>;
+    size_t bFileSize = isSPacked4 ? (static_cast<size_t>(K) * N + 1) / 2 : K * N * sizeof(S);
     size_t cFileSize = M * N * sizeof(T);
 
     aclInit(nullptr);
@@ -134,6 +135,10 @@ TEST_F(TMATMULTest, case14) { tmatmul_test<float, uint16_t, uint16_t, 14>(50, 20
 TEST_F(TMATMULTest, case15) { tmatmul_test<float, uint16_t, uint8_t, 15>(128, 96, 64); }
 
 TEST_F(TMATMULTest, case16) { tmatmul_test<float, uint16_t, uint8_t, 16>(128, 96, 64); }
+
+TEST_F(TMATMULTest, case17) { tmatmul_test<int32_t, int8_t, pto::int4b_t, 17>(63, 128, 128); }
+
+TEST_F(TMATMULTest, case18) { tmatmul_test<int32_t, int8_t, pto::int4b_t, 18>(13, 122, 126); }
 
 template <typename T, typename U, typename S, typename B, int32_t key>
 void tmatmul_bias_test(uint32_t M, uint32_t K, uint32_t N)
