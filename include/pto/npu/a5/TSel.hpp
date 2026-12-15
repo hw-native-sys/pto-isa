@@ -177,7 +177,9 @@ __tf__ PTO_INTERNAL void TSel_b32(
     __ubuf__ T* src0 = (__ubuf__ T*)__cce_get_tile_ptr(src0Data);
     __ubuf__ T* src1 = (__ubuf__ T*)__cce_get_tile_ptr(src1Data);
     __ubuf__ uint8_t* mask = (__ubuf__ uint8_t*)__cce_get_tile_ptr(maskData);
-    uint16_t loopTimes = CeilDivision(validCol, nRepeatElem) / 2;
+    uint16_t repeatTimes = CeilDivision(validCol, nRepeatElem);
+    uint16_t loopTimes = repeatTimes / 2;
+    uint16_t tailCount = repeatTimes - 2 * loopTimes;
     __VEC_SCOPE__
     {
         MaskReg pReg, selMask0, selMask1, selMask2, tmpMask;
@@ -207,8 +209,8 @@ __tf__ PTO_INTERNAL void TSel_b32(
             }
         }
 
-        if (sReg > 0) {
-            uint32_t remain = sReg;
+        for (uint16_t r = 0; r < tailCount; ++r) {
+            uint32_t remain = validCol - 2u * loopTimes * nRepeatElem;
             colOffset0 = 2 * loopTimes * nRepeatElem;
             for (uint16_t i = 0; i < (uint16_t)validRow; ++i) {
                 sReg = remain;
