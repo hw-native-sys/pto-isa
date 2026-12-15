@@ -43,7 +43,7 @@ struct BackendBootstrap {
         std::string ips = env == nullptr ? "" : env;
         if (ips.empty()) {
             int32_t physical = -1;
-            rdev local{};
+            pto::comm::rdma::in_die::rdev local{};
             bool found = aclrtGetPhyDevIdByLogicDevId(device, &physical) == ACL_SUCCESS && physical >= 0;
             local.phyId = static_cast<uint32_t>(physical);
             auto* provider = found ? in_die::AcquireDevice(local) : nullptr;

@@ -126,7 +126,7 @@ struct Connection {
             unsigned long long done = 0;
             int rc = send ? Api().RaSocketSend(connection.fdHandle, cursor, size, &done) :
                             Api().RaSocketRecv(connection.fdHandle, cursor, size, &done);
-            if (rc != 0 && rc != SOCK_EAGAIN) {
+            if (rc != 0 && rc != kSockEagain) {
                 return Checked(send ? "RaSocketSend" : "RaSocketRecv", rc);
             }
             if (done > size) {

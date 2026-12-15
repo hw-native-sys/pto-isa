@@ -4,7 +4,7 @@
 
 ## Build and run
 
-Configure CANN, MPI, and GoogleTest, and install the libibverbs development headers. CMake looks for HCCP headers in the CANN `include` and `pkg_inc` directories and the standard include paths. If the installation supplies `libra.so` without the headers, obtain the matching HCOMM source release and set `PTO_HCCP_INCLUDE_DIR` to the directory containing `hccp.h`. [Test environment](../../../../../../README_en.md)
+Configure CANN, MPI and GoogleTest. [Test environment](../../../../../../README_en.md)
 
 Run the required ST from the repository root. Both Atlas A2 and A3 use `-v a3`. The default discovers each selected device's RoCE IPv4 address and establishes connections. To select addresses explicitly, set `PTO_ROCE_IPS` in MPI rank order. [DMA engines](../../../../../../../docs/en/isa/comm/README.md#dmaengine)
 

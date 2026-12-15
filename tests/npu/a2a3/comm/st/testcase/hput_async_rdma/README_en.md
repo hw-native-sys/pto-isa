@@ -4,7 +4,7 @@
 
 ## Build and run
 
-Configure CANN, MPI and GoogleTest, and install the libibverbs development headers. Host tests also require HCCP headers matching the runtime and the Lite headers `rdma_lite.h` and `rdma_lite_common.h`. CMake searches for these headers automatically. To use headers from a separate HCOMM source tree, set `PTO_HCCP_INCLUDE_DIR` to its directory containing `hccp.h`. [Test environment](../../../../../../README_en.md)
+Configure CANN, MPI and GoogleTest. [Test environment](../../../../../../README_en.md)
 
 Run from the repository root. Both Atlas A2 and A3 use `-v a3`. The `-rb indie` option selects on-board RoCE at build time.
 
