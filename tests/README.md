@@ -27,6 +27,7 @@ PTO Tile Lib 的测试与示例，覆盖 CPU 仿真与 NPU（`sim` 和板上 `np
 - `cpu/`：CPU 侧 ST 测试（gtest + CMake）
   - `st/`：CPU 计算 ST 工程与 testcase 数据生成脚本
   - `comm/st/`：CPU 通信 ST
+  - `linx_supernpubench/`：SuperNPUBench PTO-C CPU-SIM 源码迁移适配层、桥接头文件与 612 项用例清单（`test_linx_supernpubench.py` / `test_linx_runners.py`）
 - `npu/`：按 SoC 拆分的 NPU 侧 ST 测试
   - `a2a3/src/st/`：A2/A3 计算 ST
   - `a2a3/src/common/`：A2/A3 共享测试资源
