@@ -97,7 +97,7 @@ public:
             aclrtGetPhyDevIdByLogicDevId(logical, &physical) != ACL_SUCCESS || physical < 0) {
             return RdmaInitStatus::Unavailable;
         }
-        rdev address{};
+        rdma::in_die::rdev address{};
         address.phyId = static_cast<uint32_t>(physical);
         if (!config.localIp.empty() && !rdma::in_die::ParseAddress(config.localIp, address)) {
             return RdmaInitStatus::InvalidConfig;

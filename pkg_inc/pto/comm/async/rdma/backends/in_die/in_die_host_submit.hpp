@@ -20,20 +20,14 @@ See LICENSE in the root of the software repository for the full text of the Lice
 #include <vector>
 #include "pto/comm/async/rdma/backends/in_die/in_die_connection.hpp"
 
-#if __has_include(<rdma_lite.h>) && __has_include(<rdma_lite_common.h>) && __has_include(<runtime/rt_external_mem.h>)
-#include <rdma_lite.h>
-#include <runtime/rt_external_mem.h>
-#define PTO_IN_DIE_HAS_LITE_CQ 1
-#endif
-
 namespace pto::comm::rdma::in_die {
 
-#ifdef PTO_IN_DIE_HAS_LITE_CQ
 struct HostHccpApi {
-    decltype(&::RaQpCreateWithAttrs) create = Api().Find<decltype(create)>("RaQpCreateWithAttrs");
-    decltype(&::RaRdevGetSupportLite) lite = Api().Find<decltype(lite)>("RaRdevGetSupportLite");
-    decltype(&::RaSendNormalWrlist) post = Api().Find<decltype(post)>("RaSendNormalWrlist");
-    decltype(&::RaPollCq) poll = Api().Find<decltype(poll)>("RaPollCq");
+    int (*create)(void*, QpExtAttrs*, void**) = Api().Find<decltype(create)>("RaQpCreateWithAttrs");
+    int (*lite)(void*, int*) = Api().Find<decltype(lite)>("RaRdevGetSupportLite");
+    int (*post)(void*, WrInfo*, SendWrRsp*, unsigned int, unsigned int*) =
+        Api().Find<decltype(post)>("RaSendNormalWrlist");
+    int (*poll)(void*, bool, unsigned int, void*) = Api().Find<decltype(poll)>("RaPollCq");
 };
 
 inline const HostHccpApi& HostApi()
@@ -41,25 +35,18 @@ inline const HostHccpApi& HostApi()
     static const HostHccpApi api;
     return api;
 }
-#endif
 
 class HostQueues {
 public:
     static bool Available(void* device)
     {
-#ifdef PTO_IN_DIE_HAS_LITE_CQ
         int lite = 0;
         return HostApi().create && HostApi().poll && HostApi().post && HostApi().lite && Doorbell() &&
                Checked("RaRdevGetSupportLite", HostApi().lite(device, &lite)) && lite > 0;
-#else
-        (void)device;
-        return false;
-#endif
     }
 
     static bool CreateQp(void* device, Connection& link)
     {
-#ifdef PTO_IN_DIE_HAS_LITE_CQ
         QpExtAttrs attrs{};
         attrs.version = 1;
         attrs.qpMode = HCCP_RDMA_OP_MODE_EXT;
@@ -76,11 +63,6 @@ public:
         uint64_t unused = 0;
         // An empty send CQ returns zero only on a Lite-mapped QP.
         return Checked("RaSetQpAttrQos", Api().RaSetQpAttrQos(link.qp, &qos)) && PollOne(link.qp, unused) == 0;
-#else
-        (void)device;
-        (void)link;
-        return false;
-#endif
     }
 
     bool Init(void* stream, uint32_t rank, const std::vector<Connection>& links, std::vector<RdmaMemInfo> memory)
@@ -134,16 +116,12 @@ public:
         wr.dstAddr = remote;
         wr.rkey = memory_[peer].rkey;
         SendWrRsp response{};
-#ifdef PTO_IN_DIE_HAS_LITE_CQ
         unsigned posted = 0;
         const int ret = HostApi().post(queue.qp, &wr, &response, 1, &posted);
         if (!Checked("RaSendNormalWrlist", ret) || posted != 1) {
             queue.failed = posted != 0;
             return false;
         }
-#else
-        return false;
-#endif
         ++queue.posted;
         if (!Ring(response, stream_)) {
             // An un-rung WQE must never be exposed by a later doorbell.
@@ -217,30 +195,20 @@ private:
 
     uint64_t Token(uint32_t peer, uint64_t sequence) const { return ((firstTag_ + peer) << kSequenceBits) | sequence; }
 
-#ifdef PTO_IN_DIE_HAS_LITE_CQ
-    static auto Doorbell() -> decltype(&::rtRDMADBSend)
+    static RdmaDbSend Doorbell()
     {
         static void* runtime = dlopen("libruntime.so", RTLD_NOW | RTLD_LOCAL);
-        static auto send =
-            runtime ? reinterpret_cast<decltype(&::rtRDMADBSend)>(dlsym(runtime, "rtRDMADBSend")) : nullptr;
+        static auto send = runtime ? reinterpret_cast<RdmaDbSend>(dlsym(runtime, "rtRDMADBSend")) : nullptr;
         return send;
     }
-#endif
 
     static bool Ring(const SendWrRsp& response, void* stream)
     {
-#ifdef PTO_IN_DIE_HAS_LITE_CQ
         return Checked("rtRDMADBSend", Doorbell()(response.db.dbIndex, response.db.dbInfo, stream));
-#else
-        (void)response;
-        (void)stream;
-        return false;
-#endif
     }
 
     static int PollOne(void* qp, uint64_t& completed)
     {
-#ifdef PTO_IN_DIE_HAS_LITE_CQ
         rdma_lite_wc_v2 wc{};
         const int ret = HostApi().poll(qp, true, 1, &wc);
         if (ret == 1 && wc.wc.status == RDMA_LITE_WC_SUCCESS) {
@@ -253,11 +221,6 @@ private:
             return -1;
         }
         return 0;
-#else
-        (void)qp;
-        (void)completed;
-        return -1;
-#endif
     }
 
     // Every WR is signaled on a private RC SQ. A contiguous completion prefix

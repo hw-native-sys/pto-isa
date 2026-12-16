@@ -12,8 +12,7 @@ See LICENSE in the root of the software repository for the full text of the Lice
 #define PTO_COMM_ASYNC_RDMA_BACKENDS_IN_DIE_API_HPP
 
 #include <dlfcn.h>
-#include <hccp.h>
-#include <tsd/tsd_client.h>
+#include "pto/comm/async/rdma/backends/in_die/in_die_hccp_defs.hpp"
 
 namespace pto::comm::rdma::in_die {
 
@@ -22,37 +21,37 @@ namespace pto::comm::rdma::in_die {
 class HccpApi {
 public:
     bool available{false};
-    decltype(&::RaAiQpCreate) RaAiQpCreate{nullptr};
-    decltype(&::RaDeinit) RaDeinit{nullptr};
-    decltype(&::RaDeregisterMr) RaDeregisterMr{nullptr};
-    decltype(&::RaGetIfaddrs) RaGetIfaddrs{nullptr};
-    decltype(&::RaGetIfnum) RaGetIfnum{nullptr};
-    decltype(&::RaGetQpStatus) RaGetQpStatus{nullptr};
-    decltype(&::RaGetSockets) RaGetSockets{nullptr};
-    decltype(&::RaInit) RaInit{nullptr};
-    decltype(&::RaMrDereg) RaMrDereg{nullptr};
-    decltype(&::RaMrReg) RaMrReg{nullptr};
-    decltype(&::RaQpConnectAsync) RaQpConnectAsync{nullptr};
-    decltype(&::RaQpDestroy) RaQpDestroy{nullptr};
-    decltype(&::RaRdevDeinit) RaRdevDeinit{nullptr};
-    decltype(&::RaRdevGetHandle) RaRdevGetHandle{nullptr};
-    decltype(&::RaRdevInitV2) RaRdevInitV2{nullptr};
-    decltype(&::RaRegisterMr) RaRegisterMr{nullptr};
-    decltype(&::RaSetQpAttrQos) RaSetQpAttrQos{nullptr};
-    decltype(&::RaSocketBatchAbort) RaSocketBatchAbort{nullptr};
-    decltype(&::RaSocketBatchClose) RaSocketBatchClose{nullptr};
-    decltype(&::RaSocketBatchConnect) RaSocketBatchConnect{nullptr};
-    decltype(&::RaSocketDeinit) RaSocketDeinit{nullptr};
-    decltype(&::RaSocketInit) RaSocketInit{nullptr};
-    decltype(&::RaSocketListenStart) RaSocketListenStart{nullptr};
-    decltype(&::RaSocketListenStop) RaSocketListenStop{nullptr};
-    decltype(&::RaSocketRecv) RaSocketRecv{nullptr};
-    decltype(&::RaSocketSend) RaSocketSend{nullptr};
-    decltype(&::RaSocketWhiteListAdd) RaSocketWhiteListAdd{nullptr};
-    decltype(&::RaSocketWhiteListDel) RaSocketWhiteListDel{nullptr};
-    decltype(&::TsdCapabilityGet) TsdCapabilityGet{nullptr};
-    decltype(&::TsdCloseNetService) TsdCloseNetService{nullptr};
-    decltype(&::TsdOpenNetService) TsdOpenNetService{nullptr};
+    int (*RaAiQpCreate)(void*, QpExtAttrs*, AiQpInfo*, void**){nullptr};
+    int (*RaDeinit)(RaInitConfig*){nullptr};
+    int (*RaDeregisterMr)(const void*, void*){nullptr};
+    int (*RaGetIfaddrs)(RaGetIfattr*, InterfaceInfo*, unsigned int*){nullptr};
+    int (*RaGetIfnum)(RaGetIfattr*, unsigned int*){nullptr};
+    int (*RaGetQpStatus)(void*, int*){nullptr};
+    int (*RaGetSockets)(unsigned int, SocketInfoT*, unsigned int, unsigned int*){nullptr};
+    int (*RaInit)(RaInitConfig*){nullptr};
+    int (*RaMrDereg)(void*, MrInfoT*){nullptr};
+    int (*RaMrReg)(void*, MrInfoT*){nullptr};
+    int (*RaQpConnectAsync)(void*, const void*){nullptr};
+    int (*RaQpDestroy)(void*){nullptr};
+    int (*RaRdevDeinit)(void*, unsigned int){nullptr};
+    int (*RaRdevGetHandle)(unsigned int, void**){nullptr};
+    int (*RaRdevInitV2)(RdevInitInfo, rdev, void**){nullptr};
+    int (*RaRegisterMr)(const void*, MrInfoT*, void**){nullptr};
+    int (*RaSetQpAttrQos)(void*, QosAttr*){nullptr};
+    int (*RaSocketBatchAbort)(SocketConnectInfoT*, unsigned int){nullptr};
+    int (*RaSocketBatchClose)(SocketCloseInfoT*, unsigned int){nullptr};
+    int (*RaSocketBatchConnect)(SocketConnectInfoT*, unsigned int){nullptr};
+    int (*RaSocketDeinit)(void*){nullptr};
+    int (*RaSocketInit)(int, rdev, void**){nullptr};
+    int (*RaSocketListenStart)(SocketListenInfoT*, unsigned int){nullptr};
+    int (*RaSocketListenStop)(SocketListenInfoT*, unsigned int){nullptr};
+    int (*RaSocketRecv)(const void*, void*, unsigned long long, unsigned long long*){nullptr};
+    int (*RaSocketSend)(const void*, const void*, unsigned long long, unsigned long long*){nullptr};
+    int (*RaSocketWhiteListAdd)(void*, SocketWlistInfoT*, unsigned int){nullptr};
+    int (*RaSocketWhiteListDel)(void*, SocketWlistInfoT*, unsigned int){nullptr};
+    uint32_t (*TsdCapabilityGet)(uint32_t, int32_t, uint64_t){nullptr};
+    uint32_t (*TsdCloseNetService)(uint32_t){nullptr};
+    uint32_t (*TsdOpenNetService)(uint32_t, const NetServiceOpenArgs*){nullptr};
 
     HccpApi()
     {

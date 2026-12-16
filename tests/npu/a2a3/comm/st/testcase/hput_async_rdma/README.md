@@ -4,7 +4,7 @@
 
 ## 构建与运行
 
-配置 CANN、MPI 和 GoogleTest，安装 libibverbs 开发头文件。Host 用例还需要与运行库匹配的 HCCP 头文件，以及 Lite 的 `rdma_lite.h` 和 `rdma_lite_common.h`。CMake 会自动查找。若使用外部 HCOMM 源码提供的头文件，可将 `PTO_HCCP_INCLUDE_DIR` 指向其中包含 `hccp.h` 的目录。[测试环境](../../../../../../README.md)
+配置 CANN、MPI 和 GoogleTest。[测试环境](../../../../../../README.md)
 
 从仓库根目录运行。Atlas A2 和 A3 共用 `-v a3`，`-rb indie` 在构建时选择板载 RoCE。
 

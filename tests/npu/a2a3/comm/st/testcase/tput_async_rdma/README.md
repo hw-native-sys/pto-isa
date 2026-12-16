@@ -4,7 +4,7 @@
 
 ## 构建与运行
 
-按测试环境说明配置 CANN、MPI 和 GoogleTest，并安装 libibverbs 开发头文件。CMake 会在 CANN 的 `include`、`pkg_inc` 和标准包含目录中查找 HCCP 头文件。若安装包未随 `libra.so` 提供这些头文件，可使用匹配版本的 HCOMM 源码，将 `PTO_HCCP_INCLUDE_DIR` 设为其中包含 `hccp.h` 的目录。[测试环境](../../../../../../README.md)
+配置 CANN、MPI 和 GoogleTest。[测试环境](../../../../../../README.md)
 
 在仓库根目录运行所需的 ST。Atlas A2 和 A3 共用 `-v a3` 入口。默认自动发现各 rank 所选设备的 RoCE IPv4 地址并建链。需要指定地址时，可将 `PTO_ROCE_IPS` 按 MPI rank 顺序填写。[引擎支持表](../../../../../../../docs/zh/isa/comm/README.md#dmaengine)
 
