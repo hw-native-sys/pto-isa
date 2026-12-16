@@ -36,13 +36,13 @@ PTO_INTERNAL uint64_t getSubAIVOffset()
 }
 
 // allocate fifo slot entry for global data
-template <typename Pipe, typename GlobalData, TileSplitAxis Split>
+template <
+    typename Pipe, typename GlobalData, TileSplitAxis Split, std::enable_if_t<is_global_data_v<GlobalData>, int> = 0>
 PTO_INTERNAL void TALLOC_IMPL(Pipe& pipe, GlobalData& gmTensor)
 {
     static_assert(
         Pipe::is_c2v_gm || Pipe::is_v2c_gm || Pipe::is_both_gm,
         "Fix: TALLOC with GlobalTensor is only supported by GM FIFO directions on A5.");
-    static_assert(is_global_data_v<GlobalData>, "Fix: GlobalTensor must satisfy is_global_data_v<GlobalData>.");
 
     // 1. Cross-Core: Wait for space
     bool isAllocate = pipe.prod.getAllocateStatus() && Pipe::shouldWaitFree(pipe.prod.tileIndex);
@@ -69,6 +69,30 @@ PTO_INTERNAL void TALLOC_IMPL(Pipe& pipe, GlobalData& gmTensor)
     // 3. Increment tile index
     pipe.prod.tileIndex++;
     TASSIGN_IMPL(gmTensor, reinterpret_cast<typename GlobalData::DType*>(entryBase));
+}
+
+template <typename Pipe, typename SlotTile, TileSplitAxis Split, std::enable_if_t<is_tile_data_v<SlotTile>, int> = 0>
+PTO_INTERNAL void TALLOC_IMPL(Pipe& pipe, SlotTile& tile)
+{
+    static_assert(
+        Pipe::template isLocalSlot<SlotTile>, "TALLOC requires a Vec slot on DIR_C2V or a Mat slot on DIR_V2C.");
+    static_assert(SlotTile::StorageBytes <= Pipe::RingFiFo::SLOT_SIZE, "The tile must fit in one TPipe slot.");
+    Pipe::template checkLocalSlotSplit<Split>();
+    if (pipe.prod.getAllocateStatus() && Pipe::shouldWaitFree(pipe.prod.tileIndex)) {
+        pipe.prod.template allocate<Split>();
+    }
+
+    // Split C2V uses the same UB address on each AIV. Split V2C writers
+    // share the whole L1 tile and each write their own region within it.
+    const uint64_t slotBase = Pipe::is_c2v_ub ? pipe.fifo.C2V_CONSUMER_BUF : pipe.fifo.V2C_CONSUMER_BUF;
+    const uint64_t slotOffset =
+        static_cast<uint64_t>(pipe.prod.tileIndex % Pipe::RingFiFo::SLOT_NUM) * Pipe::RingFiFo::SLOT_SIZE;
+    const int entryOffset = pipe.prod.entryOffset;
+    PTO_ASSERT(
+        entryOffset >= 0 && static_cast<uint64_t>(entryOffset) <= Pipe::RingFiFo::SLOT_SIZE - SlotTile::StorageBytes,
+        "The tile and entry offset must fit in one TPipe slot.");
+    TASSIGN_IMPL(tile, slotBase + slotOffset + entryOffset);
+    ++pipe.prod.tileIndex;
 }
 
 } // namespace pto

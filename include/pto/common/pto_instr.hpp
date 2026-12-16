@@ -1,5 +1,5 @@
 /**
-Copyright (c) 2025 Huawei Technologies Co., Ltd.
+Copyright (c) 2026 Huawei Technologies Co., Ltd.
 This program is free software, you can redistribute it and/or modify it under the terms and conditions of
 CANN Open Software License Agreement Version 2.0 (the "License").
 Please refer to the License for details. You may not use this file except in compliance with the License.
@@ -3233,6 +3233,18 @@ PTO_INST RecordEvent TALLOC(Pipe& pipe, GlobalData& gmTensor, WaitEvents&... eve
     TALLOC_IMPL<Pipe, GlobalData, Split>(pipe, gmTensor);
     return {};
 }
+
+#if defined(PTO_NPU_ARCH_A5) || defined(PTO_NPU_ARCH_A6) || defined(PTO_NPU_ARCH_A6R2)
+template <
+    typename Pipe, typename SlotTile, TileSplitAxis Split, std::enable_if_t<is_tile_data_v<SlotTile>, int> = 0,
+    typename... WaitEvents>
+PTO_INST RecordEvent TALLOC(Pipe& pipe, SlotTile& tile, WaitEvents&... events)
+{
+    detail::PtoWaitEvents(events...);
+    TALLOC_IMPL<Pipe, SlotTile, Split>(pipe, tile);
+    return {};
+}
+#endif
 
 template <
     typename Pipe, typename GlobalData, TileSplitAxis Split, std::enable_if_t<is_global_data_v<GlobalData>, int> = 0,
