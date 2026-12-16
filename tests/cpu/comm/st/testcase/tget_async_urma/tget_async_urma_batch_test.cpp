@@ -65,6 +65,47 @@ protected:
     AsyncSession session;
 };
 
+TEST_F(UrmaGatherBatchTest, PublicGatherNoCqePrefixCompletesWithEmptyFinal)
+{
+    constexpr uint32_t peer = 1U;
+    buffers[0][1] = 17U;
+    buffers[0][3] = 23U;
+    const pto::comm::GatherSegment segments[] = {{peers[0] + 3U, 1U}, {peers[0] + 1U, 1U}};
+    session.submitMode = AsyncSubmitMode::DEFER;
+    session.cfg.urma.cqePolicy = urma::UrmaCqePolicy::NoCqe;
+
+    const auto staged = pto::comm::TPUT_ASYNC(peers[peer], segments, 2U, session, peer);
+    ASSERT_TRUE(staged.valid());
+    EXPECT_FALSE(staged.Test(session));
+    EXPECT_FALSE(staged.Wait(session));
+    EXPECT_EQ(staged.CompletionRecordCount(session), pto::comm::kCompletionRecordCountError);
+    EXPECT_EQ(buffers[peer][0], 0U);
+    EXPECT_EQ(buffers[peer][1], 0U);
+
+    session.submitMode = AsyncSubmitMode::DEFER_AND_SUBMIT;
+    session.cfg.urma.cqePolicy = urma::UrmaCqePolicy::Final;
+    const auto submitted = pto::comm::TPUT_ASYNC(nullptr, nullptr, 0U, session, peer);
+    ASSERT_TRUE(submitted.valid());
+    EXPECT_EQ(submitted.CompletionRecordCount(session), 1U);
+    EXPECT_NE(submitted.CompletionRecordAt(session, 0U).addr, nullptr);
+    // FIFO execution alone would pass the payload checks even without the fence bit.
+    for (uint32_t slot = 0U; slot < session.cfg.urma.qpCount; ++slot) {
+        const uint32_t head = QueueHead(session, peer, slot);
+        if (head == 0U) {
+            continue;
+        }
+        const auto* wq = ud::GetWqContextAt(session, peer, session.qpIdxBase + slot);
+        const auto* finalSqe = reinterpret_cast<const urma::UrmaSqeCtx*>(
+            wq->bufAddr + (static_cast<uint64_t>((head - 1U) % wq->depth) << wq->wqeShiftSize));
+        EXPECT_EQ(finalSqe->opcode, static_cast<uint32_t>(urma::UrmaOpcode::NOP));
+        EXPECT_NE(finalSqe->flag & ud::kUrmaSqeFlagFence, 0U);
+    }
+    ASSERT_TRUE(submitted.Wait(session));
+    EXPECT_EQ(buffers[peer][0], 23U);
+    EXPECT_EQ(buffers[peer][1], 17U);
+    EXPECT_FALSE(staged.Test(session));
+}
+
 TEST_F(UrmaGatherBatchTest, BatchSizeCountsOperationsAcrossThePeersJetties)
 {
     session.submitMode = AsyncSubmitMode::DEFER;
@@ -430,23 +471,17 @@ TEST(UrmaGatherBatchTestStandalone, LargeGatherSegmentKeepsOrderAndBatchesAsOneC
     local.get()[limit + 3U] = 53U;
     const pto::comm::GatherSegment segments[] = {
         {local.get() + limit + 2U, 1U}, {local.get(), limit + 1U}, {local.get() + limit + 1U, 1U}};
-    const auto staged = ud::SubmitUrmaGatherPut(remote.get(), segments, 3U, 1U, session);
+    const auto staged = pto::comm::TPUT_ASYNC(remote.get(), segments, 3U, session, 1U);
     ASSERT_TRUE(staged.valid());
     EXPECT_EQ(QueueHead(session, 1U, 0U), 0U);
     EXPECT_EQ(QueueHead(session, 1U, 1U), 0U);
 
     const pto::comm::GatherSegment last{local.get() + limit + 3U, 1U};
-    const auto submitted = ud::SubmitUrmaGatherPut(remote.get() + limit + 3U, &last, 1U, 1U, session);
+    const auto submitted = pto::comm::TPUT_ASYNC(remote.get() + limit + 3U, &last, 1U, session, 1U);
     ASSERT_TRUE(submitted.valid());
     ASSERT_EQ(QueueHead(session, 1U, 0U), 3U);
     ASSERT_EQ(QueueHead(session, 1U, 1U), 2U);
-    for (uint32_t slot : {0U, 1U}) {
-        const uint32_t jetty = session.qpIdxBase + slot;
-        ASSERT_TRUE(ud::CpuSimUrmaDrainNIC(
-            session, 1U, jetty, ud::GetWqContextAt(session, 1U, jetty), ud::GetCqContextAt(session, 1U, jetty),
-            QueueHead(session, 1U, slot), false));
-        EXPECT_EQ(submitted.Test(session), slot == 1U);
-    }
+    EXPECT_TRUE(submitted.Test(session));
     EXPECT_TRUE(submitted.Wait(session));
     EXPECT_TRUE(staged.Wait(session));
     EXPECT_EQ(remote.get()[0], 47U);

@@ -14,15 +14,15 @@ See LICENSE in the root of the software repository for the full text of the Lice
 #ifdef PTO_URMA_SUPPORTED
 
 #include <type_traits>
+#ifdef __CPU_SIM
+#include <cstring>
+#endif
 
 #include "pto/common/debug.h"
 #include "pto/comm/comm_types.hpp"
 #include "pto/comm/async_common/async_types.hpp"
 #include "pto/comm/async/urma/urma_types.hpp"
 #include "pto/comm/async/urma/urma_sqe_words.hpp"
-#ifdef __CPU_SIM
-#include "securec.h"
-#endif
 
 namespace pto {
 namespace comm {
@@ -343,9 +343,14 @@ AICORE inline uint64_t CpuSimUrmaRemoteRemaining(
 
 AICORE inline bool CpuSimUrmaCopy(void* dst, const void* src, uint32_t bytes, uint64_t available)
 {
-    // Bound the secure copy to the requested bytes after checking the independent window.
-    return bytes == 0U ||
-           (bytes <= available && dst != nullptr && src != nullptr && memcpy_s(dst, bytes, src, bytes) == EOK);
+    if (bytes == 0U) {
+        return true;
+    }
+    if (bytes > available || dst == nullptr || src == nullptr) {
+        return false;
+    }
+    std::memmove(dst, src, bytes);
+    return true;
 }
 
 AICORE inline uint32_t CpuSimUrmaExecuteWriteSqe(
