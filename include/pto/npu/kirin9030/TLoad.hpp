@@ -235,7 +235,7 @@ PTO_INTERNAL void TLOAD_TILE_IMPL(TileData& dst, GlobalData& src)
 }
 
 template <typename Op, typename TileData, typename GlobalData>
-__tf__ PTO_INTERNAL void TLoad5HD(
+__tf__ PTO_INTERNAL void TLoad5HDKirin(
     typename TileData::TileDType __out__ dst, typename GlobalData::DType __in__* src, int srcShape0, int srcShape1,
     int srcShape2, int srcShape3, int64_t gStride0, int64_t gStride1, int64_t gStride2, int64_t gStride3,
     int64_t gStride4, int dstShape0, int dstShape1, int dstShape2, int dstShape3)
@@ -291,7 +291,7 @@ PTO_INTERNAL void TLOAD_CONVTILE_IMPL(DstTile& dst, SrcGlobal& src)
 {
     CheckConvTileData<DstTile, SrcGlobal>(dst, src);
     if constexpr (SrcGlobal::layout == pto::Layout::NC1HWC0) { // layout is [N,C1,H,W,C0]
-        TLoad5HD<Kirin9030LoadOp, DstTile, SrcGlobal>(
+        TLoad5HDKirin<Kirin9030LoadOp, DstTile, SrcGlobal>(
             dst.data(), src.data(), src.GetShape(0), src.GetShape(1), src.GetShape(2), src.GetShape(3),
             src.GetStride(0), src.GetStride(1), src.GetStride(2), src.GetStride(3), src.GetStride(4), dst.GetShape(0),
             dst.GetShape(1), dst.GetShape(2), dst.GetShape(3));
@@ -302,7 +302,7 @@ PTO_INTERNAL void TLOAD_CONVTILE_IMPL(DstTile& dst, SrcGlobal& src)
                 src.GetShape(4), src.GetStride(0), src.GetStride(1), src.GetStride(2), src.GetStride(3),
                 src.GetStride(4), dst.GetShape(0), dst.GetShape(1), dst.GetShape(2), dst.GetShape(3));
         } else { // layout is [C1,H,W,N,C0]
-            TLoad5HD<Kirin9030LoadOp, DstTile, SrcGlobal>(
+            TLoad5HDKirin<Kirin9030LoadOp, DstTile, SrcGlobal>(
                 dst.data(), src.data(), src.GetShape(0), src.GetShape(1), src.GetShape(2), src.GetShape(3),
                 src.GetStride(0), src.GetStride(1), src.GetStride(2), src.GetStride(3), src.GetStride(4),
                 dst.GetShape(0), dst.GetShape(1), dst.GetShape(2), dst.GetShape(3));

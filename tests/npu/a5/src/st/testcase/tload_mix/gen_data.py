@@ -171,7 +171,7 @@ def ncdhw_to_ndc1hw1hw0c0(ncdhw_tensor: np.ndarray, c0: int = 16) -> np.ndarray:
     return padded_hw.reshape(n, d, c1, load_hw // 16, 16, c0)
 
 
-def ncdhw_to_c1dhw_n16_16_c0(ncdhw_tensor: np.ndarray, c0: int = 16) -> np.ndarray:
+def ncdhw_to_dc1hw_n16_16_c0(ncdhw_tensor: np.ndarray, c0: int = 16) -> np.ndarray:
     if ncdhw_tensor.ndim != 5:
         raise ValueError(f"The input must be a 5-dimensional NCDHW tensor, current dim: {ncdhw_tensor.ndim}")
     if (c0 & (c0 - 1)) != 0 and c0 != 1:
@@ -184,7 +184,7 @@ def ncdhw_to_c1dhw_n16_16_c0(ncdhw_tensor: np.ndarray, c0: int = 16) -> np.ndarr
     # Pad C to multiple of c0
     c_pad = ((c_ori + c0 - 1) // c0) * c0
     c1 = c_pad // c0
-    c1dhw = c1 * d * h * w
+    dc1hw = c1 * d * h * w
 
     pad_width = ((0, n_pad - n_ori), (0, c_pad - c_ori), (0, 0), (0, 0), (0, 0))
     ncdhw_padded = np.pad(ncdhw_tensor, pad_width, mode="constant", constant_values=0)
@@ -195,10 +195,10 @@ def ncdhw_to_c1dhw_n16_16_c0(ncdhw_tensor: np.ndarray, c0: int = 16) -> np.ndarr
     # Reshape N dimension to (N/16, 16, C1, C0, D, H, W)
     n16_c1c0dhw = nc1c0dhw.reshape(n_div_16, 16, c1, c0, d, h, w)
 
-    # Transpose: (n_div_16, 16, c1, c0, d, h, w) -> (c1, d, h, w, n_div_16, 16, c0)
-    transposed = np.transpose(n16_c1c0dhw, axes=(2, 4, 5, 6, 0, 1, 3))
-    # Reshape to [C1DHW, N/16, 16, C0]
-    final_tensor = transposed.reshape(c1dhw, n_div_16, 16, c0)
+    # Transpose: (n_div_16, 16, c1, c0, d, h, w) -> (DC1HW, n_div_16, 16, c0)
+    transposed = np.transpose(n16_c1c0dhw, axes=(4, 2, 5, 6, 0, 1, 3))
+    # Reshape to [DC1HW, N/16, 16, C0]
+    final_tensor = transposed.reshape(dc1hw, n_div_16, 16, c0)
     return final_tensor
 
 
@@ -406,16 +406,16 @@ def gen_golden_data(case_name, param):
         h = whole_shape3
         w = whole_shape4
 
-        c1_d_h_w = param.basem
+        d_c1_h_w = param.basem
         n_16 = param.basek
         # Generate random input data
         x1_gm = np.random.randint(1, 5, size=(n, c, d, h, w)).astype(src_type)
         
         # Create golden NCDHW tensor from the input
-        golden_nchw = np.zeros(shape=(n_16 * 16, c1_d_h_w * c0_size // (src_h * src_w), src_h, src_w), dtype=src_type)
+        golden_nchw = np.zeros(shape=(n_16 * 16, d_c1_h_w * c0_size // (src_h * src_w), src_h, src_w), dtype=src_type)
         golden_ncdhw = x1_gm[0:src_n, 0:src_c, 0:src_d, 0:src_h, 0:src_w]
-        # Convert to FZ3D format: [C1DHW, N/16, 16, C0]
-        golden = ncdhw_to_c1dhw_n16_16_c0(golden_ncdhw, c0=c0_size)
+        # Convert to FZ3D format: [DC1HW, N/16, 16, C0]
+        golden = ncdhw_to_dc1hw_n16_16_c0(golden_ncdhw, c0=c0_size)
 
     x2_gm = np.random.randint(1, 5, [M, K]).astype(src_type)
     if param.load_type == DataFormat['ND2NZ'].value:
@@ -590,7 +590,7 @@ if __name__ == "__main__":
         "TLOADMIXTest.NCDHW2NDC1HWC0_float_1_5_1_25_31_2_25_7_112_31",
         "TLOADMIXTest.NCDHW2NDC1HWC0_float_2_2_1_43_43_3_19_2_155_180",
 
-        "TLOADMIXTest.NCDHW2FZ3D_int8_t_48_95_2_5_5_50_111_4_5_5_150_3", # [srcN srcC srcD_srcH srcW N C D H W C1DHW N/16]
+        "TLOADMIXTest.NCDHW2FZ3D_int8_t_48_95_2_5_5_50_111_4_5_5_150_3", # [srcN srcC srcD_srcH srcW N C D H W DC1HW N/16]
         "TLOADMIXTest.NCDHW2FZ3D_int8_t_32_58_2_7_7_63_127_2_7_7_196_2", # src_c <= C1*C0
         "TLOADMIXTest.NCDHW2FZ3D_bfloat16_48_111_2_3_3_110_112_2_3_3_126_3",
         "TLOADMIXTest.NCDHW2FZ3D_bfloat16_32_48_3_3_3_70_50_4_3_3_81_2",
@@ -713,7 +713,7 @@ if __name__ == "__main__":
         TloadParams(np.float16, 10, 2, 8, 16, 2, 256, 128, 2, 100, 7, 1, 1, DataFormat["NCDHW2NDC1HWC0"].value),
         TloadParams(np.float32, 1, 5, 1, 25, 31, 2, 25, 7, 112, 31, 1, 1, DataFormat["NCDHW2NDC1HWC0"].value),
         TloadParams(np.float32, 2, 2, 1, 43, 43, 3, 19, 2, 155, 180, 1, 1, DataFormat["NCDHW2NDC1HWC0"].value),
-        # srcN srcC srcD, srcH srcW N C D H W C1DHW N/16
+        # srcN srcC srcD, srcH srcW N C D H W DC1HW N/16
         TloadParams(np.int8, 48, 95, 2, 5, 5, 50, 111, 4, 5, 5, 150, 3, DataFormat["NCDHW2FZ3D"].value),
         TloadParams(np.int8, 32, 58, 2, 7, 7, 63, 127, 2, 7, 7, 196, 2, DataFormat["NCDHW2FZ3D"].value),
         TloadParams(np.float16, 48, 111, 2, 3, 3, 110, 112, 2, 3, 3, 126, 3, DataFormat["NCDHW2FZ3D"].value),

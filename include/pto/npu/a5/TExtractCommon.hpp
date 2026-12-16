@@ -862,10 +862,11 @@ PTO_INTERNAL void TExtractToAConvUnaligned(
     SetRepeat<SetFmatrixMode::FMATRIX_A_AUTO>(0, 1, 0, DstTileData::Rows / FRACTAL_NZ_ROW, 0);
     SetPadding<SetFmatrixMode::FMATRIX_A_AUTO, typename DstTileData::DType>(typename DstTileData::DType{0});
 
-    const auto alignedRow = CeilDivision(dst.GetValidRow(), FRACTAL_NZ_ROW) * FRACTAL_NZ_ROW;
-    const auto alignedCol = CeilDivision(dst.GetValidCol(), c0Size) * c0Size;
-    const auto stepM = isTranspose ? alignedCol : alignedRow;
-    const auto stepK = isTranspose ? alignedRow : alignedCol;
+    const auto validRow = dst.GetValidRow();
+    const auto validCol = dst.GetValidCol();
+
+    const auto stepM = isTranspose ? validCol : validRow;
+    const auto stepK = isTranspose ? validRow : validCol;
     const auto srcCol = src.GetShape(1) * src.GetShape(4);
     TImg2colToA<DstTileData, SrcTileData, SetFmatrixMode::FMATRIX_A_AUTO>(
         dst.data(), src.data(), stepM, stepK, indexRow, indexCol, 1, 1, 1, 1, 1, 1, isTranspose, srcCol);

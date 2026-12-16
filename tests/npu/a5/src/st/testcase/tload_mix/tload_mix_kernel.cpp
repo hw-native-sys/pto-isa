@@ -647,19 +647,19 @@ AICORE inline void runTLOAD_MIX_NCDHW(__gm__ T __out__* out, __gm__ T __in__* sr
     out = dstGlobal.data();
 }
 
-// [N,C,D,H,W]->[C1DHW,N/16,16,C0] [srcN,srcC,srcD,srcH,srcW,N,C,D,H,W,C1DHW,N/16]
+// [N,C,D,H,W]->[DC1HW,N/16,16,C0] [srcN,srcC,srcD,srcH,srcW,N,C,D,H,W,DC1HW,N/16]
 template <
-    typename T, int srcN, int srcC, int srcD, int srcH, int srcW, int N, int C, int D, int H, int W, int dstC1DHW,
+    typename T, int srcN, int srcC, int srcD, int srcH, int srcW, int N, int C, int D, int H, int W, int dstDC1HW,
     int dstN16>
 AICORE inline void runTLOAD_MIX_NCDHW2FZ3D(__gm__ T __out__* out, __gm__ T __in__* src)
 {
     constexpr int dstC0 = BLOCK_BYTE_SIZE / sizeof(T);
     constexpr int gStride[5] = {C * D * H * W, D * H * W, H * W, W, 1};
     constexpr int blockSize = BLOCK_BYTE_SIZE / sizeof(T);
-    constexpr int bufferSize = dstC1DHW * dstN16 * 16 * dstC0 * sizeof(T);
-    constexpr int validRow = dstC1DHW * dstN16 * 16;
+    constexpr int bufferSize = dstDC1HW * dstN16 * 16 * dstC0 * sizeof(T);
+    constexpr int validRow = dstDC1HW * dstN16 * 16;
     constexpr int validCol = dstC0;
-    constexpr int Rows = dstC1DHW * dstN16 * 16;
+    constexpr int Rows = dstDC1HW * dstN16 * 16;
     constexpr int Cols = (dstC0 + blockSize - 1) / blockSize * blockSize;
 
     // [[N,C,D,H,W]]
@@ -668,7 +668,7 @@ AICORE inline void runTLOAD_MIX_NCDHW2FZ3D(__gm__ T __out__* out, __gm__ T __in_
     using GlobalDataIn = GlobalTensor<T, ShapeDim5, StridDim5, Layout::NCDHW>;
 
     using TileData =
-        ConvTile<TileType::Mat, T, bufferSize, Layout::FRACTAL_Z_3D, pto::ConvTileShape<dstC1DHW, dstN16, 16, dstC0>>;
+        ConvTile<TileType::Mat, T, bufferSize, Layout::FRACTAL_Z_3D, pto::ConvTileShape<dstDC1HW, dstN16, 16, dstC0>>;
     TileData srcTile;
 
     TASSIGN(srcTile, 0x0);
@@ -741,7 +741,7 @@ __global__ AICORE void TLOAD_MIX_KERNEL(__gm__ uint8_t* out, __gm__ uint8_t* src
         runTLOAD_MIX_NCDHW<T, N1, N2, N3, N4, N5, WN1, WN2, WN3, WN4, WN5>(
             reinterpret_cast<__gm__ T*>(out), reinterpret_cast<__gm__ T*>(src0));
     } else if constexpr (format == 13) {
-        // [srcN,srcC,srcD,srcH,srcW,N,C,D,H,W,C1DHW,N/16]
+        // [srcN,srcC,srcD,srcH,srcW,N,C,D,H,W,DC1HW,N/16]
         runTLOAD_MIX_NCDHW2FZ3D<T, N1, N2, N3, N4, N5, WN1, WN2, WN3, WN4, WN5, BASEM, BASEK>(
             reinterpret_cast<__gm__ T*>(out), reinterpret_cast<__gm__ T*>(src0));
     } else if constexpr (format == 14) {
