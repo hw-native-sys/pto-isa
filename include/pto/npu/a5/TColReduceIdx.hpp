@@ -71,7 +71,9 @@ PTO_INTERNAL void TColReduceIdxCheck(
 
     static_assert(TileDataOutIdx::Loc == pto::TileType::Vec, "Fix: TCOLREDUCEIDX DstIdx TileType must be Vec Tile!");
 
-    static_assert(TileDataIn::SFractal == SLayout::NoneBox, "Fix: TCOLREDUCEIDX only support Nd or Dn fractal Tile");
+    static_assert(
+        TileDataIn::isRowMajor && TileDataIn::SFractal == SLayout::NoneBox,
+        "Fix: TCOLARGMAX/TCOLARGMIN src must use BLayout::RowMajor and SLayout::NoneBox on A5");
 
     static_assert(
         TileDataOutIdx::isRowMajor && TileDataOutIdx::SFractal == SLayout::NoneBox,
