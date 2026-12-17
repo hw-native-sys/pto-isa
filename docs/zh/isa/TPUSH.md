@@ -26,8 +26,6 @@ A5 NPU 的 `TPipe` 控制通路支持 V2C 的 OR/AND 谓词归约与 C2V 标量�
 
 本指令支持显式指定 `TileSplitAxis`、显式指定subblock ID、参数反转且不指定 `Split` 的TileData重载，以及 `GlobalData` 和 `TConfig` 重载。
 
-在 A5、A6 和 A6R2 NPU 上，`TPUSH` 还可[提交由 `TALLOC` 预留的本地槽位](#本地槽位提交)。
-
 ## 操作语义
 
 对于TileData流程：
@@ -44,26 +42,6 @@ A5 NPU 的 `TPipe` 控制通路支持 V2C 的 OR/AND 谓词归约与 C2V 标量�
 4. `TFREE(Pipe&, GlobalData&)` 释放由 `TPOP(Pipe&, GlobalData&)` 返回的FIFO槽位视图，通知生产者该槽位空间已空闲。
 
 对于 `TConfig` 重载 `TPUSH<Pipe, TileProd, TConfig>(pipe, tile)`，`TConfig` 模板参数用于配置fixpipe转换和布局。NPU后端将其应用于L0C->GM/UB路径，CPU_SIM则将转换结果写入主机FIFO槽位。
-
-### 本地 C2V 累加器的 unit flag
-
-在 A5、A6 和 A6R2 上，普通的 `TPUSH<Pipe, AccTile, Split>` 在 `DIR_C2V` 或 `DIR_BOTH` 的本地 C2V 路径中预留 UB 槽位，通过 FIXP 写入数据，并发出数据就绪信号。
-
-搬出默认使用 `STPhase::Unspecified`。设置 `EN_UNIT_FLAG = true` 后，搬出使用 `STPhase::Final`。仅当每次推送都是相应 L0C 单元的最后一次搬出，且覆盖的单元与生产者通过 `AccPhase::Final` 标记就绪的单元完全一致时，才可启用该选项。最后一次搬出释放这些 L0C 单元。消费者在最后一次读取后调用 `TFREE` 释放 UB 槽位。累加和存储阶段见 [TMOV](TMOV.md)。
-
-- `TILE_NO_SPLIT` 使用 `SingleModeVec0` 将累加器数据搬至 AIV0。在 A5 上，设置 `IsNoSplit = true`。A6 和 A6R2 仅支持 `TILE_NO_SPLIT`。
-- 在 A5 上，`TILE_UP_DOWN` 通过一次 `DualModeSplitM` 搬运分别写入两个 AIV，并向两者发出就绪信号。设置 `IsNoSplit = false`。启用 unit flag 时，累加器的行数必须为偶数，其有效行数须在编译时等于总行数（`AccTile::ValidRow == AccTile::Rows`），元素须为 32 位。有效列数可在运行时设置。
-- 启用 `EN_UNIT_FLAG = true` 时，此路径在编译时拒绝 `TILE_LEFT_RIGHT`。
-
-使用 `TConfig` 重载时，由 `TConfig::Phase` 指定阶段。使用预留的本地槽位时，在写入槽位的 FIXP 指令上指定阶段。CPU_SIM 模拟 FIFO 搬运，不模拟硬件 unit flag。
-
-### 本地槽位提交
-
-本地槽位提交仅支持手动模式。`TPUSH<Pipe, SlotTile, Split>(pipe, slot)` 用于发布 `DIR_C2V` 的 `Vec` 槽位，或 `DIR_V2C` 的 `Mat` 槽位。通过 `PIPE_FIX`（C2V）或 `PIPE_MTE3`（V2C）发出写入操作后，将 `TALLOC` 绑定的视图传给 `TPUSH`。与 GM 槽位提交一样，此调用即使在设置 `setRecordStatus(false)` 后也会发出数据就绪信号，且不会复制数据或再次递增索引。参见 [TALLOC](TALLOC.md)。
-
-按 FIFO 顺序将每次分配恰好提交一次。C2V 切分模式下，Cube 在发出写入所有参与 AIV 的操作后提交一次。V2C 切分模式下，每个参与的 AIV 写入并提交各自的部分一次。不切分时，向量侧仅 AIV0 参与。
-
-消费者侧的 `TPOP` 和 `TFREE` 在 C2V 方向使用 `PIPE_V` 同步，在 V2C 方向使用 `PIPE_MTE1` 同步。若由其他流水线读取槽位，需在读取前后分别同步。例如，C2V 消费者直接对 UB 视图调用 `TSTORE` 时，需在 `TPOP` 后执行 `PIPE_V → PIPE_MTE3` 同步，并在 `TFREE` 前执行 `PIPE_MTE3 → PIPE_V` 同步。
 
 ### A6R2 MaxTrack（C2V Acc→UB）
 
@@ -110,30 +88,7 @@ template <uint8_t FlagID, uint8_t DirType, uint32_t SlotSize, uint32_t SlotNum,
 struct TPipe;
 ```
 
-## 数据 FIFO 的释放信用
-
-在 A5、A6 和 A6R2 上，`TPipe` 的完整声明在 `CtrlConfig` 后包含参数 `SyncPeriod_`。
-
-```cpp
-template <uint8_t FlagID, uint8_t DirType, uint32_t SlotSize, uint32_t SlotNum,
-          uint32_t LocalSlotNum = 2, bool IsNoSplit = false, bool EN_UNIT_FLAG = false,
-          typename CtrlConfig = CtrlPipeConfig<CtrlMergeMode::OR,
-              IsNoSplit ? VecCubeRatio::V1C1_VEC0 : VecCubeRatio::V2C1_VECS>,
-          uint32_t SyncPeriod_ = 0>
-struct TPipe;
-```
-
-`SyncPeriod_` 指定每个释放信用对应的已消费槽位数。`0` 选择默认值。深度为 1 或 2 时，默认周期为 `SlotNum`，深度更大时为 `SlotNum / 2`。显式周期范围为 `1` 到 `SlotNum`。周期为 `1` 时，每释放一个槽位就发出一个信用。
-
-采用默认同步设置时，前 `SlotNum` 次分配使用空槽位。生产者首次回绕到槽位 0 时等待释放信用，之后每组 `Pipe::SyncPeriod` 个槽位等待一次。生产者析构时仅等待完整分组中尚未收回的信用。空管道无需等待。例如，深度为 2 的管道处理三个槽位，周期为 2 时析构无需等待，周期为 1 时析构等待两个信用。
-
-最后一组不足一个周期时不发出信用。新管道复用这些槽位的存储空间或同步标志前，须与消费者同步，确保消费者已读完这些槽位。
-
-控制 FIFO 仅允许将 `SyncPeriod_` 设为 `0` 或 `1`，两种设置均按消息释放信用。
-
 ## 约束
-
-[本地槽位提交](#本地槽位提交)时，C2V 使用 `Vec` 视图，V2C 使用 `Mat` 视图。下列 TileData 生产者约束适用于由 `TPUSH` 搬运数据的情况。
 
 - **TileData类型生产者**：
     - `TileProd::Loc` 必须是 `TileType::Acc`、`TileType::Vec` 或 `TileType::Ctrl`。

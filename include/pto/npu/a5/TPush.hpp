@@ -26,8 +26,7 @@ template <
     uint8_t FlagID, uint8_t DirType, uint32_t SlotSize, uint32_t SlotNum, uint32_t LocalSlotNum = 2,
     bool IsNoSplit = false, bool EN_UNIT_FLAG = false,
     typename CtrlConfig =
-        CtrlPipeConfig<CtrlMergeMode::OR, IsNoSplit ? VecCubeRatio::V1C1_VEC0 : VecCubeRatio::V2C1_VECS>,
-    uint32_t SyncPeriod_ = 0>
+        CtrlPipeConfig<CtrlMergeMode::OR, IsNoSplit ? VecCubeRatio::V1C1_VEC0 : VecCubeRatio::V2C1_VECS>>
 struct TPipe {
     static constexpr bool is_v2c_ctrl = (DirType == Direction::DIR_V2C_CTRL);
     static constexpr bool is_c2v_ctrl = (DirType == Direction::DIR_C2V_CTRL);
@@ -40,8 +39,7 @@ struct TPipe {
     static constexpr bool is_c2v_gm = (DIR_TYPE == Direction::DIR_C2V_GM);   // 5
     static constexpr bool is_v2c_gm = (DIR_TYPE == Direction::DIR_V2C_GM);   // 6
     static constexpr bool is_both_gm = (DIR_TYPE == Direction::DIR_BOTH_GM); // 7
-    static_assert(!is_ctrl_pipe || SyncPeriod_ <= 1, "Control FIFOs use a fixed per-message credit period.");
-    using FreeCredit = TPipeFreeCredit<SlotNum, SyncPeriod_>;
+    using FreeCredit = TPipeFreeCredit<SlotNum>;
     static constexpr uint32_t SyncPeriod = is_ctrl_pipe ? 1 : FreeCredit::SyncPeriod;
     static constexpr uint8_t FlagIDPlusOne = FlagID + 1;
     static constexpr uint8_t FlagIDPlusTwo = FlagID + 2;
@@ -127,21 +125,6 @@ struct TPipe {
     // RingFiFo
     // -------------------------------------------------------------------------
     using RingFiFo = RingFIFO<is_ctrl_pipe ? CTRL_SLOT_BYTES : SlotSize, SlotNum, LocalSlotNum>;
-
-    template <typename SlotTile>
-    static constexpr bool isLocalSlot =
-        (is_c2v_ub && SlotTile::Loc == TileType::Vec) || (is_v2c_mat && SlotTile::Loc == TileType::Mat);
-
-    template <TileSplitAxis Split>
-    PTO_INTERNAL static void checkLocalSlotSplit()
-    {
-        CheckSplitMode<Split>();
-#if !defined(PTO_NPU_ARCH_A6) && !defined(PTO_NPU_ARCH_A6R2)
-        static_assert(
-            IsNoSplit == (Split == TileSplitAxis::TILE_NO_SPLIT),
-            "Local slot split mode must match the TPipe IsNoSplit setting for credit drain.");
-#endif
-    }
 
     PTO_INTERNAL static bool shouldWaitFree(uint32_t tileIndex)
     {
@@ -326,10 +309,6 @@ struct TPipe {
         template <typename TileProd, TileSplitAxis Split>
         PTO_INTERNAL void pushAcc2VecFiFo(RingFiFo& fifo, TileProd& tile)
         {
-            static_assert(
-                !EN_UNIT_FLAG || Split == TileSplitAxis::TILE_NO_SPLIT || Split == TileSplitAxis::TILE_UP_DOWN,
-                "Unit-flag local C2V requires no split or an up-down split.");
-            constexpr STPhase phase = EN_UNIT_FLAG ? STPhase::Final : STPhase::Unspecified;
             using T = typename TileProd::DType;
             constexpr int ProdM = TileProd::Rows;
             constexpr int ProdN = TileProd::Cols;
@@ -345,11 +324,8 @@ struct TPipe {
             TASSIGN(vecTile, (uint64_t)(fifo.C2V_CONSUMER_BUF + entryBase + entryOffset));
 
             if constexpr (Split == TileSplitAxis::TILE_NO_SPLIT) {
-                TMOV_IMPL<TileCons, TileProd, AccToVecMode::SingleModeVec0, ReluPreMode::NoRelu, phase>(vecTile, tile);
+                TMOV_IMPL<TileCons, TileProd, AccToVecMode::SingleModeVec0>(vecTile, tile);
             } else if constexpr (Split == TileSplitAxis::TILE_UP_DOWN) {
-                static_assert(
-                    !EN_UNIT_FLAG || TileProd::ValidRow == ProdM,
-                    "Unit-flag C2V up-down split requires static full height.");
                 static_assert(
                     (ProdM % 2 == 0) && (sizeof(T) == 4),
                     "Fix: For C2V(L0C-> UB), only support up-down split with ProdM being multiple of 2 due "
@@ -360,7 +336,7 @@ struct TPipe {
                     "and sizeof(T) to be 4 bytes due to hardware requirements. "
                     "tile.GetValidRow()=%u, sizeof(T)=%u bytes.",
                     static_cast<unsigned>(tile.GetValidRow()), static_cast<unsigned>(sizeof(T)));
-                TMOV_IMPL<TileCons, TileProd, AccToVecMode::DualModeSplitM, ReluPreMode::NoRelu, phase>(vecTile, tile);
+                TMOV_IMPL<TileCons, TileProd, AccToVecMode::DualModeSplitM>(vecTile, tile);
             } else if constexpr (Split == TileSplitAxis::TILE_LEFT_RIGHT) {
                 static_assert(
                     (ProdN % 32 == 0) && (sizeof(T) == 4),
@@ -651,70 +627,10 @@ struct TPipe {
             }
         }
 
-        PTO_INTERNAL void waitCtrl() const
-        {
-            if constexpr (CtrlConfig::EnableForward) {
-                if constexpr (is_c2v_ctrl) {
-#ifdef PTO_COMPILE_VEC
-                    if (activeVector()) {
-                        wait_intra_block(PIPE_S, FlagID);
-                    }
-#endif
-                } else {
-                    cubeFlags<false, FlagID>();
-                }
-            }
-        }
-
-        PTO_INTERNAL void freeCtrl() const
-        {
-            if constexpr (CtrlConfig::EnableBackward) {
-                if constexpr (is_c2v_ctrl) {
-#ifdef PTO_COMPILE_VEC
-                    if (activeVector()) {
-                        set_intra_block(PIPE_S, FlagID + 1);
-                    }
-#endif
-                } else {
-                    cubeFlags<true, FlagID + 1>();
-                }
-            }
-        }
-
+        PTO_INTERNAL void waitCtrl() const;
+        PTO_INTERNAL void freeCtrl() const;
         template <typename TileCons>
-        PTO_INTERNAL bool popCtrl(RingFiFo& fifo, TileCons& tile)
-        {
-            static_assert(TileCons::Loc == TileType::Ctrl, "Control FIFO requires a Ctrl consumer.");
-            static_assert(
-                std::is_same_v<typename TileCons::DType, uint32_t>, "Control FIFO payload type must be uint32_t.");
-            const uint32_t base = is_c2v_ctrl ? fifo.C2V_CONSUMER_BUF : fifo.V2C_CONSUMER_BUF;
-            const uint64_t address = base + (tileIndex % SlotNum) * CTRL_SLOT_BYTES + entryOffset;
-            if constexpr (is_c2v_ctrl) {
-#ifdef PTO_COMPILE_VEC
-                if (activeVector()) {
-                    tile.data() = *reinterpret_cast<volatile __ssbuf__ uint32_t*>(address);
-                }
-#endif
-            } else {
-#ifdef PTO_COMPILE_CUBE
-                uint32_t value = *reinterpret_cast<volatile __ssbuf__ uint32_t*>(address);
-                if constexpr (ActiveAIV0 && ActiveAIV1) {
-                    const uint32_t other = *reinterpret_cast<volatile __ssbuf__ uint32_t*>(address + sizeof(uint32_t));
-                    if constexpr (CtrlConfig::MergeMode == CtrlMergeMode::OR) {
-                        value = (value != 0) || (other != 0);
-                    } else {
-                        value = (value != 0) && (other != 0);
-                    }
-                }
-                if constexpr (CtrlConfig::MergeMode != CtrlMergeMode::NONE) {
-                    value = value != 0;
-                }
-                tile.data() = value;
-#endif
-            }
-            // Scalar consumers release each popped message with TFREE.
-            return false;
-        }
+        PTO_INTERNAL bool popCtrl(RingFiFo& fifo, TileCons& tile);
 
         /**
          * wait: Block until data is ready
@@ -965,46 +881,55 @@ struct TPipe {
     }
 };
 
-template <typename Pipe, typename SlotTile, typename = void>
-inline constexpr bool isLocalPipeSlot = false;
-
-template <typename Pipe, typename SlotTile>
-inline constexpr bool isLocalPipeSlot<Pipe, SlotTile, std::void_t<decltype(Pipe::template isLocalSlot<SlotTile>)>> =
-    Pipe::template isLocalSlot<SlotTile>;
-
-// An ordinary push reserves, writes, and publishes a slot. A view from TALLOC only needs publication.
-template <typename Pipe, typename TileProd, TileSplitAxis Split, bool ExplicitSubBlock>
-PTO_INTERNAL void pushTileToPipe(Pipe& pipe, TileProd& tile, int32_t subBlockId)
+/**
+ * TPUSH: Push Tile to FIFO
+ * * Flow:
+ * 1. [Alloc]   Check GM space (Cross-Core)
+ * 2. [Store]   Write data to GM
+ * 3. [Commit]  Signal Consumer (Cross-Core)
+ */
+template <typename Pipe, typename TileProd, TileSplitAxis Split, std::enable_if_t<is_tile_data_v<TileProd>, int> = 0>
+PTO_INTERNAL void TPUSH_IMPL(Pipe& pipe, TileProd& tile)
 {
-    if constexpr (isLocalPipeSlot<Pipe, TileProd>) {
-        // TALLOC already waited for the slot and advanced the cursor.
-        Pipe::template checkLocalSlotSplit<Split>();
-        pipe.prod.template record<Split>();
+    // 1. Cross-Core: Wait for space
+    bool isAllocate = pipe.prod.getAllocateStatus() && Pipe::shouldWaitFree(pipe.prod.tileIndex);
+    if (isAllocate) {
+        pipe.prod.template allocate<Split>();
+    }
+
+    // 2. Address Calculation
+    if constexpr (Split == TileSplitAxis::TILE_NO_SPLIT) {
+        pipe.prod.template push<TileProd, Split>(pipe.fifo, tile, 0);
     } else {
-        if (pipe.prod.getAllocateStatus() && Pipe::shouldWaitFree(pipe.prod.tileIndex)) {
-            pipe.prod.template allocate<Split>();
-        }
-        if constexpr (!ExplicitSubBlock && Split != TileSplitAxis::TILE_NO_SPLIT) {
-            subBlockId = get_subblockid();
-        }
-        pipe.prod.template push<TileProd, Split>(pipe.fifo, tile, subBlockId);
-        ++pipe.prod.tileIndex;
-        if (pipe.prod.getRecordStatus()) {
-            pipe.prod.template record<Split>();
-        }
+        pipe.prod.template push<TileProd, Split>(pipe.fifo, tile, get_subblockid());
+    }
+    pipe.prod.tileIndex++;
+
+    // 3. Cross-Core: Commit & Signal
+    bool isRecord = pipe.prod.getRecordStatus();
+    if (isRecord) {
+        pipe.prod.template record<Split>();
     }
 }
 
 template <typename Pipe, typename TileProd, TileSplitAxis Split>
 PTO_INTERNAL void TPUSH_IMPL(Pipe& pipe, TileProd& tile, int32_t subBlockId)
 {
-    pushTileToPipe<Pipe, TileProd, Split, true>(pipe, tile, subBlockId);
-}
+    // 1. Cross-Core: Wait for space
+    bool isAllocate = pipe.prod.getAllocateStatus() && Pipe::shouldWaitFree(pipe.prod.tileIndex);
+    if (isAllocate) {
+        pipe.prod.template allocate<Split>();
+    }
 
-template <typename Pipe, typename TileProd, TileSplitAxis Split, std::enable_if_t<is_tile_data_v<TileProd>, int> = 0>
-PTO_INTERNAL void TPUSH_IMPL(Pipe& pipe, TileProd& tile)
-{
-    pushTileToPipe<Pipe, TileProd, Split, false>(pipe, tile, 0);
+    // 2. Address Calculation
+    pipe.prod.template push<TileProd, Split>(pipe.fifo, tile, subBlockId);
+    pipe.prod.tileIndex++;
+
+    // 3. Cross-Core: Commit & Signal
+    bool isRecord = pipe.prod.getRecordStatus();
+    if (isRecord) {
+        pipe.prod.template record<Split>();
+    }
 }
 
 // TPUSH interface when push data from GM FIFO

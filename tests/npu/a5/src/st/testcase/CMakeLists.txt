@@ -281,7 +281,6 @@ set(OPT_IN_TESTCASES
 # Device-side async L2 prefetch: correctness + focused perf comparison
 tprefetch_async
 tquant_dn
-tpipe_period
 )
 
 if (AUTO_MODE)
@@ -365,8 +364,7 @@ if (AUTO_MODE)
   # TPREFETCH_ASYNC relies on manual-mode Tile::data() returning a raw __ubuf__
   # pointer. In auto mode the CCE tile_size type system prevents this cast, and
   # auto-mode scheduling makes manual prefetch unnecessary.
-  # TPipe slot views also require manual addressing via Tile::data().
-  list(REMOVE_ITEM OPT_IN_TESTCASES tprefetch_async tpipe_period)
+  list(REMOVE_ITEM OPT_IN_TESTCASES tprefetch_async)
 endif()
 
 if((TEST_CASE IN_LIST ALL_TESTCASES) OR (TEST_CASE IN_LIST OPT_IN_TESTCASES) OR (TEST_CASE STREQUAL "all"))

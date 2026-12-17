@@ -22,8 +22,6 @@
 
 `TALLOC` 用于 `GlobalData` 切分接口。它允许生产者获取当前FIFO槽位地址，使用 `TSTORE` 等普通内存指令向该槽位写入数据，然后通过 `TPUSH(Pipe&, GlobalData&)` 提交该槽位。
 
-在 A5、A6 和 A6R2 NPU 上，`TALLOC` 还可绑定 UB 或 L1 中的[本地槽位视图](#本地槽位视图)。
-
 ## 操作语义
 
 对于GlobalData流程：
@@ -41,17 +39,6 @@
 
 `TALLOC` 不写入任何数据，也不会通知消费者。生产者必须先写入槽位内容，然后再调用 `TPUSH(Pipe&, GlobalData&)`。
 
-### 本地槽位视图
-
-本地槽位视图仅支持手动模式。`TALLOC<Pipe, SlotTile, Split>(pipe, slot)` 在需要时等待空闲槽位信用，绑定 tile 视图，并将生产者索引递增一次。槽内偏移量 `entryOffset` 必须非负，且 `entryOffset + SlotTile::StorageBytes`（含布局填充）不得超过 `SlotSize`。若两端需要绑定同一视图，请通过 `pipe.prod.setEntryOffset` 和 `pipe.cons.setEntryOffset` 设置相同的字节偏移量。
-
-- `DIR_C2V` 使用 `TileType::Vec` 视图访问消费者 UB 槽位。切分模式下，每个参与的 AIV 在相同的本地地址拥有各自的槽位。Cube 生产者通过 FIX 流水线向每个 AIV 写入对应部分。
-- `DIR_V2C` 使用 `TileType::Mat` 视图访问整个共享 L1 槽位。切分模式下，每个参与的 AIV 通过 `TINSERT` 等 MTE3 搬运指令写入各自互不重叠的区域。
-
-管道两端的所有操作应使用相同的 `Split`。在 A5 上，`TILE_NO_SPLIT` 要求 `IsNoSplit = true`，切分模式要求 `IsNoSplit = false`。不切分时，向量侧仅 AIV0 参与。写入后，按 FIFO 顺序对每次分配调用一次 `TPUSH`。消费者的同步要求见[本地槽位提交](TPUSH.md#本地槽位提交)。
-
-生产者通过多次搬运组装槽位，或为每次 FIXP 写入分别指定阶段时，可使用本地槽位预留与提交接口。普通的本地 C2V 累加器 `TPUSH` 自行完成预留、搬运和提交。参见 [本地 C2V 累加器的 unit flag](TPUSH.md#本地-c2v-累加器的-unit-flag)。
-
 ## C++ Intrinsic
 
 声明位置：`include/pto/common/pto_instr.hpp`：
@@ -60,10 +47,6 @@
 template <typename Pipe, typename GlobalData, TileSplitAxis Split,
           std::enable_if_t<is_global_data_v<GlobalData>, int> = 0, typename... WaitEvents>
 PTO_INST RecordEvent TALLOC(Pipe &pipe, GlobalData &gmTensor, WaitEvents &... events);
-
-template <typename Pipe, typename SlotTile, TileSplitAxis Split,
-          std::enable_if_t<is_tile_data_v<SlotTile>, int> = 0, typename... WaitEvents>
-PTO_INST RecordEvent TALLOC(Pipe &pipe, SlotTile &tile, WaitEvents &... events);
 ```
 
 `Pipe` 通常是 `include/pto/npu/a2a3/TPush.hpp` 或 `include/pto/npu/a5/TPush.hpp` 中声明的 `TPipe`：
@@ -93,7 +76,6 @@ struct TPipe;
     - `SlotSize` 必须足够容纳一个逻辑FIFO条目。
     - `SlotNum >= 1`。
     - `Pipe::SyncPeriod` 由 `SlotNum` 派生：`(SlotNum <= 2) ? SlotNum : SlotNum / 2`。
-    - 在 A5、A6 和 A6R2 上，此公式给出默认周期。可通过 [`SyncPeriod_` 模板参数](TPUSH.md#数据-fifo-的释放信用)指定其他周期。
 - **切分行为**：
     - `TileSplitAxis::TILE_NO_SPLIT`：不应用子向量偏移。
     - `TileSplitAxis::TILE_UP_DOWN`：向量子块映射到上下两个行半区。

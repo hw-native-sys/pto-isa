@@ -202,13 +202,12 @@ PTO_INTERNAL constexpr void CheckSplitMode()
 }
 
 // Free-credit cadence shared by TPUSH waits, TFREE notifications, and the TPipe destructor.
-// The first SlotNum pushes find empty slots and do not wait. A credit represents one
-// group of SyncPeriod consumed slots. The first group must fit in the startup window.
-template <uint32_t SlotNum, uint32_t SyncPeriod_ = 0>
+// The first SlotNum pushes find empty slots and do not wait. kInitialFreeCredits stays 0:
+// posting SyncPeriod constructor credits on top of that window lets a depth-2 split C2V
+template <uint32_t SlotNum>
 struct TPipeFreeCredit {
     static_assert(SlotNum >= 1, "Fix: TPipe requires SlotNum >= 1.");
-    static_assert(SyncPeriod_ <= SlotNum, "TPipe free-credit period must fit within its depth.");
-    static constexpr uint32_t SyncPeriod = SyncPeriod_ != 0 ? SyncPeriod_ : ((SlotNum <= 2) ? SlotNum : SlotNum / 2);
+    static constexpr uint32_t SyncPeriod = (SlotNum <= 2) ? SlotNum : SlotNum / 2;
     static constexpr uint32_t kInitialFreeCredits = 0;
 
     // Wait on the push that reuses slot 0, then every SyncPeriod pushes after that.
