@@ -900,37 +900,37 @@ template <int32_t tilingKey>
 void launchTIMG2COL(uint8_t* out, uint8_t* src0, uint8_t* src1, void* stream)
 {
     if constexpr (tilingKey == 1) {
-        launchTIMG2COL_1<<<1, nullptr, stream>>>(out, src0, src1);
+        launchTIMG2COL_1<<<1, 0, stream>>>(out, src0, src1);
     } else if constexpr (tilingKey == 2) {
-        launchTIMG2COL_2<<<1, nullptr, stream>>>(out, src0, src1);
+        launchTIMG2COL_2<<<1, 0, stream>>>(out, src0, src1);
     } else if constexpr (tilingKey == 3) {
-        launchTIMG2COL_3<<<1, nullptr, stream>>>(out, src0, src1);
+        launchTIMG2COL_3<<<1, 0, stream>>>(out, src0, src1);
     } else if constexpr (tilingKey == 4) {
-        launchTIMG2COL_4<<<1, nullptr, stream>>>(out, src0, src1);
+        launchTIMG2COL_4<<<1, 0, stream>>>(out, src0, src1);
     } else if constexpr (tilingKey == 5) {
-        launchTIMG2COL_5<<<1, nullptr, stream>>>(out, src0, src1);
+        launchTIMG2COL_5<<<1, 0, stream>>>(out, src0, src1);
     } else if constexpr (tilingKey == 6) {
-        launchTIMG2COL_6<<<1, nullptr, stream>>>(out, src0, src1);
+        launchTIMG2COL_6<<<1, 0, stream>>>(out, src0, src1);
     } else if constexpr (tilingKey == 7) {
-        launchTIMG2COL_7<<<1, nullptr, stream>>>(out, src0, src1);
+        launchTIMG2COL_7<<<1, 0, stream>>>(out, src0, src1);
     } else if constexpr (tilingKey == 8) {
-        launchTIMG2COL_8<<<1, nullptr, stream>>>(out, src0, src1);
+        launchTIMG2COL_8<<<1, 0, stream>>>(out, src0, src1);
     } else if constexpr (tilingKey == 9) {
-        launchTIMG2COL_9<<<1, nullptr, stream>>>(out, src0, src1);
+        launchTIMG2COL_9<<<1, 0, stream>>>(out, src0, src1);
     } else if constexpr (tilingKey == 10) {
-        launchTIMG2COL_10<<<1, nullptr, stream>>>(out, src0, src1);
+        launchTIMG2COL_10<<<1, 0, stream>>>(out, src0, src1);
     } else if constexpr (tilingKey == 11) {
-        launchTIMG2COL_11<<<1, nullptr, stream>>>(out, src0, src1);
+        launchTIMG2COL_11<<<1, 0, stream>>>(out, src0, src1);
     } else if constexpr (tilingKey == 12) {
-        launchTIMG2COL_12<<<1, nullptr, stream>>>(out, src0, src1);
+        launchTIMG2COL_12<<<1, 0, stream>>>(out, src0, src1);
     } else if constexpr (tilingKey == 13) {
-        launchTIMG2COL_13<<<1, nullptr, stream>>>(out, src0, src1);
+        launchTIMG2COL_13<<<1, 0, stream>>>(out, src0, src1);
     } else if constexpr (tilingKey == 14) {
-        launchTIMG2COL_14<<<1, nullptr, stream>>>(out, src0, src1);
+        launchTIMG2COL_14<<<1, 0, stream>>>(out, src0, src1);
     } else if constexpr (tilingKey == 15) {
-        launchTIMG2COL_15<<<1, nullptr, stream>>>(out, src0, src1);
+        launchTIMG2COL_15<<<1, 0, stream>>>(out, src0, src1);
     } else if constexpr (tilingKey == 16) {
-        launchTIMG2COL_16<<<1, nullptr, stream>>>(out, src0, src1);
+        launchTIMG2COL_16<<<1, 0, stream>>>(out, src0, src1);
     }
 }
 

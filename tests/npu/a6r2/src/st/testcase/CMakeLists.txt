@@ -166,6 +166,7 @@ set(ALL_TESTCASES
     tmatmul
     tmatmul_mx
     tmatmul_acc
+    timg2col
 )
 
 if (AUTO_MODE)

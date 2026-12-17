@@ -213,9 +213,9 @@ enum class Layout {
     NDC1HWC0,
     NDC1HW1HW0C0, // [N, D, C1, HW/16, 16, C0]
     NCDHW,
-    FRACTAL_Z,
+    FRACTAL_Z, // [C1HW, N/16, 16, C0]
     FRACTAL_Z_S16S8,
-    FRACTAL_Z_3D,
+    FRACTAL_Z_3D, // [DC1HW, N/16, 16, C0]
     MAX,
 };
 

@@ -712,258 +712,6 @@ PTO_INTERNAL void TLOAD_TILE_IMPL(TileData& dst, GlobalData& src)
     }
 }
 
-template <typename Op, typename TileData, typename GlobalData>
-__tf__ PTO_INTERNAL void TLoadNHWC(
-    typename TileData::TileDType __out__ dst, typename GlobalData::DType __in__* src, int srcShape0, int srcShape1,
-    int srcShape2, int srcShape3, int srcShape4, int64_t gStride0, int64_t gStride1, int64_t gStride2, int64_t gStride3,
-    int64_t gStride4, int dstShape0, int dstShape1, int dstShape2, int dstShape3)
-{
-#if defined(PTO_COMPILE_CUBE)
-    __cbuf__ typename TileData::DType* dstAddr = (__cbuf__ typename TileData::DType*)__cce_get_tile_ptr(dst);
-    typename GlobalData::DType* srcAddr = src;
-
-    constexpr uint32_t c0ElemCount = C0_SIZE_BYTE / sizeof(typename TileData::DType);
-    typename GlobalData::DType* srcAddrP = srcAddr;
-    __cbuf__ typename TileData::DType* dstAddrP = dstAddr;
-    __cbuf__ typename TileData::DType* dstAddrO = dstAddr;
-
-    // ConvTile layout is [N,C1,H,W,C0] = [dstShape0, dstShape1, dstShape2, dstShape3, c0ElemCount]
-    // GlobalTensor layout is [1,N,H,W,C] = [1, srcShape1, srcShape2, srcShape3, srcShape4]
-    PTO_ASSERT(
-        srcShape1 == dstShape0 && srcShape2 == dstShape2 && srcShape3 == dstShape3,
-        "Fix: src layout is [1,N,H,W,C],dst layout [N,C1,H,W,C0], srcShape and dstShape should be the same! "
-        "srcN=%d, dstN=%d, srcH=%d, dstH=%d, srcW=%d, dstW=%d.",
-        srcShape1, dstShape0, srcShape2, dstShape2, srcShape3, dstShape3);
-    PTO_ASSERT(
-        srcShape4 <= dstShape1 * c0ElemCount,
-        "Fix: src layout is [1,N,H,W,C],dst layout [N,C1,H,W,C0], srcC should be <= dstC1 * dstC0! srcC=%d, "
-        "dstC1=%d, dstC0=%u.",
-        srcShape4, dstShape1, c0ElemCount);
-
-    uint16_t ndNum = srcShape2;  // srcH is ndNum
-    uint16_t nValue = srcShape3; // srcW is nValue
-    uint32_t dValue = srcShape4; // srcC is dValue
-
-    uint64_t loop1SrcStride = GetByteSize<typename TileData::DType>(gStride3); // unit Byte
-    uint64_t loop4SrcStride = GetByteSize<typename TileData::DType>(gStride2); // unit Byte
-    constexpr uint16_t loop2DstStride = 1;
-    uint16_t loop3DstStride = dstShape2 * dstShape3;                   // unit is 32B
-    uint16_t loop4DstStride = dstShape3;                               // dstW
-    uint64_t mte2NzPara = static_cast<uint64_t>(loop4DstStride) << 48; // MTE2_NZ_PARA[63:48]
-    mte2NzPara |= static_cast<uint64_t>(loop3DstStride) << 32;         // MTE2_NZ_PARA[47:32]
-    mte2NzPara |= static_cast<uint64_t>(loop2DstStride) << 16;         // MTE2_NZ_PARA[31:16]
-    mte2NzPara |= static_cast<uint64_t>(ndNum);                        // MTE2_NZ_PARA[15:0]
-    set_mte2_nz_para(mte2NzPara);                                      // only set once
-
-    for (uint32_t i = 0; i < dstShape0; i++) { // use nd2nz
-        srcAddrP = src + i * gStride1;
-        dstAddrP = dstAddrO + i * dstShape1 * dstShape2 * dstShape3 * c0ElemCount;
-        Op::TLoadCubeInstr(dstAddrP, srcAddrP, loop1SrcStride, nValue, dValue, loop4SrcStride);
-    }
-#endif
-}
-
-template <typename Op, typename TileData, typename GlobalData>
-__tf__ PTO_INTERNAL void TLoadNCHW(
-    typename TileData::TileDType __out__ dst, typename GlobalData::DType __in__* src, int srcShape0, int srcShape1,
-    int srcShape2, int srcShape3, int srcShape4, int64_t gStride0, int64_t gStride1, int64_t gStride2, int64_t gStride3,
-    int64_t gStride4, int dstShape0, int dstShape1, int dstShape2, int dstShape3)
-{
-#if defined(PTO_COMPILE_CUBE)
-    __cbuf__ typename TileData::DType* dstAddr = (__cbuf__ typename TileData::DType*)__cce_get_tile_ptr(dst);
-
-    typename GlobalData::DType* srcAddrP = src;
-    __cbuf__ typename TileData::DType* dstAddrP = dstAddr;
-    __cbuf__ typename TileData::DType* dstAddrO = dstAddr;
-    constexpr uint32_t c0ElemCount = C0_SIZE_BYTE / sizeof(typename TileData::DType);
-
-    // ConvTile layout is [N,C1,H,W,C0] = [dstShape0, dstShape1, dstShape2, dstShape3, c0ElemCount]
-    // GlobalTensor layout is [1,N,C,H,W] = [1, srcShape1, srcShape2, srcShape3, srcShape4]
-    PTO_ASSERT(
-        srcShape1 == dstShape0 && srcShape3 == dstShape2 && srcShape4 == dstShape3,
-        "Fix: src layout is [1,N,C,H,W],dst layout [N,C1,H,W,C0], srcShape and dstShape should be the same! "
-        "srcN=%d, dstN=%d, srcH=%d, dstH=%d, srcW=%d, dstW=%d.",
-        srcShape1, dstShape0, srcShape3, dstShape2, srcShape4, dstShape3);
-    PTO_ASSERT(
-        srcShape2 <= dstShape1 * c0ElemCount,
-        "Fix: src layout is [1,N,C,H,W],dst layout [N,C1,H,W,C0], srcC should be <= dstC1 * dstC0! srcC=%d, "
-        "dstC1=%d, dstC0=%u.",
-        srcShape2, dstShape1, c0ElemCount);
-
-    uint16_t nValue = srcShape4; // srcW is nValue
-    uint32_t dValue = srcShape2; // srcC is dValue
-    uint64_t loop4SrcStride = 0;
-    uint64_t loop1SrcStride = GetByteSize<typename TileData::DType>(gStride2);
-    constexpr uint16_t loop2DstStride = 1;
-    uint16_t loop3DstStride = dstShape2 * dstShape3;                   // unit is 32B
-    uint16_t loop4DstStride = dstShape3;                               // dstW
-    uint64_t mte2NzPara = static_cast<uint64_t>(loop4DstStride) << 48; // MTE2_NZ_PARA[63:48]
-    mte2NzPara |= static_cast<uint64_t>(loop3DstStride) << 32;         // MTE2_NZ_PARA[47:32]
-    mte2NzPara |= static_cast<uint64_t>(loop2DstStride) << 16;         // MTE2_NZ_PARA[31:16]
-
-    if (dstShape3 == gStride3) {                // w direction all load
-        mte2NzPara |= static_cast<uint64_t>(1); // MTE2_NZ_PARA[15:0] dnNum = 1
-        set_mte2_nz_para(mte2NzPara);
-        nValue = srcShape4 * srcShape3;
-    } else if (dstShape3 < gStride3) {
-        mte2NzPara |= static_cast<uint64_t>(srcShape3); // MTE2_NZ_PARA[15:0] dnNum = srcH
-        set_mte2_nz_para(mte2NzPara);
-        loop4SrcStride = GetByteSize<typename TileData::DType>(gStride3);
-    }
-
-    for (uint32_t i = 0; i < dstShape0; i++) {
-        srcAddrP = src + i * gStride1;
-        dstAddrP = dstAddrO + i * dstShape1 * dstShape2 * dstShape3 * c0ElemCount;
-        Op::template TLoadCubeInstr<pto::Layout::DN>(
-            dstAddrP, srcAddrP, loop1SrcStride, nValue, dValue, loop4SrcStride);
-    }
-#endif
-}
-
-template <typename Op, typename TileData, typename GlobalData>
-__tf__ PTO_INTERNAL void TLoadNCHW2FractalZ(
-    typename TileData::TileDType __out__ dst, typename GlobalData::DType __in__* src, int srcShape0, int srcShape1,
-    int srcShape2, int srcShape3, int srcShape4, int64_t gStride0, int64_t gStride1, int64_t gStride2, int64_t gStride3,
-    int64_t gStride4, int dstShape0, int dstShape1, int dstShape2, int dstShape3)
-{
-#if defined(PTO_COMPILE_CUBE)
-    __cbuf__ typename TileData::DType* dstAddr = (__cbuf__ typename TileData::DType*)__cce_get_tile_ptr(dst);
-    typename GlobalData::DType* srcAddr = src;
-
-    constexpr uint32_t c0ElemCount = C0_SIZE_BYTE / sizeof(typename TileData::DType);
-    typename GlobalData::DType* srcAddrP = srcAddr;
-    __cbuf__ typename TileData::DType* dstAddrP = dstAddr;
-
-    // ConvTile layout is [C1HW,N/16,16,C0] = [dstShape0, dstShape1, dstShape2, dstShape3]
-    // GlobalTensor layout is [1,N,C,H,W] = [1, srcShape1, srcShape2, srcShape3, srcShape4]
-    PTO_ASSERT(
-        gStride2 == srcShape3 * srcShape4,
-        "Fix: src layout is [1,N,C,H,W],dst layout [N,C1,H,W,C0], H*W should be fully loaded, gStride2=%lu, "
-        "srcH=%d, srcW=%d.",
-        static_cast<unsigned long>(gStride2), srcShape3, srcShape4);
-
-    uint16_t dnNum = srcShape1;
-    uint16_t nValue = gStride2;  // H*W all load
-    uint32_t dValue = srcShape2; // srcC is dValue
-
-    uint32_t c1Size = CeilDivision(srcShape2, c0ElemCount);
-    uint32_t dstHW = dstShape0 / c1Size;
-
-    uint64_t loop1SrcStride = GetByteSize<typename TileData::DType>(gStride2); // global H*W, unit Byte
-    uint64_t loop4SrcStride = GetByteSize<typename TileData::DType>(gStride1); // global C*H*W, unit Byte
-    uint16_t loop2DstStride = dstShape1 * dstShape2;
-    uint16_t loop3DstStride = loop2DstStride * dstHW;                  // unit is 32B
-    constexpr uint16_t loop4DstStride = 1;                             // each c0 of contiguous dNnum save continuously
-    uint64_t mte2NzPara = static_cast<uint64_t>(loop4DstStride) << 48; // MTE2_NZ_PARA[63:48]
-    mte2NzPara |= static_cast<uint64_t>(loop3DstStride) << 32;         // MTE2_NZ_PARA[47:32]
-    mte2NzPara |= static_cast<uint64_t>(loop2DstStride) << 16;         // MTE2_NZ_PARA[31:16]
-    mte2NzPara |= static_cast<uint64_t>(dnNum);                        // MTE2_NZ_PARA[15:0]
-    set_mte2_nz_para(mte2NzPara);                                      // only set once
-
-    Op::template TLoadCubeInstr<pto::Layout::DN>(dstAddrP, srcAddrP, loop1SrcStride, nValue, dValue, loop4SrcStride);
-#endif
-}
-
-template <typename Op, typename TileData, typename GlobalData>
-__tf__ PTO_INTERNAL void TLoadNCDHW2NDC1HWC0(
-    typename TileData::TileDType __out__ dst, typename GlobalData::DType __in__* src, int srcShape0, int srcShape1,
-    int srcShape2, int srcShape3, int srcShape4, int64_t gStride0, int64_t gStride1, int64_t gStride2, int64_t gStride3,
-    int64_t gStride4, int dstShape0, int dstShape1, int dstShape2, int dstShape3, int dstShape4)
-{
-#if defined(PTO_COMPILE_CUBE)
-    __cbuf__ typename TileData::DType* dstAddr = (__cbuf__ typename TileData::DType*)__cce_get_tile_ptr(dst);
-    typename GlobalData::DType* srcAddr = src;
-
-    constexpr uint32_t c0ElemCount = C0_SIZE_BYTE / sizeof(typename TileData::DType);
-    typename GlobalData::DType* srcAddrP = srcAddr;
-    __cbuf__ typename TileData::DType* dstAddrP = dstAddr;
-    __cbuf__ typename TileData::DType* dstAddrO = dstAddr;
-
-    // ConvTile layout is [N,D,C1,H,W,C0] = [dstShape0, dstShape1, dstShape2, dstShape3, dstShape4, C0]
-    // GlobalTensor layout is [N,C,D,H,W] = [srcShape0, srcShape1, srcShape2, srcShape3, srcShape4]
-    PTO_ASSERT(
-        srcShape0 == dstShape0 && srcShape3 == dstShape3 && srcShape4 == dstShape4,
-        "Fix: src layout is [N,C,D,H,W],dst layout [N,D,C1,H,W,C0], srcShape and dstShape should be the same! "
-        "srcN=%d, dstN=%d, srcH=%d, dstH=%d, srcW=%d, dstW=%d.",
-        srcShape0, dstShape0, srcShape3, dstShape3, srcShape4, dstShape4);
-
-    uint16_t nValue = srcShape3 * srcShape4; // srcH*srcW is nValue
-    uint32_t dValue = srcShape1;             // srcC is dValue
-    uint64_t loop4SrcStride = 0;
-    uint64_t loop1SrcStride = GetByteSize<typename TileData::DType>(gStride1); // unit Byte
-    constexpr uint16_t loop2DstStride = 1;
-    uint16_t loop3DstStride = dstShape3 * dstShape4;                   // unit is 32B
-    uint16_t loop4DstStride = dstShape4;                               // dstW
-    uint64_t mte2NzPara = static_cast<uint64_t>(loop4DstStride) << 48; // MTE2_NZ_PARA[63:48]
-    mte2NzPara |= static_cast<uint64_t>(loop3DstStride) << 32;         // MTE2_NZ_PARA[47:32]
-    mte2NzPara |= static_cast<uint64_t>(loop2DstStride) << 16;         // MTE2_NZ_PARA[31:16]
-
-    if (dstShape4 == gStride3) {                // w direction all load
-        mte2NzPara |= static_cast<uint64_t>(1); // MTE2_NZ_PARA[15:0] dnNum = 1
-        set_mte2_nz_para(mte2NzPara);
-    } else if (dstShape4 < gStride3) {
-        nValue = srcShape4;
-        mte2NzPara |= static_cast<uint64_t>(srcShape3); // MTE2_NZ_PARA[15:0] dnNum = srcW
-        set_mte2_nz_para(mte2NzPara);
-        loop4SrcStride = GetByteSize<typename TileData::DType>(gStride3);
-    }
-
-    for (uint32_t i = 0; i < dstShape0; i++) {
-        srcAddr = src + i * gStride0;
-        dstAddr = dstAddrO + i * dstShape1 * dstShape2 * dstShape3 * dstShape4 * c0ElemCount;
-        for (uint32_t j = 0; j < srcShape2; j++) { // use dn2nz, inner iterations : srcD
-            srcAddrP = srcAddr + j * gStride2;
-            dstAddrP = dstAddr + j * dstShape2 * dstShape3 * dstShape4 * c0ElemCount;
-            Op::template TLoadCubeInstr<pto::Layout::DN>(
-                dstAddrP, srcAddrP, loop1SrcStride, nValue, dValue, loop4SrcStride);
-        }
-    }
-#endif
-}
-
-template <typename Op, typename TileData, typename GlobalData>
-__tf__ PTO_INTERNAL void TLoadNCDHW2FractalZ3D(
-    typename TileData::TileDType __out__ dst, typename GlobalData::DType __in__* src, int srcShape0, int srcShape1,
-    int srcShape2, int srcShape3, int srcShape4, int64_t gStride0, int64_t gStride1, int64_t gStride2, int64_t gStride3,
-    int64_t gStride4, int dstShape0, int dstShape1, int dstShape2, int dstShape3)
-{
-#if defined(PTO_COMPILE_CUBE)
-    __cbuf__ typename TileData::DType* dstAddr = (__cbuf__ typename TileData::DType*)__cce_get_tile_ptr(dst);
-    typename GlobalData::DType* srcAddr = src;
-
-    typename GlobalData::DType* srcAddrP = srcAddr;
-    __cbuf__ typename TileData::DType* dstAddrP = dstAddr;
-    constexpr uint32_t c0ElemCount = C0_SIZE_BYTE / sizeof(typename TileData::DType);
-    // ConvTile layout is [C1DHW,N/16,16,C0] = [dstShape0, dstShape1, dstShape2, dstShape3]
-    // GlobalTensor layout is [N,C,D,H,W] = [srcShape0, srcShape1, srcShape2, srcShape3, srcShape4]
-    PTO_ASSERT(
-        gStride2 == srcShape3 * srcShape4,
-        "Fix: src layout is [N,C,D,H,W],dst layout [N,C1,H,W,C0], H*W should be fully loaded, gStride2=%lu, "
-        "srcH=%d, srcW=%d.",
-        static_cast<unsigned long>(gStride2), srcShape3, srcShape4);
-
-    uint16_t dnNum = srcShape0;
-    uint16_t nValue = gStride2 * srcShape2;
-    uint32_t dValue = srcShape1; // srcC is dValue
-
-    uint32_t c1Size = CeilDivision(srcShape1, c0ElemCount);
-    uint32_t dstDHW = dstShape0 / c1Size;
-
-    constexpr uint16_t loop4DstStride = 1; // each c0 of contiguous dNnum save continuously
-    uint64_t loop1SrcStride = GetByteSize<typename TileData::DType>(gStride1); // global D*H*W, unit Byte
-    uint64_t loop4SrcStride = GetByteSize<typename TileData::DType>(gStride0); // global C*D*H*W, unit Byte
-    uint16_t loop2DstStride = dstShape1 * dstShape2;
-    uint16_t loop3DstStride = loop2DstStride * dstDHW;               // unit is 32B
-    uint64_t mte2Para = static_cast<uint64_t>(loop4DstStride) << 48; // MTE2_NZ_PARA[63:48]
-    mte2Para |= static_cast<uint64_t>(loop3DstStride) << 32;         // MTE2_NZ_PARA[47:32]
-    mte2Para |= static_cast<uint64_t>(loop2DstStride) << 16;         // MTE2_NZ_PARA[31:16]
-    mte2Para |= static_cast<uint64_t>(dnNum);                        // MTE2_NZ_PARA[15:0]
-    set_mte2_nz_para(mte2Para);                                      // only set once
-
-    Op::template TLoadCubeInstr<pto::Layout::DN>(dstAddrP, srcAddrP, loop1SrcStride, nValue, dValue, loop4SrcStride);
-#endif
-}
-
 template <typename TileData, typename GlobalData>
 PTO_INTERNAL void CheckConvTileData(TileData& dst, GlobalData& src)
 {
@@ -984,9 +732,11 @@ PTO_INTERNAL void CheckConvTileData(TileData& dst, GlobalData& src)
         (GlobalData::layout == pto::Layout::FRACTAL_Z && TileData::layout == pto::Layout::FRACTAL_Z) ||
         (GlobalData::layout == pto::Layout::NHWC && TileData::layout == pto::Layout::NC1HWC0) ||
         (GlobalData::layout == pto::Layout::NCHW && TileData::layout == pto::Layout::NC1HWC0) ||
+        (GlobalData::layout == pto::Layout::NCHW && TileData::layout == pto::Layout::NC1HW1HW0C0) ||
         (GlobalData::layout == pto::Layout::NCHW && TileData::layout == pto::Layout::FRACTAL_Z) ||
         (GlobalData::layout == pto::Layout::NCDHW && TileData::layout == pto::Layout::FRACTAL_Z_3D) ||
-        (GlobalData::layout == pto::Layout::NCDHW && TileData::layout == pto::Layout::NDC1HWC0);
+        (GlobalData::layout == pto::Layout::NCDHW && TileData::layout == pto::Layout::NDC1HWC0) ||
+        (GlobalData::layout == pto::Layout::NCDHW && TileData::layout == pto::Layout::NDC1HW1HW0C0);
     static_assert(isSameLayout == true, "Fix: Src layout must be NC1HWC0 or FRACTAL_Z or NHWC or NCHW or NCDHW!");
 }
 
@@ -1021,6 +771,12 @@ PTO_INTERNAL void TLOAD_CONVTILE_IMPL(TileData& dst, GlobalData& src)
         TLoadNCHW<A6LoadOp<l2Control>, TileData, GlobalData>(
             dst.data(), src.data(), src.GetShape(0), src.GetShape(1), src.GetShape(2), src.GetShape(3), src.GetShape(4),
             src.GetStride(0), src.GetStride(1), src.GetStride(2), src.GetStride(3), src.GetStride(4), dst.GetShape(0),
+            dst.GetShape(1), dst.GetShape(2), dst.GetShape(3), dst.GetStrideW(), dst.GetStrideH());
+    } else if constexpr (
+        GlobalData::layout == pto::Layout::NCHW && TileData::layout == pto::Layout::NC1HW1HW0C0) { // NCHW->NC1HW1HW0C0
+        TLoadNCHW2NC1HW1HW0C0<A6LoadOp<l2Control>, TileData, GlobalData>(
+            dst.data(), src.data(), src.GetShape(0), src.GetShape(1), src.GetShape(2), src.GetShape(3), src.GetShape(4),
+            src.GetStride(0), src.GetStride(1), src.GetStride(2), src.GetStride(3), src.GetStride(4), dst.GetShape(0),
             dst.GetShape(1), dst.GetShape(2), dst.GetShape(3));
     } else if constexpr (
         GlobalData::layout == pto::Layout::NCHW &&
@@ -1031,6 +787,11 @@ PTO_INTERNAL void TLOAD_CONVTILE_IMPL(TileData& dst, GlobalData& src)
             dst.GetShape(1), dst.GetShape(2), dst.GetShape(3));
     } else if constexpr (GlobalData::layout == pto::Layout::NCDHW && TileData::layout == pto::Layout::NDC1HWC0) {
         TLoadNCDHW2NDC1HWC0<A6LoadOp<l2Control>, TileData, GlobalData>(
+            dst.data(), src.data(), src.GetShape(0), src.GetShape(1), src.GetShape(2), src.GetShape(3), src.GetShape(4),
+            src.GetStride(0), src.GetStride(1), src.GetStride(2), src.GetStride(3), src.GetStride(4), dst.GetShape(0),
+            dst.GetShape(1), dst.GetShape(2), dst.GetShape(3), dst.GetShape(4), dst.GetStrideW(), dst.GetStrideH());
+    } else if constexpr (GlobalData::layout == pto::Layout::NCDHW && TileData::layout == pto::Layout::NDC1HW1HW0C0) {
+        TLoadNCDHW2NDC1HW1HW0C0<A6LoadOp<l2Control>, TileData, GlobalData>(
             dst.data(), src.data(), src.GetShape(0), src.GetShape(1), src.GetShape(2), src.GetShape(3), src.GetShape(4),
             src.GetStride(0), src.GetStride(1), src.GetStride(2), src.GetStride(3), src.GetStride(4), dst.GetShape(0),
             dst.GetShape(1), dst.GetShape(2), dst.GetShape(3), dst.GetShape(4));

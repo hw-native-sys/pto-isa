@@ -500,7 +500,7 @@ TEST_F(TLOADMIXTest, NCDHW2NDC1HWC0_float_2_2_1_43_43_3_19_2_155_180)
     TLOADMIXFUNC<float, 12, 2, 2, 1, 43, 43, 3, 19, 2, 155, 180, 1, 1>();
 }
 
-// 13. NCDHW -> Fractal_Z3D  srcN srcC srcD, srcH srcW N C D H W C1DHW N/16
+// 13. NCDHW -> Fractal_Z3D  srcN srcC srcD, srcH srcW N C D H W DC1HW N/16
 TEST_F(TLOADMIXTest, NCDHW2FZ3D_int8_t_48_95_2_5_5_50_111_4_5_5_150_3)
 {
     TLOADMIXFUNC<int8_t, 13, 48, 95, 2, 5, 5, 50, 111, 4, 5, 5, 150, 3>();
