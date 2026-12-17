@@ -244,7 +244,9 @@ INSTANTIATE_TCVT(float, hifloat8_wrapper)
 // ============================================================================
 // Test kernel to demonstrate saturation mode behavior
 // Tests saturation ON, OFF, and DEFAULT modes
-template <typename T, typename S, int kGRows_, int kGCols_, int kTRows_, int kTCols_>
+template <
+    typename T, typename S, int kGRows_, int kGCols_, int kTRows_, int kTCols_, int kValidRows_ = kTRows_,
+    int kValidCols_ = kTCols_>
 __global__ AICORE void runTCVTSaturationTest(
     __gm__ T* outSaturated, __gm__ T* outTruncated, __gm__ T* outDefault, __gm__ S* src)
 {
@@ -253,13 +255,21 @@ __global__ AICORE void runTCVTSaturationTest(
     using GlobalData_src = GlobalTensor<S, DynShapeDim4, DynStridDim4>;
     using GlobalData_dst = GlobalTensor<T, DynShapeDim4, DynStridDim4>;
 
-    using TileDataSrc = Tile<TileType::Vec, S, kTRows_, kTCols_, BLayout::RowMajor>;
-    using TileDataDst = Tile<TileType::Vec, T, kTRows_, kTCols_, BLayout::RowMajor>;
+    // Partial-valid shapes (kValidRows_/kValidCols_ != tile dims) force the 2D
+    // castData path, mirroring runTCVT's dynamic tile handling.
+    constexpr bool useDynamicTile = (kValidRows_ != kTRows_) || (kValidCols_ != kTCols_);
 
-    TileDataSrc srcTile;
-    TileDataDst dstTileSat;
-    TileDataDst dstTileTrunc;
-    TileDataDst dstTileDefault;
+    using TileDataSrc = std::conditional_t<
+        useDynamicTile, Tile<TileType::Vec, S, kTRows_, kTCols_, BLayout::RowMajor, -1, -1>,
+        Tile<TileType::Vec, S, kTRows_, kTCols_, BLayout::RowMajor>>;
+    using TileDataDst = std::conditional_t<
+        useDynamicTile, Tile<TileType::Vec, T, kTRows_, kTCols_, BLayout::RowMajor, -1, -1>,
+        Tile<TileType::Vec, T, kTRows_, kTCols_, BLayout::RowMajor>>;
+
+    auto srcTile = getTile<TileDataSrc, useDynamicTile>(kValidRows_, kValidCols_);
+    auto dstTileSat = getTile<TileDataDst, useDynamicTile>(kValidRows_, kValidCols_);
+    auto dstTileTrunc = getTile<TileDataDst, useDynamicTile>(kValidRows_, kValidCols_);
+    auto dstTileDefault = getTile<TileDataDst, useDynamicTile>(kValidRows_, kValidCols_);
 
     TASSIGN(srcTile, 0x0);
     TASSIGN(dstTileSat, 0x1000);
@@ -276,6 +286,16 @@ __global__ AICORE void runTCVTSaturationTest(
     set_flag(PIPE_MTE2, PIPE_V, EVENT_ID0);
     wait_flag(PIPE_MTE2, PIPE_V, EVENT_ID0);
 #endif
+
+    // Enter with the global CTRL saturation state set (CTRL[60]=1, CTRL[59]=0).
+    // FP8 float->float narrowing must saturate via the per-instruction #sat
+    // operand, not the global CTRL[59] state: SaturationCtrlTraits forces
+    // CTRL[60]=0 around FP8 conversions so #sat stays authoritative. Without it,
+    // a stale CTRL[60]=1 makes RS_ENABLE overflow to NaN instead of clamping
+    // (reviewer P2). This entry state makes the test fail if CTRL[60] is ever
+    // left set, so the FP8 #sat path can't silently regress.
+    set_ctrl(sbitset1(get_ctrl(), 60));
+    set_ctrl(sbitset0(get_ctrl(), 59));
 
     // Test 1: Saturation mode ON (default)
     // Out-of-range values clamp to [min, max]
@@ -311,7 +331,9 @@ __global__ AICORE void runTCVTSaturationTest(
 }
 
 // Launcher for saturation mode tests (including default mode)
-template <typename D, typename S, int kGRows_, int kGCols_, int kTRows_, int kTCols_>
+template <
+    typename D, typename S, int kGRows_, int kGCols_, int kTRows_, int kTCols_, int kValidRows_ = kTRows_,
+    int kValidCols_ = kTCols_>
 void launchTCVTSaturationTest(D* dstSaturated, D* dstTruncated, D* dstDefault, S* src, void* stream)
 {
     using DstType = std::conditional_t<
@@ -329,9 +351,10 @@ void launchTCVTSaturationTest(D* dstSaturated, D* dstTruncated, D* dstDefault, S
                 std::is_same_v<S, fp8_e5m2_wrapper>, float8_e5m2_t,
                 std::conditional_t<std::is_same_v<S, hifloat8_wrapper>, hifloat8_t, S>>>>;
 
-    runTCVTSaturationTest<DstType, SrcType, kGRows_, kGCols_, kTRows_, kTCols_><<<1, nullptr, stream>>>(
-        reinterpret_cast<DstType*>(dstSaturated), reinterpret_cast<DstType*>(dstTruncated),
-        reinterpret_cast<DstType*>(dstDefault), reinterpret_cast<SrcType*>(src));
+    runTCVTSaturationTest<DstType, SrcType, kGRows_, kGCols_, kTRows_, kTCols_, kValidRows_, kValidCols_>
+        <<<1, nullptr, stream>>>(
+            reinterpret_cast<DstType*>(dstSaturated), reinterpret_cast<DstType*>(dstTruncated),
+            reinterpret_cast<DstType*>(dstDefault), reinterpret_cast<SrcType*>(src));
 }
 template void launchTCVTSaturationTest<int8_t, aclFloat16, 1, 32, 1, 32>(
     int8_t* dstSat, int8_t* dstTrunc, int8_t* dstDefault, aclFloat16* src, void* stream);
@@ -345,6 +368,30 @@ template void launchTCVTSaturationTest<int32_t, int64_t, 1, 32, 1, 32>(
     int32_t* dstSat, int32_t* dstTrunc, int32_t* dstDefault, int64_t* src, void* stream);
 template void launchTCVTSaturationTest<int16_t, int32_t, 1, 32, 1, 32>(
     int16_t* dstSat, int16_t* dstTrunc, int16_t* dstDefault, int32_t* src, void* stream);
+
+// FP8 saturation regression (pto-isa#470-equivalent): FP32/FP16 -> FP8 wider->narrower
+// conversions must honor SaturationMode::ON (clamp to +/-max) vs OFF (inf/NaN).
+// Before the fix, SaturationCtrlTraits left useCtrl59/useCtrl60 false for FP8 dst,
+// so the satMode was silently discarded.
+template void launchTCVTSaturationTest<fp8_e4m3_wrapper, float, 1, 32, 1, 32>(
+    fp8_e4m3_wrapper* dstSat, fp8_e4m3_wrapper* dstTrunc, fp8_e4m3_wrapper* dstDefault, float* src, void* stream);
+template void launchTCVTSaturationTest<fp8_e5m2_wrapper, float, 1, 32, 1, 32>(
+    fp8_e5m2_wrapper* dstSat, fp8_e5m2_wrapper* dstTrunc, fp8_e5m2_wrapper* dstDefault, float* src, void* stream);
+template void launchTCVTSaturationTest<hifloat8_wrapper, float, 1, 32, 1, 32>(
+    hifloat8_wrapper* dstSat, hifloat8_wrapper* dstTrunc, hifloat8_wrapper* dstDefault, float* src, void* stream);
+template void launchTCVTSaturationTest<hifloat8_wrapper, aclFloat16, 1, 32, 1, 32>(
+    hifloat8_wrapper* dstSat, hifloat8_wrapper* dstTrunc, hifloat8_wrapper* dstDefault, aclFloat16* src, void* stream);
+
+// 2D-path regressions: multi-row + partial valid columns force the cast32to8/
+// castData (2D) branches, which the 1x32 cases never exercise.
+template void launchTCVTSaturationTest<fp8_e4m3_wrapper, float, 4, 128, 4, 128, 4, 65>(
+    fp8_e4m3_wrapper* dstSat, fp8_e4m3_wrapper* dstTrunc, fp8_e4m3_wrapper* dstDefault, float* src, void* stream);
+template void launchTCVTSaturationTest<fp8_e5m2_wrapper, float, 4, 128, 4, 128, 4, 65>(
+    fp8_e5m2_wrapper* dstSat, fp8_e5m2_wrapper* dstTrunc, fp8_e5m2_wrapper* dstDefault, float* src, void* stream);
+template void launchTCVTSaturationTest<hifloat8_wrapper, float, 4, 128, 4, 128, 4, 65>(
+    hifloat8_wrapper* dstSat, hifloat8_wrapper* dstTrunc, hifloat8_wrapper* dstDefault, float* src, void* stream);
+template void launchTCVTSaturationTest<hifloat8_wrapper, aclFloat16, 4, 128, 4, 128, 4, 65>(
+    hifloat8_wrapper* dstSat, hifloat8_wrapper* dstTrunc, hifloat8_wrapper* dstDefault, aclFloat16* src, void* stream);
 
 // ============================================================================
 // BF16 -> FP16 saturation regression (pto-isa#461)
