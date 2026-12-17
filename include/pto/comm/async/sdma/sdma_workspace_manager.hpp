@@ -562,10 +562,7 @@ private:
             return false;
         }
 
-        aclrtStreamAttrValue value;
-        value.failureMode = 1;
-        aclrtSetStreamAttribute(aicpuStream, ACL_STREAM_ATTR_FAILURE_MODE, &value);
-
+        // STOP_ON_FAILURE would also change the failure policy of unrelated streams in this context.
         bool ok = ExecuteAicpuQuery(aicpuStream, streamsAddr, workspaceAddr);
         aclrtDestroyStream(aicpuStream);
 
