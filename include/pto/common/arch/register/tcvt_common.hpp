@@ -3201,6 +3201,108 @@ PTO_INTERNAL void storeFp4E4M3Register(
     }
 }
 
+AICORE constexpr uint32_t MinU32(uint32_t lhs, uint32_t rhs) { return lhs < rhs ? lhs : rhs; }
+
+template <typename TileDataD>
+PTO_INTERNAL uint32_t ComputeFp4PanelRows(uint32_t validRows)
+{
+    uint32_t panelRows = TileDataD::Rows;
+    if constexpr (TileDataD::SFractal != SLayout::NoneBox && TileDataD::Compact == CompactMode::Normal) {
+        panelRows = CeilDivision(validRows, static_cast<uint32_t>(FRACTAL_NZ_ROW)) * FRACTAL_NZ_ROW;
+    }
+    if constexpr (TileDataD::Compact == CompactMode::RowPlusOne) {
+        panelRows = CeilDivision(validRows, static_cast<uint32_t>(FRACTAL_NZ_ROW)) * FRACTAL_NZ_ROW + 1u;
+    }
+    return panelRows;
+}
+
+template <typename TileDataD, typename TileDataS>
+PTO_INTERNAL void ImplFp4E2M1ToE4M3Bulk(
+    __ubuf__ uint8_t* dstPtr, __ubuf__ uint8_t* srcPtr, RegTensor<uint8_t>& table, MaskReg fullMask,
+    uint16_t bulkGroupCount, uint32_t panelRows)
+{
+    constexpr uint32_t sourceRowBytes = TileDataS::Cols / 2;
+    constexpr uint32_t registerBytes = CCE_VL;
+    constexpr uint32_t rowsPerGroup = registerBytes / sourceRowBytes;
+    RegTensor<uint8_t> rotate128Index;
+    if constexpr (sourceRowBytes == 64) {
+        vci((RegTensor<int8_t>&)rotate128Index, static_cast<int8_t>(-128), INC_ORDER);
+    }
+    for (uint16_t group = 0; group < bulkGroupCount; ++group) {
+        RegTensor<uint8_t> packed, highIndex, low, high, out0, out1;
+        uint32_t row = static_cast<uint32_t>(group) * rowsPerGroup;
+        // Source byte = row * sourceRowBytes. A group contains exactly
+        // 256 bytes within complete valid rows; no load beyond the group.
+        uint32_t sourceOffset = row * sourceRowBytes;
+        vlds(packed, srcPtr, sourceOffset, NORM);
+        vshrs(highIndex, packed, static_cast<uint16_t>(4), fullMask, MODE_ZEROING);
+        vselr(low, table, packed);
+        vselr(high, table, highIndex);
+        vintlv(out0, out1, low, high);
+        // The helper retains ND byte = row * destination physical Cols + column;
+        // NZ byte = (column/32) * panelRows * 32 + row * 32 + column%32.
+        if constexpr (sourceRowBytes == 128) {
+            storeFp4E4M3Register<TileDataD>(out0, dstPtr, row, 0, panelRows, registerBytes);
+            storeFp4E4M3Register<TileDataD>(out1, dstPtr, row + 1, 0, panelRows, registerBytes);
+        } else {
+            RegTensor<uint8_t> upper0, upper1;
+            vselr(upper0, out0, rotate128Index);
+            vselr(upper1, out1, rotate128Index);
+            constexpr uint32_t rowOutputBytes = sourceRowBytes * 2;
+            storeFp4E4M3Register<TileDataD>(out0, dstPtr, row, 0, panelRows, rowOutputBytes);
+            storeFp4E4M3Register<TileDataD>(upper0, dstPtr, row + 1, 0, panelRows, rowOutputBytes);
+            storeFp4E4M3Register<TileDataD>(out1, dstPtr, row + 2, 0, panelRows, rowOutputBytes);
+            storeFp4E4M3Register<TileDataD>(upper1, dstPtr, row + 3, 0, panelRows, rowOutputBytes);
+        }
+    }
+}
+
+template <typename TileDataD, typename TileDataS>
+PTO_INTERNAL void ImplFp4E2M1ToE4M3Rows(
+    __ubuf__ uint8_t* dstPtr, __ubuf__ uint8_t* srcPtr, RegTensor<uint8_t>& table, MaskReg fullMask, uint16_t rowCount,
+    uint16_t registerCount, uint16_t residualCount, uint16_t processedRows, uint32_t validCols, uint32_t fullBytes,
+    uint32_t panelRows)
+{
+    constexpr uint32_t sourceRowBytes = TileDataS::Cols / 2;
+    constexpr uint32_t registerBytes = CCE_VL;
+    constexpr uint32_t blockBytes = BLOCK_BYTE_SIZE;
+    for (uint16_t row = processedRows; row < rowCount; ++row) {
+        for (uint16_t chunk = 0; chunk < registerCount; ++chunk) {
+            RegTensor<uint8_t> packed, highIndex, low, high, out0, out1;
+            uint32_t packedColumn = static_cast<uint32_t>(chunk) * registerBytes;
+            uint32_t sourceOffset = static_cast<uint32_t>(row) * sourceRowBytes + packedColumn;
+            vlds(packed, srcPtr, sourceOffset, NORM);
+            vshrs(highIndex, packed, static_cast<uint16_t>(4), fullMask, MODE_ZEROING);
+            vselr(low, table, packed);
+            vselr(high, table, highIndex);
+            vintlv(out0, out1, low, high);
+            uint32_t column = packedColumn * 2;
+            uint32_t count = MinU32(validCols - column, registerBytes * 2);
+            uint32_t firstCount = MinU32(count, registerBytes);
+            storeFp4E4M3Register<TileDataD>(out0, dstPtr, row, column, panelRows, firstCount);
+            if (count > registerBytes) {
+                storeFp4E4M3Register<TileDataD>(
+                    out1, dstPtr, row, column + registerBytes, panelRows, count - registerBytes);
+            }
+        }
+        for (uint16_t chunk = 0; chunk < residualCount; ++chunk) {
+            RegTensor<uint8_t> packed, highIndex, low, high, out0, out1;
+            uint32_t packedColumn = fullBytes + static_cast<uint32_t>(chunk) * blockBytes;
+            uint32_t sourceOffset = static_cast<uint32_t>(row) * sourceRowBytes + packedColumn;
+            // BLK reads one aligned 32-byte block. Only its first 64
+            // expanded bytes are stored, so even 1x64 FP4 tiles are safe.
+            vlds(packed, srcPtr, sourceOffset, BLK);
+            vshrs(highIndex, packed, static_cast<uint16_t>(4), fullMask, MODE_ZEROING);
+            vselr(low, table, packed);
+            vselr(high, table, highIndex);
+            vintlv(out0, out1, low, high);
+            uint32_t column = packedColumn * 2;
+            uint32_t count = MinU32(validCols - column, blockBytes * 2);
+            storeFp4E4M3Register<TileDataD>(out0, dstPtr, row, column, panelRows, count);
+        }
+    }
+}
+
 template <typename TileDataD, typename TileDataS>
 __tf__ PTO_INTERNAL OP_NAME(TCVT) OP_TYPE(element_wise) void implTCVTFp4E2M1ToE4M3(
     typename TileDataD::TileDType __out__ dst, typename TileDataS::TileDType __in__ src, uint32_t validRows,
@@ -3209,38 +3311,36 @@ __tf__ PTO_INTERNAL OP_NAME(TCVT) OP_TYPE(element_wise) void implTCVTFp4E2M1ToE4
     constexpr uint32_t sourceRowBytes = TileDataS::Cols / 2;
     constexpr uint32_t registerBytes = CCE_VL;
     constexpr uint32_t blockBytes = BLOCK_BYTE_SIZE;
-    constexpr uint32_t maxValidRows = TileDataS::Rows < TileDataD::Rows ? TileDataS::Rows : TileDataD::Rows;
+    constexpr bool kUseBulkFp4 = sourceRowBytes == 128 || sourceRowBytes == 64;
+    constexpr uint32_t maxValidRows = MinU32(TileDataS::Rows, TileDataD::Rows);
     static_assert(maxValidRows <= 0xFFFF, "TCVT FP4/FP8 valid rows must fit the VF loop counter.");
     static_assert(
         sourceRowBytes / registerBytes <= 0xFFFF, "TCVT FP4 row register count must fit the VF loop counter.");
     uint32_t packedValidBytes = CeilDivision(validCols, 2u);
-    uint32_t registerChunks = CeilDivision(packedValidBytes, registerBytes);
-    registerChunks = registerChunks < sourceRowBytes / registerBytes ? registerChunks : sourceRowBytes / registerBytes;
+    uint32_t registerChunks = MinU32(CeilDivision(packedValidBytes, registerBytes), sourceRowBytes / registerBytes);
     uint32_t fullBytes = registerChunks * registerBytes;
-    uint32_t residualBytes = packedValidBytes > fullBytes ? packedValidBytes - fullBytes : 0;
+    uint32_t residualBytes = 0;
+    if (packedValidBytes > fullBytes) {
+        residualBytes = packedValidBytes - fullBytes;
+    }
     uint32_t residualChunks = CeilDivision(residualBytes, blockBytes);
+    PTO_ASSERT(validRows <= maxValidRows, "TCVT FP4/FP8 valid rows exceed the scalar counter range.");
+    PTO_ASSERT(registerChunks <= 0xFFFF, "TCVT FP4/FP8 register chunks exceed the scalar counter range.");
     PTO_ASSERT(
-        validRows <= maxValidRows && registerChunks <= 0xFFFF && residualChunks < registerBytes / blockBytes,
-        "TCVT FP4/FP8 VF loop bounds exceed their scalar counter range.");
+        residualChunks < registerBytes / blockBytes, "TCVT FP4/FP8 residual chunks exceed the scalar counter range.");
     uint16_t rowCount = static_cast<uint16_t>(validRows);
     uint16_t registerCount = static_cast<uint16_t>(registerChunks);
     uint16_t residualCount = static_cast<uint16_t>(residualChunks);
     uint16_t bulkGroupCount = 0;
     uint16_t processedRows = 0;
-    if constexpr (sourceRowBytes == 128 || sourceRowBytes == 64) {
+    if constexpr (kUseBulkFp4) {
         constexpr uint32_t rowsPerGroup = registerBytes / sourceRowBytes;
         if (validCols == TileDataS::Cols) {
             bulkGroupCount = static_cast<uint16_t>(validRows / rowsPerGroup);
             processedRows = static_cast<uint16_t>(static_cast<uint32_t>(bulkGroupCount) * rowsPerGroup);
         }
     }
-    uint32_t panelRows = TileDataD::Rows;
-    if constexpr (TileDataD::SFractal != SLayout::NoneBox && TileDataD::Compact == CompactMode::Normal) {
-        panelRows = CeilDivision(validRows, static_cast<uint32_t>(FRACTAL_NZ_ROW)) * FRACTAL_NZ_ROW;
-    }
-    if constexpr (TileDataD::Compact == CompactMode::RowPlusOne) {
-        panelRows = CeilDivision(validRows, static_cast<uint32_t>(FRACTAL_NZ_ROW)) * FRACTAL_NZ_ROW + 1u;
-    }
+    uint32_t panelRows = ComputeFp4PanelRows<TileDataD>(validRows);
     __ubuf__ uint8_t* dstPtr = (__ubuf__ uint8_t*)__cce_get_tile_ptr(dst);
     __ubuf__ uint8_t* srcPtr = (__ubuf__ uint8_t*)__cce_get_tile_ptr(src);
     __VEC_SCOPE__
@@ -3248,77 +3348,12 @@ __tf__ PTO_INTERNAL OP_NAME(TCVT) OP_TYPE(element_wise) void implTCVTFp4E2M1ToE4
         MaskReg fullMask = pset_b8(PAT_ALL);
         RegTensor<uint8_t> table;
         buildFp4E2M1ToE4M3Lut(table, fullMask);
-        if constexpr (sourceRowBytes == 128 || sourceRowBytes == 64) {
-            constexpr uint32_t rowsPerGroup = registerBytes / sourceRowBytes;
-            RegTensor<uint8_t> rotate128Index;
-            if constexpr (sourceRowBytes == 64) {
-                vci((RegTensor<int8_t>&)rotate128Index, static_cast<int8_t>(-128), INC_ORDER);
-            }
-            for (uint16_t group = 0; group < bulkGroupCount; ++group) {
-                RegTensor<uint8_t> packed, highIndex, low, high, out0, out1;
-                uint32_t row = static_cast<uint32_t>(group) * rowsPerGroup;
-                // Source byte = row * sourceRowBytes. A group contains exactly
-                // 256 bytes within complete valid rows; no load beyond the group.
-                uint32_t sourceOffset = row * sourceRowBytes;
-                vlds(packed, srcPtr, sourceOffset, NORM);
-                vshrs(highIndex, packed, static_cast<uint16_t>(4), fullMask, MODE_ZEROING);
-                vselr(low, table, packed);
-                vselr(high, table, highIndex);
-                vintlv(out0, out1, low, high);
-                // The helper retains ND byte = row * destination physical Cols + column;
-                // NZ byte = (column/32) * panelRows * 32 + row * 32 + column%32.
-                if constexpr (sourceRowBytes == 128) {
-                    storeFp4E4M3Register<TileDataD>(out0, dstPtr, row, 0, panelRows, registerBytes);
-                    storeFp4E4M3Register<TileDataD>(out1, dstPtr, row + 1, 0, panelRows, registerBytes);
-                } else {
-                    RegTensor<uint8_t> upper0, upper1;
-                    vselr(upper0, out0, rotate128Index);
-                    vselr(upper1, out1, rotate128Index);
-                    constexpr uint32_t rowOutputBytes = sourceRowBytes * 2;
-                    storeFp4E4M3Register<TileDataD>(out0, dstPtr, row, 0, panelRows, rowOutputBytes);
-                    storeFp4E4M3Register<TileDataD>(upper0, dstPtr, row + 1, 0, panelRows, rowOutputBytes);
-                    storeFp4E4M3Register<TileDataD>(out1, dstPtr, row + 2, 0, panelRows, rowOutputBytes);
-                    storeFp4E4M3Register<TileDataD>(upper1, dstPtr, row + 3, 0, panelRows, rowOutputBytes);
-                }
-            }
+        if constexpr (kUseBulkFp4) {
+            ImplFp4E2M1ToE4M3Bulk<TileDataD, TileDataS>(dstPtr, srcPtr, table, fullMask, bulkGroupCount, panelRows);
         }
-        for (uint16_t row = processedRows; row < rowCount; ++row) {
-            for (uint16_t chunk = 0; chunk < registerCount; ++chunk) {
-                RegTensor<uint8_t> packed, highIndex, low, high, out0, out1;
-                uint32_t packedColumn = static_cast<uint32_t>(chunk) * registerBytes;
-                uint32_t sourceOffset = static_cast<uint32_t>(row) * sourceRowBytes + packedColumn;
-                vlds(packed, srcPtr, sourceOffset, NORM);
-                vshrs(highIndex, packed, static_cast<uint16_t>(4), fullMask, MODE_ZEROING);
-                vselr(low, table, packed);
-                vselr(high, table, highIndex);
-                vintlv(out0, out1, low, high);
-                uint32_t column = packedColumn * 2;
-                uint32_t count = validCols - column;
-                count = count < registerBytes * 2 ? count : registerBytes * 2;
-                uint32_t firstCount = count < registerBytes ? count : registerBytes;
-                storeFp4E4M3Register<TileDataD>(out0, dstPtr, row, column, panelRows, firstCount);
-                if (count > registerBytes) {
-                    storeFp4E4M3Register<TileDataD>(
-                        out1, dstPtr, row, column + registerBytes, panelRows, count - registerBytes);
-                }
-            }
-            for (uint16_t chunk = 0; chunk < residualCount; ++chunk) {
-                RegTensor<uint8_t> packed, highIndex, low, high, out0, out1;
-                uint32_t packedColumn = fullBytes + static_cast<uint32_t>(chunk) * blockBytes;
-                uint32_t sourceOffset = static_cast<uint32_t>(row) * sourceRowBytes + packedColumn;
-                // BLK reads one aligned 32-byte block. Only its first 64
-                // expanded bytes are stored, so even 1x64 FP4 tiles are safe.
-                vlds(packed, srcPtr, sourceOffset, BLK);
-                vshrs(highIndex, packed, static_cast<uint16_t>(4), fullMask, MODE_ZEROING);
-                vselr(low, table, packed);
-                vselr(high, table, highIndex);
-                vintlv(out0, out1, low, high);
-                uint32_t column = packedColumn * 2;
-                uint32_t count = validCols - column;
-                count = count < blockBytes * 2 ? count : blockBytes * 2;
-                storeFp4E4M3Register<TileDataD>(out0, dstPtr, row, column, panelRows, count);
-            }
-        }
+        ImplFp4E2M1ToE4M3Rows<TileDataD, TileDataS>(
+            dstPtr, srcPtr, table, fullMask, rowCount, registerCount, residualCount, processedRows, validCols,
+            fullBytes, panelRows);
     }
 }
 
