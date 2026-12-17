@@ -494,6 +494,105 @@ template <typename T, unsigned DstCols, unsigned SrcCols>
 PTO_INTERNAL void Int64RemScalar(__ubuf__ T* dst, __ubuf__ T* src, T scalar, unsigned validRows, unsigned validCols);
 #endif
 
+// TREM with RemAlgorithm::DEFAULT on A5. Precision, special values and limits of the half and the float path
+// are specified in docs/en/isa/TREM.md, section "Default Algorithm (A5)".
+
+// Floor remainder of float32 without the high-precision algorithm: one quotient rounded down, the residual
+// x - floor(x / y) * y in one fused operation, and one divisor added back where the residual has the sign opposite
+// to the divisor. The scalar form adds back on the single-step lanes only.
+template <bool ScalarDivisor>
+PTO_INTERNAL void RemDefaultFloat(RegTensor<float>& dst, RegTensor<float>& x, RegTensor<float>& y, MaskReg& mask)
+{
+    vdiv(dst, x, y, mask, MODE_ZEROING);
+    vtrc(dst, dst, ROUND_F, mask);
+    constexpr float exactIntegerLimit = 16777216.0f;
+    RegTensor<float> approx, mirrored;
+    MaskReg singleStep, opposite, divisorNeg;
+    vabs(approx, dst, mask, MODE_ZEROING);
+    vcmps_lt(singleStep, approx, exactIntegerLimit, mask);
+    // The lanes from 2^24 on take x - floor(x / y) * y: form the product before the quotient is negated for the
+    // fused residual.
+    vmul(approx, dst, y, mask, MODE_ZEROING);
+    vneg(dst, dst, mask, MODE_ZEROING);
+    vmadd(dst, y, x, mask, MODE_ZEROING);
+    vsub(approx, x, approx, mask, MODE_ZEROING);
+    vsel(dst, dst, approx, singleStep);
+
+    vcmps_lt(divisorNeg, y, 0.0f, mask);
+    vneg(mirrored, dst, mask, MODE_ZEROING);
+    vsel(mirrored, dst, mirrored, divisorNeg);
+    if constexpr (ScalarDivisor) {
+        vcmps_gt(opposite, mirrored, 0.0f, singleStep);
+    } else {
+        vcmps_gt(opposite, mirrored, 0.0f, mask);
+    }
+    vadd(dst, dst, y, opposite, MODE_MERGING);
+}
+
+// Two quotient digits of an fp16 remainder in fp32, shared by TFMOD and TREM: the residual of a digit is exact
+// for fp16 operands, so the second digit ends the sequence without a compare or an add-back. OneDigit: one
+// unscaled digit is enough below a quotient of 2^13. x: the operand whose remainder is taken. y, minusY: |y|, -|y|.
+template <bool OneDigit>
+PTO_INTERNAL void halfRemainderDigits(RegTensor<float>& x, RegTensor<float>& y, RegTensor<float>& minusY, MaskReg& mask)
+{
+    RegTensor<float> digit;
+    // 1 - 2^-24: the nearest float32 below 1.0.
+    constexpr float kBelowOne = 0.99999994039535522461f;
+    // The quotient by the negative divisor truncates to the negated digit: x + digit * |y| is the residual.
+    vdiv(digit, x, minusY, mask, MODE_ZEROING);
+    if constexpr (!OneDigit) {
+        vmuls(digit, digit, kBelowOne, mask, MODE_ZEROING);
+    }
+    vtrc(digit, digit, ROUND_Z, mask);
+    vmula(x, digit, y, mask, MODE_ZEROING);
+    if constexpr (!OneDigit) {
+        vdiv(digit, x, minusY, mask, MODE_ZEROING);
+        vtrc(digit, digit, ROUND_Z, mask);
+        vmula(x, digit, y, mask, MODE_ZEROING);
+    }
+}
+
+// FP16 floor remainder: the two digits on the signed dividend, then one divisor added where dividend and divisor
+// have opposite signs; an infinite divisor gives the dividend. OneDigit: finite scalar divisor of 8 or more.
+// Precision, special values and limits: docs/en/isa/TREM.md, section "Default Algorithm (A5)".
+template <bool OneDigit>
+PTO_INTERNAL void halfRem(RegTensor<half>& reg_dst, RegTensor<half>& reg_src0, RegTensor<half>& reg_src1, MaskReg& preg)
+{
+    RegTensor<float> x, y, minusY;
+    RegTensor<half> divisor, even, odd, flipped, sum;
+    MaskReg divisorNeg, opposite, infinite;
+    vabs(divisor, reg_src1, preg, MODE_ZEROING);
+
+    vcvt(x, reg_src0, preg, PART_EVEN);
+    vcvt(y, divisor, preg, PART_EVEN);
+    vneg(minusY, y, preg, MODE_ZEROING);
+    halfRemainderDigits<OneDigit>(x, y, minusY, preg);
+    vcvt(even, x, preg, ROUND_Z, RS_ENABLE, PART_EVEN);
+
+    vcvt(x, reg_src0, preg, PART_ODD);
+    vcvt(y, divisor, preg, PART_ODD);
+    vneg(minusY, y, preg, MODE_ZEROING);
+    halfRemainderDigits<OneDigit>(x, y, minusY, preg);
+    vcvt(odd, x, preg, ROUND_Z, RS_ENABLE, PART_ODD);
+    vor(reg_dst, even, odd, preg);
+    if constexpr (!OneDigit) {
+        // |y| - |x| is +inf exactly for a finite dividend over an infinite divisor (0x7C00), NaN where both are.
+        // Only reached for a finite scalar divisor otherwise.
+        RegTensor<half> magnitude, gap;
+        vabs(magnitude, reg_src0, preg, MODE_ZEROING);
+        vsub(gap, divisor, magnitude, preg, MODE_ZEROING);
+        vcmps_eq(infinite, (RegTensor<uint16_t>&)gap, static_cast<uint16_t>(0x7C00), preg);
+        vsel(reg_dst, reg_src0, reg_dst, infinite);
+    }
+
+    vcmps_lt(divisorNeg, (RegTensor<int16_t>&)reg_src1, static_cast<int16_t>(0), preg);
+    vneg(flipped, reg_dst, preg, MODE_ZEROING);
+    vsel(flipped, flipped, reg_dst, divisorNeg);
+    vcmps_lt(opposite, flipped, static_cast<half>(0.0f), preg);
+    vadd(sum, reg_dst, reg_src1, opposite, MODE_ZEROING);
+    vsel(reg_dst, sum, reg_dst, opposite);
+}
+
 template <RemAlgorithm PrecisionType, typename T>
 struct RemOp {
     PTO_INTERNAL static void BinInstr(
@@ -502,47 +601,9 @@ struct RemOp {
         if constexpr (PrecisionType == RemAlgorithm::HIGH_PRECISION && std::is_same<T, float>::value) {
             TFmodRemHP<false>(reg_dst, reg_src0, reg_src1, preg);
         } else if constexpr (std::is_same<T, float>::value) {
-            MaskReg sign_diff_mask;
-            RegTensor<T> reg_tmp;
-            vdiv(reg_dst, reg_src0, reg_src1, preg, MODE_ZEROING);
-            vtrc(reg_dst, reg_dst, ROUND_F, preg);
-            vmul(reg_dst, reg_dst, reg_src1, preg, MODE_ZEROING);
-            vsub(reg_dst, reg_src0, reg_dst, preg, MODE_ZEROING);
-
-            vmul(reg_tmp, reg_src1, reg_dst, preg, MODE_ZEROING);
-            vcmps_lt(sign_diff_mask, reg_tmp, 0.0f, preg);
-            vadd(reg_tmp, reg_dst, reg_src1, sign_diff_mask, MODE_ZEROING);
-            vsel(reg_dst, reg_tmp, reg_dst, sign_diff_mask);
+            RemDefaultFloat<false>(reg_dst, reg_src0, reg_src1, preg);
         } else if constexpr (std::is_same<T, half>::value) {
-            RegTensor<float> reg_tmp_even0, reg_tmp_even1, reg_tmp_even2, reg_tmp_odd0, reg_tmp_odd1, reg_tmp_odd2;
-            RegTensor<T> reg_dst_even, reg_dst_odd, reg_tmp;
-            MaskReg sign_diff_mask;
-            vcvt(reg_tmp_even0, reg_src0, preg, PART_EVEN);
-            vcvt(reg_tmp_even1, reg_src1, preg, PART_EVEN);
-            vcvt(reg_tmp_odd0, reg_src0, preg, PART_ODD);
-            vcvt(reg_tmp_odd1, reg_src1, preg, PART_ODD);
-
-            vdiv(reg_tmp_even2, reg_tmp_even0, reg_tmp_even1, preg, MODE_ZEROING);
-            vdiv(reg_tmp_odd2, reg_tmp_odd0, reg_tmp_odd1, preg, MODE_ZEROING);
-
-            vtrc(reg_tmp_even2, reg_tmp_even2, ROUND_F, preg);
-            vtrc(reg_tmp_odd2, reg_tmp_odd2, ROUND_F, preg);
-
-            vmul(reg_tmp_even2, reg_tmp_even2, reg_tmp_even1, preg, MODE_ZEROING);
-            vmul(reg_tmp_odd2, reg_tmp_odd2, reg_tmp_odd1, preg, MODE_ZEROING);
-
-            vsub(reg_tmp_even2, reg_tmp_even0, reg_tmp_even2, preg, MODE_ZEROING);
-            vsub(reg_tmp_odd2, reg_tmp_odd0, reg_tmp_odd2, preg, MODE_ZEROING);
-
-            vcvt(reg_dst_even, reg_tmp_even2, preg, ROUND_Z, RS_ENABLE, PART_EVEN);
-            vcvt(reg_dst_odd, reg_tmp_odd2, preg, ROUND_Z, RS_ENABLE, PART_ODD);
-
-            vor(reg_dst, reg_dst_even, reg_dst_odd, preg);
-
-            vmul(reg_tmp, reg_src1, reg_dst, preg, MODE_ZEROING);
-            vcmps_lt(sign_diff_mask, reg_tmp, 0.0f, preg);
-            vadd(reg_tmp, reg_dst, reg_src1, sign_diff_mask, MODE_ZEROING);
-            vsel(reg_dst, reg_tmp, reg_dst, sign_diff_mask);
+            halfRem<false>(reg_dst, reg_src0, reg_src1, preg);
         } else {
             vmod(reg_dst, reg_src0, reg_src1, preg, MODE_ZEROING);
         }

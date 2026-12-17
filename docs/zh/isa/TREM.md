@@ -48,6 +48,41 @@ PTO_INST RecordEvent TREM(TileDataDst &dst, TileDataSrc0 &src0, TileDataSrc1 &sr
 * `RemAlgorithm::DEFAULT`：普通算法，速度快但精度较低。
 * `RemAlgorithm::HIGH_PRECISION`：高精度算法，仅支持`float`类型。
 
+## 默认算法（A5）
+
+`RemAlgorithm::DEFAULT` 在 `float` 中计算商并向下取整，再用一次融合操作形成残差 $x - \lfloor x / y \rfloor \cdot y$；残差与除数符号相反时加回一个除数。`half` 操作数扩展为 `float`。记 $q = |\mathrm{src0} / \mathrm{src1}|$：
+
+| 元素类型 | 商的范围 | 结果 |
+|---|---|---|
+| `half` | 任意 | 精确：两个 `half` 值的精确余数可由 `half` 表示，不做任何舍入 |
+| `float` | $q < 2^{24}$，`src1` 为正规数 | 正确舍入的向下取整余数 |
+| `float` | $q \ge 2^{24}$ | 不精确：`float` 的商已不含小数位，余数只能解析到 `src0` 最低位的精度；结果常常为 0，否则是最低位的整数倍，并且未必落在 $[0, \lvert y \rvert)$ 内 |
+| 整数类型 | 任意 | 精确 |
+
+“正确舍入”指精确余数按就近偶数舍入。
+
+默认算法在 A5 上的特殊值：
+
+| x | y | `half` | `float` |
+|---|---|---|---|
+| $\pm\infty$ | 有限值 | NaN | NaN |
+| 有限值 | $\pm\infty$ | x 与 y 同号时为 x，否则为符号同 y 的无穷 | NaN |
+| $\pm 0$ | 有限值，$y \ne 0$ | $+0$ | 0，符号未作规定 |
+| y 的精确倍数 | $y \ne 0$ | $+0$ | $+0$ |
+| 任意 | $\pm 0$ | NaN | NaN |
+| NaN | 任意 | NaN | NaN |
+| 任意 | NaN | NaN | NaN |
+
+默认算法在 A5 上的限制：
+
+- `float`，次正规除数（$0 < |y| < 2^{-126}$）：结果为 NaN。
+- `float`，无穷除数：结果为 NaN。向下取整余数在 x 与 y 同号时为 x，否则为符号同 y 的无穷。
+- `float`，$q \ge 2^{24}$：结果不精确。
+- 结果为零时给出 `+0`，而 NumPy 给出带除数符号的零。
+- NaN 结果的载荷未作规定。
+
+`RemAlgorithm::HIGH_PRECISION` 覆盖 $2^{24}$ 及以上的商和无穷除数，并对次正规除数乘以 $2^{24}$ 进行提升；其除数域见下一章节。
+
 ## 高精度算法（TREM）
 
 `RemAlgorithm::HIGH_PRECISION` 运行与 TREMS 相同的 11 次迭代、以 $2^{24}$ 为基的逐位剥离和相同的 staged 循环倒置（算法与共享切分预算见 [TREMS 高精度章节](TREMS.md#高精度算法)）。差异全部来自除数是张量（详见[附录](#section_trem_appendix)）：
@@ -101,6 +136,7 @@ HIGH_PRECISION 的 $C=1$ 分支含 64 float 的逐向量状态缓冲；$640\min(
     - Tile位置必须是向量（`TileData::Loc == TileType::Vec`）。
     - 运行时：`src0`、`src1` 和 `dst` tiles应具有相同的 `validRow/validCol`。
     - 注意：`tmp` 参数在Ascend 950PR/Ascend 950DT上被接受但不使用。
+    - `float` 的限制见[默认算法（A5）](#默认算法a5)。
 - **有效区域**:
     - 该操作使用 `dst.GetValidRow()` / `dst.GetValidCol()` 作为迭代域。
 - **除零**:
