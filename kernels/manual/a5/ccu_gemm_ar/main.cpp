@@ -569,7 +569,6 @@ int main(int argc, char** argv)
         bufferCapacityBytes,
         bufferCapacityBytes + outputShiftBytes,
         msHandoff ? 0 : bufferCapacityBytes,
-        0,
         0};
     if (!AllRanksOk(
             Check(

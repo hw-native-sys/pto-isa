@@ -18,7 +18,7 @@ See LICENSE in the root of the software repository for the full text of the Lice
 #include "routed_program.hpp"
 
 extern "C" void launch_collective_program(
-    void* stream, uint64_t addressesVA, uint64_t resultVA, int words, int rank, bool publish,
+    void* stream, uint64_t addressesVA, uint64_t resultVA, int words, int rank, bool publish, uint32_t round,
     pto::comm::CcuExecContext ctx);
 
 extern "C" void launch_routed_program(
@@ -123,7 +123,7 @@ void RunCollectiveProgram()
                 ACL_MEMCPY_HOST_TO_DEVICE),
             ACL_SUCCESS);
         launch_collective_program(
-            stream, addressesVA, resultVA, static_cast<int>(words.size()), rank, Publish, mission.Context());
+            stream, addressesVA, resultVA, static_cast<int>(words.size()), rank, Publish, i, mission.Context());
         ASSERT_EQ(aclrtSynchronizeStreamWithTimeout(stream, kTestTimeoutMs), ACL_SUCCESS);
 
         uint64_t result[2]{};

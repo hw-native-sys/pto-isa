@@ -255,7 +255,7 @@ source /usr/local/Ascend/cann-<version>/set_env.sh
 | --- | --- |
 | `RegisterCcu` 失败或报 `failed to plan kernel ... on die` | 所选多卡之间的通信通道未能汇聚绑定到同一个 CCU die，或请求的 MS/XN/CKE 资源不足。检查设备拓扑、`HCCL_OP_EXPANSION_MODE=CCU_MS` 及 `HCCL_PTO_GATE_DIE_ID` |
 | `missing .../input/M5416_K6144_N1408_R<N>_A.bin` | MPI rank 数与已生成的测试文件不匹配。去掉 `--run-only` 让 `run.sh` 自动生成，或手动执行 `python3 gen_data.py --ranks <N>` |
-| AIV 触发 `trap()`（`!event.valid()`） | 提交参数未通过设备端校验：检查是否仅单 block 提交、上一笔请求是否已 `TWAIT` 完成、`workItemCount` 是否与实际提交次数完全一致、各 rank 相对偏移是否对齐且 `MemToken` 覆盖完整范围 |
+| AIV 触发 `trap()`（`!event.valid()`） | 提交参数未通过设备端校验：检查上层是否已串行化同一 Context 的提交、上一笔请求是否已 `TWAIT` 完成、`workItemCount` 是否与实际提交次数完全一致、各 rank 相对偏移是否对齐且 `MemToken` 覆盖完整范围 |
 | 二次运行挂死或计数错乱 | 重新 `LaunchCcu` 前未调用 `mission.Synchronize()` 排空上一轮 Mission，或在全部 rank 均开启/关闭 `PTO_CCU_FUSION_FORCE_GM` 上不一致 |
 
 ## 附录：显式 `__ccu__` 编程模型通用扩展说明
