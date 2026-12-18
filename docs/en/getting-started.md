@@ -322,7 +322,7 @@ chmod +x ./scripts/install_pto.sh
 ```
 
 Parameters:
-- `<cann_toolkit_install_path>`: The installation path of the CANN toolkit (used to detect whether it is already installed)
+- `<cann_toolkit_install_path>`: The CANN installation **root directory** (used to detect whether it is already installed), for example `/usr/local/Ascend` (root installation) or `$HOME/Ascend` (non-root installation). If the CANN toolkit is already installed, you may also pass the toolkit directory itself (for example `/usr/local/Ascend/cann`); the script detects it and normalizes it to its parent directory. If the toolkit is not yet installed, pass the root directory: this argument becomes the toolkit installer's `--install-path`, so passing the toolkit directory would cause a nested installation (for example `/usr/local/Ascend/cann/cann`).
 - `[cann_toolkit_package_path]`: Path to the CANN toolkit installer package (optional; only required if the CANN toolkit is not yet installed)
 
 ### Environment Variables

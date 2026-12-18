@@ -321,7 +321,7 @@ chmod +x ./scripts/install_pto.sh
 ```
 
 参数说明：
-- `<cann_toolkit_install_path>`：CANN toolkit 的安装路径（用于检测是否已安装）
+- `<cann_toolkit_install_path>`：CANN 安装**根目录**（用于检测是否已安装），例如 `/usr/local/Ascend`（root 安装）或 `$HOME/Ascend`（非 root 安装）。若 CANN toolkit 已安装，也可以直接传 toolkit 目录（如 `/usr/local/Ascend/cann`），脚本会自动识别并归一化到其父目录；若尚未安装，请务必传安装根目录——该参数会作为 toolkit 安装器的 `--install-path`，传 toolkit 目录会导致嵌套安装（如 `/usr/local/Ascend/cann/cann`）。
 - `[cann_toolkit_package_path]`：CANN toolkit 安装包路径（可选；仅在 CANN toolkit 未安装时需要提供）
 
 ### 环境变量

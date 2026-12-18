@@ -59,15 +59,23 @@ detect_arch() {
 
 check_toolkit_installed() {
   local path="$1"
-  local setenv_path="${path}/cann/bin/setenv.bash"
 
-  if [[ -f "$setenv_path" ]]; then
+  if [[ -f "${path}/cann/bin/setenv.bash" ]]; then
     info "toolkit installed: $path"
     return 0
-  else
-    warn "toolkit has not installed"
-    return 1
   fi
+
+  if [[ -f "${path}/bin/setenv.bash" ]]; then
+    warn "toolkit dir passed instead of install root; normalize '$path' -> '$(dirname "$path")'"
+    TOOLKIT_INSTALL_PATH=$(dirname "$path")
+    info "toolkit installed: $TOOLKIT_INSTALL_PATH"
+    return 0
+  fi
+
+  warn "toolkit has not installed"
+  warn "expected a CANN install root with ${path}/cann/bin/setenv.bash (e.g. /usr/local/Ascend),"
+  warn "or a toolkit dir with ${path}/bin/setenv.bash (e.g. /usr/local/Ascend/cann); got: $path"
+  return 1
 }
 
 install_toolkit() {
@@ -233,7 +241,7 @@ install_gtest() {
 
 main() {
   if [[ $# -lt 1 ]]; then
-    error "usage: $0 <toolkit_install_path> [toolkit_package_path]"
+    error "usage: $0 <cann_install_root> [cann_toolkit_package_path]"
     exit 1
   fi
 
@@ -249,6 +257,8 @@ main() {
   else
     if [[ -z "$TOOLKIT_PACKAGE_PATH" ]]; then
       error "no toolkit package info"
+      error "pass the CANN toolkit .run package as the second argument to install it, or pass an"
+      error "existing install root as the first argument (see the hints above)."
       exit 1
     fi
 
