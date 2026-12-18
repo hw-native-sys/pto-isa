@@ -331,6 +331,7 @@ PTO_INTERNAL void RunA6Matmul(TileRes& cMatrix, TileLeft& aMatrix, TileRight& bM
     uint16_t k;
     uint16_t n;
     GetA6MadShape(aMatrix, bMatrix, m, k, n);
+    CheckMadValidShape(cMatrix, aMatrix, bMatrix, m, k, n);
     TMatmul<Phase, TileRes, TileLeft, TileRight, false, cmatrixInitVal, true>(
         cMatrix.data(), aMatrix.data(), bMatrix.data(), m, k, n);
 }
@@ -347,8 +348,8 @@ PTO_INTERNAL void TMATMUL_ACC_IMPL(TileRes& cOutMatrix, TileRes& cInMatrix, Tile
     PTO_ASSERT(
         cOutMatrix.data() == cInMatrix.data(),
         "TMATMUL_ACC: cOutMatrix and cInMatrix must reference the same accumulator tile. sameAddress=%u.",
-        cOutMatrix.data() == cInMatrix.data());
-    (void)cInMatrix;
+        static_cast<unsigned>(cOutMatrix.data() == cInMatrix.data()));
+    CheckMadAccValidShape(cOutMatrix, cInMatrix);
     RunA6Matmul<false, Phase>(cOutMatrix, aMatrix, bMatrix);
 }
 
