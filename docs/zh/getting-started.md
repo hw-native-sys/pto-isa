@@ -23,8 +23,9 @@ CPU 模拟器是最简单的入门方式。它可以在 macOS、Linux 和 Window
 - Git
 - Python `>= 3.11`
 - CMake `>= 3.16`
-- 支持 C++20 的 C++ 编译器：
-  - Linux: GCC 13+ 或 Clang 15+（GCC >= 14 启用 bfloat16 支持）
+- 支持 C++20 的 C++ 编译器（`demos/cpu` 与 `tests/cpu` 的 CMake 在 GCC >= 14 时自动切到 C++23）：
+  - Linux: GCC 13+ 或 Clang 15+（`tests/run_cpu.py` 的编译器探测门槛；更低的版本会在编译前报 `Could not find a suitable compiler`）
+  - 原生 bfloat16（`std::bfloat16_t`）需要满足 `__cplusplus >= 202302L` 且定义 `__STDCPP_BFLOAT16_T__` 的 C++23 `<stdfloat>` 工具链（GCC >= 14 满足；Clang 15+ 本机尚未实测），见 `include/pto/common/type.hpp`
   - macOS: Xcode/AppleClang（或 Homebrew LLVM）
   - Windows: Visual Studio 2022 Build Tools (MSVC)
 - Python 包：`numpy >= 1.22.0`
@@ -149,6 +150,20 @@ python3 tests/run_cpu.py --clean --verbose
   ```bash
   python3 tests/run_cpu.py --demo flash_attn --verbose
   ```
+
+构建并运行 MLA attention 演示：
+
+  ```bash
+  python3 tests/run_cpu.py --demo mla --verbose
+  ```
+
+运行全部已注册的 CPU 演示：
+
+  ```bash
+  python3 tests/run_cpu.py --demo all --verbose
+  ```
+
+> 演示清单以 `tests/run_cpu.py` 的注册表为准（`gemm`、`flash_attn`、`mla`、`all`）。示例说明见 [demos/README.md](../../demos/README.md)；CPU ST 套件、编译选项与 GTest 说明见 [tests/README.md](../../tests/README.md)。自己写 CPU demo 前，先看 [docs/zh/coding/Tile.md](coding/Tile.md) 的 Tile 声明惯例，再看 [tutorial.md](coding/tutorial.md) 第 5 节（行 softmax）与第 6 节（单 tile GEMM）。
 
 **其他选项：**
 

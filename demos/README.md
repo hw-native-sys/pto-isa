@@ -59,7 +59,11 @@ Auto 模式编排示例，由 PTO 自动推断 AIC/AIV 切分与事件同步，�
 ```bash
 python3 tests/run_cpu.py --demo gemm --verbose
 python3 tests/run_cpu.py --demo flash_attn --verbose
+python3 tests/run_cpu.py --demo mla --verbose
+python3 tests/run_cpu.py --demo all --verbose
 ```
+
+演示清单以 `tests/run_cpu.py` 的注册表为准。
 
 ### A5 仿真器 ST（单用例）
 
@@ -68,6 +72,8 @@ python3 tests/run_cpu.py --demo flash_attn --verbose
 ```bash
 python3 tests/script/run_st.py -r sim -v a5 -t tadd -g TADDTest.case_float_64x64_64x64_64x64_64x64
 ```
+
+> 这条命令验证的是 `tests/npu/a5` 下的 ST 用例，**不是** `demos/baseline` 或 `demos/cpu` 里的示例；无需 NPU 设备，但需要 CANN 仿真器。`demos/baseline` 与 `demos/torch_jit` 的 A2/A3/A5 路径需要真实设备与带 `torch_npu` 的 PyTorch。
 
 完整 ST 工作流（编译选项、GoogleTest ABI 匹配、多 rank 通信测试）见 [tests/README.md](../tests/README.md)。
 
@@ -100,7 +106,7 @@ python add_compile_and_run.py
 - Python >= 3.9.x、CMake 3.16+
 
 **CPU 演示**：
-- 支持 C++23 的 C++ 编译器。演示所依赖的 CPU 仿真头文件使用 `_Float16`，主机编译器需通过 `tests/run_cpu.py` 的探测门槛：
+- 支持 C++20 的 C++ 编译器（`demos/cpu/*/CMakeLists.txt` 在 GCC >= 14 时自动切到 C++23）。演示所依赖的 CPU 仿真头文件使用 `_Float16`，主机编译器需通过 `tests/run_cpu.py` 的探测门槛：
   - GCC >= 13，或
   - Clang >= 15（Apple Clang 同用 15 门槛）。
   如需原生 `std::bfloat16_t`，工具链还需提供 C++23 `<stdfloat>`（GCC >= 14 / Clang >= 15，见 `include/pto/common/type.hpp` 说明）。更早的工具链（如 GCC 11）在编译前就会报 `Could not find a suitable compiler`。

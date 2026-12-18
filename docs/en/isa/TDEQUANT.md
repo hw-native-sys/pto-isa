@@ -13,6 +13,10 @@
 <!-- end id3 -->
 
 
+## Tile Operation Diagram
+
+![TDEQUANT tile operation](../../figures/isa/TDEQUANT.svg)
+
 ## Introduction
 
 Dequantize a low-precision quantized tile (`S8` / `S16`) into a high-precision `FP32` tile. Each element undergoes **affine dequantization** — the inverse of `TQUANT` integer quantization (INT8 symmetric / asymmetric):

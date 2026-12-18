@@ -28,7 +28,7 @@ Write behaviour is controlled by orthogonal template policies:
 
 - `ScatterAtomicOp` — `None` (plain store), `Add`, `Max`, `Min`. Atomic dtype support varies per target (see the table below).
 - `ScatterOOB` — `Undefined`, `Skip`, `Clamp`, `Wrap`. There is no `Zero` option (the operation writes into an existing table; out-of-bounds indices have no real destination to zero).
-- `ScatterConflict` (**A5 only**) — `Last` (deterministic largest-index wins, only consulted when `Atomic == None`) or `Default` (warp-scheduler dependent). A2/A3 has no `ScatterConflict` parameter because the kernel is strictly sequential and collisions are resolved by "last write wins".
+- `ScatterConflict` (**Ascend 950PR/Ascend 950DT only**) — `Last` (deterministic largest-index wins, only consulted when `Atomic == None`) or `Default` (warp-scheduler dependent). A2/A3 has no `ScatterConflict` parameter because the kernel is strictly sequential and collisions are resolved by "last write wins".
 
 Per-target dispatch summary:
 
@@ -92,53 +92,16 @@ There is no `Zero` option — an OOB index never identifies a real destination s
 
 ## C++ Intrinsic
 
-Declared in `include/pto/common/pto_instr.hpp` (the shared dispatcher) and the per-target implementation headers (`include/pto/cpu/MScatter.hpp`, `include/pto/npu/a2a3/MScatter.hpp`, `include/pto/npu/a5/MScatter.hpp`).
-
-### CPU Reference Form
+Declared in `include/pto/common/pto_instr.hpp` (the shared dispatcher):
 
 ```cpp
 template <typename GlobalData, typename TileSrc, typename TileInd, typename... WaitEvents>
 PTO_INST RecordEvent MSCATTER(GlobalData &dst, TileSrc &src, TileInd &indexes, WaitEvents &... events);
 ```
 
-### A2/A3 Form
+Call this dispatcher from kernels. The `dst` / `indexes` parameter names are the public API spelling; do not rely on backend implementation names. Per-target `PTO_INTERNAL` entry points are documented separately under [Backend implementation signatures](#backend-implementation-signatures).
 
-```cpp
-template <Coalesce        CMode  = Coalesce::Row,
-          ScatterAtomicOp AtomOp = ScatterAtomicOp::None,
-          ScatterOOB      Oob    = ScatterOOB::Undefined,
-          typename GlobalTable, typename TileSrc, typename TileIdx,
-          typename... WaitEvents>
-PTO_INST RecordEvent MSCATTER(GlobalTable& table, TileSrc& src, TileIdx& idx,
-                              WaitEvents&... events);
-```
-
-A2/A3 has no `ScatterConflict` template parameter (the kernel is always sequential, so collisions are deterministic "last write wins"). Dispatched as a regular AIV function call — no async-launch or cross-core orchestration.
-
-### A5 Form
-
-```cpp
-template <Coalesce         Mode     = Coalesce::Row,
-          ScatterAtomicOp  Atomic   = ScatterAtomicOp::None,
-          ScatterOOB       Oob      = ScatterOOB::Undefined,
-          ScatterConflict  Conflict = ScatterConflict::Last,
-          typename GlobalTable, typename TileSrc, typename TileIdx,
-          typename... WaitEvents>
-PTO_INST RecordEvent MSCATTER(GlobalTable& table, TileSrc& src, TileIdx& idx,
-                              WaitEvents&... events);
-```
-
-The implementation launches one of `simt_mscatter_row_kernel`, `simt_mscatter_row_last_kernel`, `simt_mscatter_elem_kernel`, or `simt_mscatter_elem_last_kernel` through `cce::async_invoke<…>(cce::dim3{32, kLaunchWarps}, …)`. UB addressing inside the SIMT kernel goes through `tile_offset_2d<TileX>(r, c)`, which makes the kernel layout-agnostic for UB tiles. The degenerate Elem `(1, 1)` case bypasses the SIMT launch and runs `MScatterScalarImpl` on the AIV vector core.
-
-### Parameters (NPU forms)
-
-- `table` — destination GM `GlobalTensor`. `GlobalTensor::DType` must be `__gm__ T` matching the source element type.
-- `src` — UB source tile (`TileType::Vec`); shape `[R, C]`.
-- `idx` — UB index tile (`TileType::Vec`).
-- `CMode` / `Mode` — `Coalesce` value (`Row` or `Elem`). First template parameter, so the operating mode is always explicit at the call site.
-- `AtomOp` / `Atomic` — `ScatterAtomicOp` value. `Max` / `Min` are not supported on A2/A3.
-- `Oob` — `ScatterOOB` value for out-of-bounds handling.
-- `Conflict` (**A5 only**) — `ScatterConflict` value. Consulted only when `Atomic == None`.
+Template forms (same parameter list as the base form above): `MSCATTER<Mode>`, `MSCATTER<Mode, Atomic>`, `MSCATTER<Mode, Atomic, Oob>`, and on A5 `MSCATTER<Mode, Atomic, Oob, Conflict>`.
 
 ### Enums
 
@@ -149,10 +112,10 @@ enum class Coalesce : uint8_t {
 };
 
 enum class ScatterAtomicOp : uint8_t {
-    None = 0,  // Plain store (collision-resolved by ScatterConflict on A5)
+    None = 0,  // Plain store (collision-resolved by ScatterConflict on Ascend 950PR/Ascend 950DT)
     Add  = 1,  // Atomic addition
-    Max  = 2,  // Atomic maximum (A5 only)
-    Min  = 3   // Atomic minimum (A5 only)
+    Max  = 2,  // Atomic maximum (Ascend 950PR/Ascend 950DT only)
+    Min  = 3   // Atomic minimum (Ascend 950PR/Ascend 950DT only)
 };
 
 enum class ScatterOOB : uint8_t {
@@ -162,11 +125,48 @@ enum class ScatterOOB : uint8_t {
     Wrap      = 3
 };
 
-enum class ScatterConflict : uint8_t {  // A5 only
+enum class ScatterConflict : uint8_t {  // Ascend 950PR/Ascend 950DT only
     Last    = 0,  // Deterministic: largest source index wins
     Default = 1   // Warp-scheduler dependent
 };
 ```
+
+## Backend implementation signatures
+
+These are the per-target `PTO_INTERNAL` entry points declared in the backend headers. They are **not** part of the public API and may change; they are listed so backend behaviour can be traced to code. Parameters use the backend spelling (`table`, `indices`).
+
+### A2/A3 Form (`include/pto/npu/a2a3/MScatter.hpp`)
+
+```cpp
+template <Coalesce Mode = Coalesce::Row, ScatterAtomicOp Atomic = ScatterAtomicOp::None,
+          ScatterOOB Oob = ScatterOOB::Undefined,
+          typename GlobalTable, typename SrcTile, typename IdxTile>
+PTO_INTERNAL void MSCATTER_IMPL(GlobalTable& table, SrcTile& src, IdxTile& indices);
+```
+
+A2/A3 has no `ScatterConflict` template parameter (the kernel is always sequential, so collisions are deterministic "last write wins"). Dispatched as a regular AIV function call — no async-launch or cross-core orchestration.
+
+### A5 Form (`include/pto/npu/a5/MScatter.hpp`)
+
+```cpp
+template <Coalesce Mode = Coalesce::Row, ScatterAtomicOp Atomic = ScatterAtomicOp::None,
+          ScatterOOB Oob = ScatterOOB::Undefined,
+          ScatterConflict Conflict = ScatterConflict::Last,
+          typename GlobalTable, typename TileSrc, typename TileIdx>
+PTO_INTERNAL void MSCATTER_IMPL(GlobalTable& table, TileSrc& src, TileIdx& indices);
+```
+
+The implementation launches one of `simt_mscatter_row_kernel`, `simt_mscatter_row_last_kernel`, `simt_mscatter_elem_kernel`, or `simt_mscatter_elem_last_kernel` through `cce::async_invoke<…>(cce::dim3{mscatter_cfg::WARP_SIZE, launchWarps}, …)`. UB addressing inside the SIMT kernel goes through `tile_offset_2d<TileX>(r, c)`, which makes the kernel layout-agnostic for UB tiles. The degenerate Elem `(1, 1)` case bypasses the SIMT launch and runs `MScatterScalarImpl` on the AIV vector core.
+
+### Parameters (backend forms)
+
+- `table` — destination GM `GlobalTensor`. `GlobalTensor::DType` must be `__gm__ T` matching the source element type.
+- `src` — UB source tile (`TileType::Vec`); shape `[R, C]`.
+- `indices` — UB index tile (`TileType::Vec`).
+- `Mode` — `Coalesce` value (`Row` or `Elem`). First template parameter, so the operating mode is always explicit at the call site.
+- `Atomic` — `ScatterAtomicOp` value. `Max` / `Min` are not supported on A2/A3.
+- `Oob` — `ScatterOOB` value for out-of-bounds handling.
+- `Conflict` (**Ascend 950PR/Ascend 950DT only**) — `ScatterConflict` value. Consulted only when `Atomic == None`.
 
 ### Atomic Type Support
 
@@ -653,7 +653,7 @@ AICORE void example_elem_sparse(__gm__ float* tablePtr, __gm__ float* srcPtr, __
 }
 ```
 
-### Deterministic Last-Write-Wins (A5 only)
+### Deterministic Last-Write-Wins (Ascend 950PR/Ascend 950DT only)
 
 ```cpp
 AICORE void example_last_deterministic(__gm__ half* tablePtr)

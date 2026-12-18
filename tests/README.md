@@ -11,6 +11,8 @@ PTO Tile Lib 的测试与示例，覆盖 CPU 仿真与 NPU（`sim` 和板上 `np
 - CPU Simulator 全量运行：`python3 tests/run_cpu.py --clean --verbose`
 - GEMM demo：`python3 tests/run_cpu.py --demo gemm --verbose`
 - Flash Attention demo：`python3 tests/run_cpu.py --demo flash_attn --verbose`
+- MLA attention demo：`python3 tests/run_cpu.py --demo mla --verbose`
+- 全部 CPU demo：`python3 tests/run_cpu.py --demo all --verbose`（清单以 `tests/run_cpu.py` 的注册表为准）
 - 单个 ST 用例：`python3 tests/script/run_st.py -r [sim|npu] -v [a3|a5] -t [TEST_CASE] -g [GTEST_FILTER_CASE]`
 - 一键脚本：`./tests/run_st.sh --a3 --sim --all`（见下方说明）、`./tests/run_cpu_tests.sh`
 

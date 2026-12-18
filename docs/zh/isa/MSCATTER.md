@@ -87,52 +87,17 @@ enum class ScatterOOB : uint8_t {
 
 ## C++内建接口
 
-声明于 `include/pto/common/pto_instr.hpp`：
+声明于 `include/pto/common/pto_instr.hpp`（公共分发层）：
 > 公共包含头为 `<pto/pto-inst.hpp>`，内部声明位于 `pto/common/pto_instr.hpp`。
-
-### CPU参考形式
 
 ```cpp
 template <typename GlobalData, typename TileSrc, typename TileInd, typename... WaitEvents>
 PTO_INST RecordEvent MSCATTER(GlobalData &dst, TileSrc &src, TileInd &indexes, WaitEvents &... events);
 ```
 
-### Atlas A2/A3 训练系列产品/Atlas A2/A3 推理系列产品形式
+Kernel 中请调用这个分发接口；上面的 `dst` / `indexes` 是公共 API 的形参拼写，不要依赖后端实现层的命名。后端 `PTO_INTERNAL` 入口单独列在 [后端实现签名](#后端实现签名)。
 
-```cpp
-template <Coalesce        CMode  = Coalesce::Row,
-          ScatterAtomicOp AtomOp = ScatterAtomicOp::None,
-          ScatterOOB      Oob    = ScatterOOB::Undefined,
-          typename GlobalTable, typename TileSrc, typename TileIdx,
-          typename... WaitEvents>
-PTO_INST RecordEvent MSCATTER(GlobalTable& table, TileSrc& src, TileIdx& idx,
-                              WaitEvents&... events);
-```
-
-Atlas A2/A3 训练系列产品/Atlas A2/A3 推理系列产品没有 `ScatterConflict` 模板参数（内核始终顺序执行，碰撞为确定性的"最后写入获胜"）。
-
-### Ascend 950PR/Ascend 950DT形式
-
-```cpp
-template <Coalesce         Mode     = Coalesce::Row,
-          ScatterAtomicOp  Atomic   = ScatterAtomicOp::None,
-          ScatterOOB       Oob      = ScatterOOB::Undefined,
-          ScatterConflict  Conflict = ScatterConflict::Last,
-          typename GlobalTable, typename TileSrc, typename TileIdx,
-          typename... WaitEvents>
-PTO_INST RecordEvent MSCATTER(GlobalTable& table, TileSrc& src, TileIdx& idx,
-                              WaitEvents&... events);
-```
-
-### 参数（NPU形式）
-
-- `table` —目标GM `GlobalTensor`。`GlobalTensor::DType` 必须是 `__gm__ T`，与源元素类型匹配。
-- `src` —UB源tile（`TileType::Vec`）；形状 `[R, C]`。
-- `idx` —UB索引tile（`TileType::Vec`）。
-- `CMode` / `Mode` — `Coalesce` 值（`Row` 或 `Elem`）。
-- `AtomOp` / `Atomic` — `ScatterAtomicOp` 值。Atlas A2/A3 训练系列产品/Atlas A2/A3 推理系列产品不支持 `Max` / `Min`。
-- `Oob` — `ScatterOOB` 值。
-- `Conflict`（**仅Ascend 950PR/Ascend 950DT**）— `ScatterConflict` 值。仅在 `Atomic == None` 时生效。
+模板形式（形参列表与上面的基础形式相同）：`MSCATTER<Mode>`、`MSCATTER<Mode, Atomic>`、`MSCATTER<Mode, Atomic, Oob>`，Ascend 950PR/Ascend 950DT 另外支持 `MSCATTER<Mode, Atomic, Oob, Conflict>`。
 
 ### 枚举
 
@@ -143,10 +108,10 @@ enum class Coalesce : uint8_t {
 };
 
 enum class ScatterAtomicOp : uint8_t {
-    None = 0,  // 普通存储
-    Add  = 1,  // 原子加法
-    Max  = 2,  // 原子最大值（仅 A5）
-    Min  = 3   // 原子最小值（仅 A5）
+    None = 0,  // 普通写（Ascend 950PR/Ascend 950DT 上由 ScatterConflict 决定碰撞处理）
+    Add  = 1,  // 原子加
+    Max  = 2,  // 原子最大（仅 Ascend 950PR/Ascend 950DT）
+    Min  = 3   // 原子最小（仅 Ascend 950PR/Ascend 950DT）
 };
 
 enum class ScatterOOB : uint8_t {
@@ -156,11 +121,46 @@ enum class ScatterOOB : uint8_t {
     Wrap      = 3
 };
 
-enum class ScatterConflict : uint8_t {  // 仅 A5
-    Last    = 0,  // 确定性：最大源索引获胜
-    Default = 1   // warp 调度器依赖
+enum class ScatterConflict : uint8_t {  // 仅 Ascend 950PR/Ascend 950DT
+    Last    = 0,  // 确定性：源索引最大者胜
+    Default = 1   // 取决于 warp 调度
 };
 ```
+
+## 后端实现签名
+
+以下是各后端头文件中的 `PTO_INTERNAL` 入口。它们**不属于公共 API**，可能随实现变化；列出来是为了让上面的行为能追溯到代码。形参使用后端拼写（`table`、`indices`）。
+
+### Atlas A2/A3 形式（`include/pto/npu/a2a3/MScatter.hpp`）
+
+```cpp
+template <Coalesce Mode = Coalesce::Row, ScatterAtomicOp Atomic = ScatterAtomicOp::None,
+          ScatterOOB Oob = ScatterOOB::Undefined,
+          typename GlobalTable, typename SrcTile, typename IdxTile>
+PTO_INTERNAL void MSCATTER_IMPL(GlobalTable& table, SrcTile& src, IdxTile& indices);
+```
+
+Atlas A2/A3 训练系列产品/Atlas A2/A3 推理系列产品没有 `ScatterConflict` 模板参数（内核始终顺序执行，碰撞为确定性的"最后写入获胜"）。
+
+### Ascend 950PR/Ascend 950DT形式（`include/pto/npu/a5/MScatter.hpp`）
+
+```cpp
+template <Coalesce Mode = Coalesce::Row, ScatterAtomicOp Atomic = ScatterAtomicOp::None,
+          ScatterOOB Oob = ScatterOOB::Undefined,
+          ScatterConflict Conflict = ScatterConflict::Last,
+          typename GlobalTable, typename TileSrc, typename TileIdx>
+PTO_INTERNAL void MSCATTER_IMPL(GlobalTable& table, TileSrc& src, TileIdx& indices);
+```
+
+### 参数（后端形式）
+
+- `table` —目标GM `GlobalTensor`。`GlobalTensor::DType` 必须是 `__gm__ T`，与源元素类型匹配。
+- `src` —UB源tile（`TileType::Vec`）；形状 `[R, C]`。
+- `indices` —UB索引tile（`TileType::Vec`）。
+- `Mode` — `Coalesce` 值（`Row` 或 `Elem`）。
+- `Atomic` — `ScatterAtomicOp` 值。Atlas A2/A3 训练系列产品/Atlas A2/A3 推理系列产品不支持 `Max` / `Min`。
+- `Oob` — `ScatterOOB` 值。
+- `Conflict`（**仅Ascend 950PR/Ascend 950DT**）— `ScatterConflict` 值。仅在 `Atomic == None` 时生效。
 
 ### 原子类型支持
 

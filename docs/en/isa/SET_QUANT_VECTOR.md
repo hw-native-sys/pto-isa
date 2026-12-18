@@ -13,9 +13,17 @@
 <!-- end id3 -->
 
 
+## Tile Operation Diagram
+
+![SET_QUANT_VECTOR tile operation](../../figures/isa/SET_QUANT_VECTOR.svg)
+
 ## Introduction
 
 Set the vector quantization parameter for subsequent `TPUSH` operations by configuring the hardware FPC register from a Scaling-type tile's address. The tile address is converted to the quantization parameter address format and written to the hardware quantization configuration.
+
+## Math Interpretation
+
+The instruction binds the scale vector held in `fpTile` (a Scaling-type tile) to the quantization configuration consumed by the following `TPUSH`. Unlike `SET_QUANT_SCALAR`, the parameters are **not per-tensor**: the tile carries per-column (per-channel) scales — the CPU ST uses a `Tile<TileType::Scaling, uint64_t, 1, N, ...>` (1×N row-major tile; element `c` corresponds to column `c`). How a tile element maps to a scale entry (row broadcast, layout) and the exact address encoding written to the FPC register are implementation-defined and target-dependent.
 
 ## C++ Intrinsic
 

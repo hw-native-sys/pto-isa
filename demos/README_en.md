@@ -59,7 +59,11 @@ Auto-mode orchestration examples that let PTO infer the AIC/AIV split and event 
 ```bash
 python3 tests/run_cpu.py --demo gemm --verbose
 python3 tests/run_cpu.py --demo flash_attn --verbose
+python3 tests/run_cpu.py --demo mla --verbose
+python3 tests/run_cpu.py --demo all --verbose
 ```
+
+The demo registry in `tests/run_cpu.py` is the source of truth for this list.
 
 ### A5 Simulator ST (Single-Testcase)
 
@@ -68,6 +72,8 @@ The `demos/` tree targets NPU / CPU; the A5 simulator entry point lives under `t
 ```bash
 python3 tests/script/run_st.py -r sim -v a5 -t tadd -g TADDTest.case_float_64x64_64x64_64x64_64x64
 ```
+
+> This command runs the ST testcases under `tests/npu/a5`; it does **not** run the examples in `demos/baseline` or `demos/cpu`. It needs no NPU device, but it does need the CANN simulator. The A2/A3/A5 paths of `demos/baseline` and `demos/torch_jit` require real hardware and a PyTorch build with `torch_npu`.
 
 See [tests/README.md](../tests/README_en.md) for the full ST workflow (build flags, GoogleTest ABI matching, multi-rank comm tests).
 
@@ -100,7 +106,7 @@ python add_compile_and_run.py
 - Python >= 3.9.x, CMake 3.16+
 
 **For CPU Demos**:
-- C++ compiler with C++23 support. The CPU simulator headers the demos build against use `_Float16`, so the host compiler must pass the probe in `tests/run_cpu.py`:
+- C++ compiler with C++20 support (`demos/cpu/*/CMakeLists.txt` switches to C++23 automatically on GCC >= 14). The CPU simulator headers the demos build against use `_Float16`, so the host compiler must pass the probe in `tests/run_cpu.py`:
   - GCC >= 13, or
   - Clang >= 15 (Apple Clang uses the same 15 threshold).
   Native `std::bfloat16_t` additionally requires a C++23 `<stdfloat>` toolchain (GCC >= 14 / Clang >= 15, see the note in `include/pto/common/type.hpp`). Earlier toolchains (e.g. GCC 11) fail with `Could not find a suitable compiler` before compilation starts.

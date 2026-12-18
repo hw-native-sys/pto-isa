@@ -12,7 +12,7 @@
 - Atlas A2系列产品：不支持
 <!-- end id3 -->
 
-## Tile Operation Diagram
+## 指令示意图
 
 ![TRANDOM tile operation](../../figures/isa/TRANDOM.svg)
 
@@ -20,7 +20,7 @@
 
 使用基于计数器的密码算法在目标Tile中生成随机数。
 
-## 数学解释
+## 数学语义
 
 该指令实现了一个基于计数器的随机数生成器。对于有效区域中的每个元素，它基于密钥和计数器状态，使用可配置轮数的密码类变换生成伪随机值。
 
@@ -30,7 +30,7 @@
 - 64位密钥（2 × 32位字）
 - 类似ChaCha的四分之一轮操作，使用向量指令
 
-## C++内置函数
+## C++内建接口
 
 声明于 `include/pto/common/pto_instr.hpp`：
 > 公共包含头为 `<pto/pto-inst.hpp>`，内部声明位于 `pto/common/pto_instr.hpp`。
@@ -40,7 +40,7 @@ template <uint16_t Rounds = 10, typename DstTile, typename... WaitEvents>
 PTO_INST RecordEvent TRANDOM(DstTile &dst, TRandomKey &key, TRandomCounter &counter, WaitEvents &... events);
 ```
 
-## 约束条件
+## 约束
 
 - **实现检查（Ascend 950PR/Ascend 950DT）**：
     - `DstTile::DType` 必须为以下类型之一：`int32_t`、`uint32_t`。

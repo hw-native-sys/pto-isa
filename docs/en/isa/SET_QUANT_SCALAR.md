@@ -13,11 +13,19 @@
 <!-- end id3 -->
 
 
+## Tile Operation Diagram
+
+![SET_QUANT_SCALAR tile operation](../../figures/isa/SET_QUANT_SCALAR.svg)
+
 ## Introduction
 
 Set the scalar quantization parameter (pre-quantization scale) for subsequent `TPUSH` operations. The scalar value is encoded into the hardware quantization configuration register based on the output data type.
 
 For 8-bit output types (`int8_t` or `uint8_t`), the sign bit is automatically encoded into the configuration value at bit position 46.
+
+## Math Interpretation
+
+The instruction binds one FP32 scalar $s$ = `preQuantScalar` to the quantization configuration consumed by the following `TPUSH`. The configuration is **per-tensor**: the same $s$ applies to every element of the tile pushed next. How $s$ is combined with an element $x$ (scale direction, rounding, saturation, and the exact register encoding) is implementation-defined and target-dependent; for 8-bit output the sign bit is carried in configuration bit 46.
 
 ## C++ Intrinsic
 

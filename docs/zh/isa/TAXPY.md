@@ -12,6 +12,10 @@
 - Atlas A2系列产品：支持
 <!-- end id3 -->
 
+## 指令示意图
+
+![TAXPY tile operation](../../figures/isa/TAXPY.svg)
+
 ## 简介
 
 对Tile执行原位缩放累加（AXPY，$a \cdot x + y$）：将 `src0` 按标量 `scalar` 缩放后累加到 `dst` 上。

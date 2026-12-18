@@ -23,8 +23,9 @@ The CPU simulator is the easiest way to get started. It works on macOS, Linux, a
 - Git
 - Python `>= 3.11`
 - CMake `>= 3.16`
-- A C++ compiler with C++20 support:
-  - Linux: GCC 13+ or Clang 15+ (bfloat16 support enabled for GCC >= 14)
+- A C++ compiler with C++20 support (the `demos/cpu` and `tests/cpu` CMake builds switch to C++23 automatically on GCC >= 14):
+  - Linux: GCC 13+ or Clang 15+ (the probe floor in `tests/run_cpu.py`; older toolchains fail early with `Could not find a suitable compiler`)
+  - Native bfloat16 (`std::bfloat16_t`) requires a C++23 `<stdfloat>` toolchain satisfying `__cplusplus >= 202302L` and defining `__STDCPP_BFLOAT16_T__` (GCC >= 14 satisfies this; Clang 15+ has not been verified here), see `include/pto/common/type.hpp`
   - macOS: Xcode/AppleClang (or Homebrew LLVM)
   - Windows: Visual Studio 2022 Build Tools (MSVC)
 - Python package: `numpy >= 1.22.0`, `ml_dtypes`, `en_dtypes` (dtypes packages are required for some specific tests only)
@@ -150,6 +151,20 @@ Build & run the Flash Attention demo:
   ```bash
   python3 tests/run_cpu.py --demo flash_attn --verbose
   ```
+
+Build & run the MLA attention demo:
+
+  ```bash
+  python3 tests/run_cpu.py --demo mla --verbose
+  ```
+
+Run every registered CPU demo:
+
+  ```bash
+  python3 tests/run_cpu.py --demo all --verbose
+  ```
+
+> The demo list in `tests/run_cpu.py` is the source of truth (`gemm`, `flash_attn`, `mla`, `all`). The demos themselves are described in [demos/README.md](../../demos/README_en.md); the CPU ST suites, build flags and GTest notes are in [tests/README.md](../../tests/README_en.md). When writing your own CPU demo, read the Tile declaration convention in [docs/en/coding/Tile.md](coding/Tile.md), then the row-wise softmax and single-tile GEMM examples in [tutorial.md](coding/tutorial.md) §5/§6.
 
 **Additional Options:**
 

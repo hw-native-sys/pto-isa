@@ -46,7 +46,7 @@ Declared in `include/pto/common/pto_instr.hpp`:
 template <typename TileDataDst, typename TileDataSrc0, typename TileDataSrc1,
           typename TileDataDstIdx, typename TileDataSrc0Idx, typename TileDataSrc1Idx,
           typename... WaitEvents>
-PTO_INST RecordEvent TPARTARGMIN(TileDataDst &dstVal, TileDataSrc0 &src0Val, TileDataSrc1 &src1Val,
+PTO_INST RecordEvent TPARTARGMIN(TileDataDst &dst, TileDataSrc0 &src0, TileDataSrc1 &src1,
                                  TileDataDstIdx &dstIdx, TileDataSrc0Idx &src0Idx, TileDataSrc1Idx &src1Idx,
                                  WaitEvents &... events);
 ```

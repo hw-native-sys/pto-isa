@@ -15,6 +15,10 @@
 
 > **Implementation status**: THISTOGRAM is provided as a C++ intrinsic on the A5 and Kirin9030 back ends and in CPU simulation (`__CPU_SIM`), and is registered in the virtual-ISA indexes (`PTOISA`, `isa/README`, `manifest.yaml`, the `appendix-d` family matrix, and the mkdocs nav). It is available on A5 / Kirin9030 / CPU-sim only (not on A2/A3); it has no public bytecode encoding yet.
 
+## Tile Operation Diagram
+
+![THISTOGRAM tile operation](../../figures/isa/THISTOGRAM.svg)
+
 ## Introduction
 
 Computes a histogram (per byte-value 0–255 occurrence count) over a selected **byte** of each source-tile element, with an optional cascaded filter that restricts the count to elements whose already-processed upper bytes equal supplied index values. It is the **byte-bucket counting primitive of radix sort**: the first pass histograms the most-significant byte (MSB); each subsequent pass histograms the next lower byte but counts only elements whose upper bytes match the previous pass's bucket index, yielding the current radix digit's distribution within a given prefix bucket.

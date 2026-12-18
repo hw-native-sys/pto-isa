@@ -13,6 +13,10 @@
 <!-- end id3 -->
 
 
+## Tile Operation Diagram
+
+![TAXPY tile operation](../../figures/isa/TAXPY.svg)
+
 ## Introduction
 
 Perform an in-place scaled accumulation (AXPY, $a \cdot x + y$) on a tile: scale `src0` by `scalar` and accumulate it into `dst`.
