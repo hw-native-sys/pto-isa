@@ -94,6 +94,40 @@ TSTORE<TStoreL2Hint::NotAllocClean, AtomicType::AtomicAdd>(dst, src);
 
 A2/A3 上 L2 hint **无效果**（所有取值均为 no-op；无 store L2 控制）。A5 上表内取值透传给 DMA。CPU / costmodel 忽略。
 
+## 单行 UB 数据写入多行 GM
+
+在 A5 和 A6 上，`TSTORE(dst, src)` 可通过一条 DMA 指令，将 UB 中一行连续的数据
+写入形状为 `R × W` 的 ND 目标。每组 `W` 个连续元素写入目标的一行，映射关系为
+`dst[i, j] = src[0, i * W + j]`，目标行间的填充区域保持不变。
+
+例如，`src` 包含 32 个连续的 FP32 元素，`output` 指向 GM 中的 8 × 16 矩阵。
+在手动和自动模式下，以下操作均写入每行的前 4 列，其余 12 列保持不变。
+
+```cpp
+using Source = Tile<TileType::Vec, float, 1, 32>;
+using Destination = GlobalTensor<float, Shape<1, 1, 1, 8, 4>, pto::Stride<128, 128, 128, 16, 1>>;
+
+AICORE inline void storeRows(__gm__ float* output, Source& src)
+{
+    Destination dst(output);
+    TSTORE(dst, src);
+}
+```
+
+- 行数或行宽为零时不发出 DMA。
+- 非空目标只有一行时（包括运行时确定行数为 1 的情况），传输宽度为 `src.GetValidCol()`。
+  调试版本会检查该值是否等于 `W`。
+- 拆分单行时，源 tile 必须是未分形的行主序 `TileType::Vec`，物理行数和静态有效行数均为 1。
+  源和目标必须使用相同的、可按字节寻址的元素类型。拆分单行时不支持
+  `float4_e1m2x2_t`、`float4_e2m1x2_t` 等打包的 4 位元素类型。UB 物理行的字节数必须是 32 的倍数，
+  每组 `W` 个元素占用的空间可以少于 32 字节。
+- 写入多行时，目标的前三个维度大小和最后一维的步长均须静态为 1。
+  行数、行宽和行步长可以是动态值。
+- 非空的多行传输要求 `R * W` 等于 `src.GetValidCol()` 且不超过源的物理列数。
+  目标行步长不得小于 `W` 个元素。
+  行数和每组的字节数均须在 21 位无符号整数范围内，目标行步长的字节数须在 40 位无符号整数范围内。
+- 运行时检测到无效的多行传输时，调试版本触发断言，发布版本跳过 DMA。
+
 ## 约束
 
 - **实现检查 （Atlas A2/A3 训练系列产品/Atlas A2/A3 推理系列产品）**:
@@ -130,7 +164,7 @@ A2/A3 上 L2 hint **无效果**（所有取值均为 no-op；无 store L2 控制
         - `sizeof(TileData::DType) == sizeof(GlobalData::DType)`。
         - `TileData::DType` 必须是以下之一：`int8_t`、`uint8_t`、`int16_t`、`uint16_t`、`int32_t`、`uint32_t`、`int64_t`、`uint64_t`、`half`、`bfloat16_t`、`float`、`float8_e4m3_t`、`float8_e5m2_t`、`hifloat8_t`、`float8_e8m0_t`、`float4_e1m2x2_t`、`float4_e2m1x2_t`。
         - 布局必须匹配ND/DN/NZ（或特殊情况：`TileData::Rows == 1` 或 `TileData::Cols == 1`）。
-      该特殊情况下遍历方式取自 Tile 布局而非 `GlobalTensor` 布局：向量按一次连续搬运写入，不使用另一维的跨距。
+      除上述单行 UB 数据写入多行 GM 的情形外，向量按 Tile 布局一次连续写入，不使用另一维的跨距。
       因此 ColMajor 的 `[N, 1]` Tile 经 ND `GlobalTensor` 落盘时占用 `N` 个连续元素，而不是每行跨距一个元素。
         - 强制执行额外的对齐约束（例如，对于ND，行主序宽度（以字节为单位）必须是32的倍数；对于DN，列主序高度（以字节为单位）必须是32的倍数，但有特殊情况例外）。
     - 对于源tile位置为`TileType::Acc`（包括带量化参数的调用形式和原子写入变体）：

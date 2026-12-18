@@ -1,7 +1,7 @@
 #!/usr/bin/python3
 # coding=utf-8
 # --------------------------------------------------------------------------------
-# Copyright (c) 2025 Huawei Technologies Co., Ltd.
+# Copyright (c) 2026 Huawei Technologies Co., Ltd.
 # This program is free software, you can redistribute it and/or modify it under the terms and conditions of
 # CANN Open Software License Agreement Version 2.0 (the "License").
 # Please refer to the License for details. You may not use this file except in compliance with the License.
@@ -11,9 +11,8 @@
 # --------------------------------------------------------------------------------
 
 import os
-import struct
-import ctypes
 import numpy as np
+
 np.random.seed(19)
 
 
@@ -46,6 +45,58 @@ def gen_golden_data(case_name, gInfo):
 
     input_arr.tofile("./input.bin")
     output_arr.tofile("./golden.bin")
+
+
+def gen_flat_stores():
+    def write_case(name, src, dst):
+        directory = "TStoreTest." + name
+        os.makedirs(directory, exist_ok=True)
+        src.tofile(os.path.join(directory, "input.bin"))
+        dst.tofile(os.path.join(directory, "golden.bin"))
+
+    # Nonzero values make writes to the zero-filled gaps and guards visible.
+    for name, rows, width, pitch in [
+        ("PackedRows_Contiguous", 1, 32, 32),
+        ("PackedRows_Strided", 32, 1, 4),
+        ("PackedRows_MultiColumn", 8, 4, 16),
+        ("PackedRows_Dynamic", 4, 3, 8),
+        ("PackedRows_Empty", 0, 4, 8),
+        ("FlatStore_PaddedRow", 1, 13, 32),
+    ]:
+        elements = max(0, rows - 1) * pitch + 32 + 16
+        src = np.arange(1, elements + 1, dtype=np.float32)
+        dst = np.zeros_like(src)
+        for row in range(rows):
+            start = 8 + row * pitch
+            dst[start : start + width] = src[row * width : (row + 1) * width]
+        if rows == 0:
+            dst[0] = src[0]  # One element is copied after the empty store.
+        write_case(name, src, dst)
+
+    # Exercise three-byte bursts, six-byte bursts and full 64-bit values.
+    for name, dtype in [("PackedRows_Byte", np.uint8), ("PackedRows_FP16", np.float16), ("PackedRows_Int64", np.int64)]:
+        src = np.arange(1, 73, dtype=dtype)
+        if dtype == np.int64:
+            src += src << 32
+        dst = np.zeros_like(src)
+        dst[8:40].reshape(4, 8)[:, :3] = src[:12].reshape(4, 3)
+        write_case(name, src, dst)
+
+    # Only the positive controls and the one-element loop probe may modify their regions.
+    src = np.arange(1, 27 * 64 + 1, dtype=np.float32)
+    dst = np.zeros_like(src)
+    regions = dst.reshape(-1, 64)
+    regions[8:10, :13] = src[:13]
+    regions[10, 0] = src[0]
+    regions[24:26, :32] = src[:32]
+    regions[26, :13] = src[:13]
+    write_case("PackedRows_Guards", src, dst)
+
+    # Compare BF16 bit patterns exactly, including padding in every GM row.
+    src = (0x3000 + (np.arange(32 * 1024) * 29) % 0x1800).astype(np.uint16)
+    dst = np.zeros_like(src)
+    dst[16 : 16 + 32 * 512].reshape(32, 512)[:, :256] = src.reshape(32, 1024)[:, :256]
+    write_case("FlatStore_Pitched", src, dst)
 
 
 class GlobalTensorInfo:
@@ -110,3 +161,5 @@ if __name__ == "__main__":
         os.chdir(case_name)
         gen_golden_data(case_name, case_params_list[i])
         os.chdir(original_dir)
+
+    gen_flat_stores()

@@ -361,17 +361,30 @@ PTO_INTERNAL void TStoreInstr(
         static_cast<uint8_t>(l2Control), burstDstStride, burstSrcStride);
 }
 
+// A5 and A6 validate the inner dimensions and 40-bit byte pitch before narrowing.
+// A single source row also needs the original outer extents to reject unsupported splits.
+#if defined(PTO_NPU_ARCH_A5) || defined(PTO_NPU_ARCH_A6)
+using TStoreInnerDim = int64_t;
+template <typename TileData>
+using TStoreOuterDim = std::conditional_t<TileData::Rows == 1, int64_t, int>;
+#else
+using TStoreInnerDim = int;
+template <typename TileData>
+using TStoreOuterDim = int;
+#endif
+
 template <typename GlobalData, typename TileData, TStoreL2Hint l2Control = TStoreL2Hint::NormalFirstVictim>
 PTO_INTERNAL void TStoreVecND(
-    typename GlobalData::DType* dstAddr, __ubuf__ typename TileData::DType* srcAddr, int gShape0, int gShape1,
-    int gShape2, int gShape3, int gShape4, int gStride0, int gStride1, int gStride2, int gStride3, int gStride4,
-    int validRow, int validCol);
+    typename GlobalData::DType* dstAddr, __ubuf__ typename TileData::DType* srcAddr, TStoreOuterDim<TileData> gShape0,
+    TStoreOuterDim<TileData> gShape1, TStoreOuterDim<TileData> gShape2, TStoreInnerDim gShape3, TStoreInnerDim gShape4,
+    int gStride0, int gStride1, int gStride2, TStoreInnerDim gStride3, TStoreInnerDim gStride4, int validRow,
+    int validCol);
 
 template <typename GlobalData, typename TileData, TStoreL2Hint l2Control = TStoreL2Hint::NormalFirstVictim>
 PTO_INTERNAL void TStoreVecDN(
     typename GlobalData::DType* dstAddr, __ubuf__ typename TileData::DType* srcAddr, int gShape0, int gShape1,
-    int gShape2, int gShape3, int gShape4, int gStride0, int gStride1, int gStride2, int gStride3, int gStride4,
-    int validRow, int validCol);
+    int gShape2, TStoreInnerDim gShape3, TStoreInnerDim gShape4, int gStride0, int gStride1, int gStride2,
+    TStoreInnerDim gStride3, TStoreInnerDim gStride4, int validRow, int validCol);
 
 template <typename GlobalData, typename TileData, TStoreL2Hint l2Control = TStoreL2Hint::NormalFirstVictim>
 PTO_INTERNAL void TStoreVecNZ(
@@ -426,9 +439,10 @@ PTO_INTERNAL void TStoreVecNZ(
 }
 template <typename GlobalData, typename TileData, TStoreL2Hint l2Control = TStoreL2Hint::NormalFirstVictim>
 __tf__ AICORE OP_NAME(TSTORE) OP_TYPE(memory) void TStore(
-    typename GlobalData::DType __out__* dst, typename TileData::TileDType __in__ src, int gShape0, int gShape1,
-    int gShape2, int gShape3, int gShape4, int gStride0, int gStride1, int gStride2, int gStride3, int gStride4,
-    int validRow, int validCol)
+    typename GlobalData::DType __out__* dst, typename TileData::TileDType __in__ src, TStoreOuterDim<TileData> gShape0,
+    TStoreOuterDim<TileData> gShape1, TStoreOuterDim<TileData> gShape2, TStoreInnerDim gShape3, TStoreInnerDim gShape4,
+    int gStride0, int gStride1, int gStride2, TStoreInnerDim gStride3, TStoreInnerDim gStride4, int validRow,
+    int validCol)
 {
     __ubuf__ typename TileData::DType* srcAddr = (__ubuf__ typename TileData::DType*)__cce_get_tile_ptr(src);
     typename GlobalData::DType* dstAddr = dst;
