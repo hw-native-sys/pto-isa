@@ -79,6 +79,8 @@ struct UrmaTransportConfig {
     uint32_t jettiesPerCore{1};
     uint32_t sqDepth{0};
     urma::UrmaCqConsumer cqConsumer{urma::UrmaCqConsumer::AivSelf};
+    // Configure before resource creation, independently of the Jetty/peer layout.
+    uint8_t shareCq{0U};
 };
 #endif
 
@@ -129,7 +131,8 @@ inline aclError PtoCommGetWorkspaceSize(DmaEngine engine, const WorkspaceRequest
             return urma::UrmaWorkspaceManager::GetWorkspaceSize(
                 req.rankNum, requiredBytes, urmaConfig != nullptr ? urmaConfig->layout : urma::UrmaLayout::PER_PEER,
                 urmaConfig != nullptr ? urmaConfig->aivCount : urma::kUrmaAutoAivCount,
-                urmaConfig != nullptr ? urmaConfig->jettiesPerCore : 1U);
+                urmaConfig != nullptr ? urmaConfig->jettiesPerCore : 1U,
+                urmaConfig != nullptr ? urmaConfig->shareCq : false);
         }
 #endif
 #if PTO_COMM_WORKSPACE_RDMA_SUPPORTED
@@ -229,6 +232,7 @@ inline aclError CreateUrmaWorkspace(
     }
     auto comm = reinterpret_cast<HcclComm>(req.hcclComm);
     const auto* urmaConfig = req.urma;
+    const bool shareCq = urmaConfig != nullptr && urmaConfig->shareCq;
     bool initOk = false;
     try {
         initOk =
@@ -238,7 +242,7 @@ inline aclError CreateUrmaWorkspace(
                 urmaConfig != nullptr ? urmaConfig->aivCount : urma::kUrmaAutoAivCount,
                 urmaConfig != nullptr ? urmaConfig->jettiesPerCore : 1U,
                 urmaConfig != nullptr ? urmaConfig->sqDepth : 0U, urma::UrmaWorkspaceManager::kDefaultSharedTagPrefix,
-                urmaConfig != nullptr ? urmaConfig->cqConsumer : urma::UrmaCqConsumer::AivSelf) &&
+                shareCq, urmaConfig != nullptr ? urmaConfig->cqConsumer : urma::UrmaCqConsumer::AivSelf) &&
             manager->GetWorkspaceAddr() != nullptr;
     } catch (...) {
         // Route an Init exception through the same failure policy as a false

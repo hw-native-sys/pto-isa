@@ -81,37 +81,19 @@ public:
           sharedPeerOrder_(channels.Routes().SharedPeerOrder()),
           channelsPerJetty_(channels.ChannelsPerJetty()),
           peerBaseAddrs_(peerBaseAddrs),
+          channels_(channels),
           cqConsumer_(params.cqConsumer)
     {}
 
-    bool ExtractAndFillUrmaInfo()
-    {
-        UrmaPeerInfoTables tables(static_cast<size_t>(CtxRowCount()), static_cast<size_t>(TargetRowCount()));
-
-        const bool extracted = IsPerPeer() ? ExtractPerPeerInfo(tables) : ExtractSharedPoolInfo(tables);
-        if (!extracted) {
-            return false;
-        }
-        if (!CtxRowsAreDistinctQueues(tables.wqList, tables.cqList)) {
-            return false;
-        }
-        if (!InitializeAsyncQueueState(tables)) {
-            return false;
-        }
-        peerBaseAddrs_.resize(rankCount_);
-        for (uint32_t peer = 0; peer < rankCount_; ++peer) {
-            peerBaseAddrs_[peer] = tables.memList[TargetRow(0U, peer)].addr;
-        }
-        if (!AllocAndCopyEidTable(tables)) {
-            return false;
-        }
-        if (!BuildAndCopyUrmaInfoTable(tables)) {
-            return false;
-        }
-        return true;
-    }
+    bool ExtractAndFillUrmaInfo();
 
 private:
+    bool BuildSharedUrmaInfo();
+
+    bool PrepareSharedQueueTables(const detail::WorkspaceLayout& workspace, UrmaPeerInfoTables& tables);
+
+    bool InitializeSharedJfcState(const detail::WorkspaceLayout& workspace);
+
     bool InitializeAsyncQueueState(UrmaPeerInfoTables& tables)
     {
         auto& wqList = tables.wqList;
@@ -433,6 +415,10 @@ private:
         info->gatherQueueStageCapacity = GatherQueueStageCapacity();
         info->localMrBase = reinterpret_cast<uint64_t>(symmetricAddr_);
         info->localMrLength = symmetricSize_;
+        SetSharedJfcStateAddress(
+            *info, channels_.IsSharedCq() ?
+                       AlignUp(reinterpret_cast<uint64_t>(notifyPoolDevice_) + notifyPoolSize_, kCacheLineSize) :
+                       0U);
 
         uint8_t* devAddr = static_cast<uint8_t*>(urmaInfoDevice_) + kUrmaQueueMetadataOffset;
         info->sqPtr = reinterpret_cast<uint64_t>(devAddr);
@@ -544,11 +530,14 @@ private:
     const std::vector<uint32_t>& sharedPeerOrder_;
     uint32_t channelsPerJetty_;
     std::vector<uint64_t>& peerBaseAddrs_;
+    const UrmaWorkspaceChannels& channels_;
     UrmaCqConsumer cqConsumer_;
 };
 
 } // namespace urma
 } // namespace comm
 } // namespace pto
+
+#include "pto/comm/async/urma/urma_workspace_extract_impl.hpp"
 
 #endif // PTO_COMM_ASYNC_URMA_WORKSPACE_EXTRACT_HPP

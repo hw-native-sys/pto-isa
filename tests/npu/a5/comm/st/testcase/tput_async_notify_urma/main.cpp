@@ -83,6 +83,26 @@ TEST(TPutAsyncNotifyUrma, Pool_SetOver256MB_Chunked)
     ASSERT_TRUE((RunNotifyUrmaPool<int32_t, 67371008, 1, 4>(2, 2, 0, 0)));
 }
 
+// Exercise SET and AtomicAdd notifications on both queues sharing one CQ.
+TEST(TPutAsyncNotifyUrma, SharedCq_OneAivTwoJetties)
+{
+    if (CommMpiSize() != 2) {
+        GTEST_SKIP() << "Requires exactly 2 MPI ranks";
+    }
+    ASSERT_TRUE(RunTPutAsyncNotifyUrmaSharedCq(1U, 2U, UrmaNotifyStMode::Set));
+    ASSERT_TRUE(RunTPutAsyncNotifyUrmaSharedCq(1U, 2U, UrmaNotifyStMode::AtomicAdd));
+}
+
+// Exercise two AIVs with four queues each and one shared completion queue.
+TEST(TPutAsyncNotifyUrma, SharedCq_TwoAivFourJettiesPerAiv)
+{
+    if (CommMpiSize() != 2) {
+        GTEST_SKIP() << "Requires exactly 2 MPI ranks";
+    }
+    ASSERT_TRUE(RunTPutAsyncNotifyUrmaSharedCq(2U, 4U, UrmaNotifyStMode::Set));
+    ASSERT_TRUE(RunTPutAsyncNotifyUrmaSharedCq(2U, 4U, UrmaNotifyStMode::AtomicAdd));
+}
+
 int main(int argc, char** argv)
 {
     CommMpiInit(&argc, &argv);

@@ -196,20 +196,22 @@ AICORE inline void InitializeUrmaQueueStageOnWq(
     if (queueStage->initialized != 0U) {
         if (queueStage->state == UrmaQueueState::Clean &&
             queueStage->nextBbSequence == queueStage->publishedBbSequence) {
-            const uint32_t bbSequence = workQueue->bbProducer;
+            const uint32_t bbSequence = GetUrmaPostedBb(workQueue, session);
             queueStage->publishedBbSequence = bbSequence;
             queueStage->nextBbSequence = bbSequence;
-            queueStage->publishedCqeSequence = workQueue->submittedWqeCount;
-            queueStage->nextCqeSequence = workQueue->submittedWqeCount;
+            const uint32_t submittedCqeSequence = GetUrmaSubmittedCqeSequence(workQueue, session);
+            queueStage->publishedCqeSequence = submittedCqeSequence;
+            queueStage->nextCqeSequence = submittedCqeSequence;
             queueStage->unpublishedTailNoCqe = 0U;
         }
         return;
     }
-    const uint32_t bbSequence = workQueue->bbProducer;
+    const uint32_t bbSequence = GetUrmaPostedBb(workQueue, session);
     queueStage->publishedBbSequence = bbSequence;
     queueStage->nextBbSequence = bbSequence;
-    queueStage->publishedCqeSequence = workQueue->submittedWqeCount;
-    queueStage->nextCqeSequence = workQueue->submittedWqeCount;
+    const uint32_t submittedCqeSequence = GetUrmaSubmittedCqeSequence(workQueue, session);
+    queueStage->publishedCqeSequence = submittedCqeSequence;
+    queueStage->nextCqeSequence = submittedCqeSequence;
     queueStage->lastPeer = peer;
     queueStage->state = UrmaQueueState::Clean;
     queueStage->unpublishedTailNoCqe = 0U;
@@ -223,7 +225,8 @@ AICORE inline void RecordFailedReclaimEventSlot(
     __gm__ const UrmaQueueStage* stage, uint32_t beginCqe, AsyncEvent& published)
 {
     const uint32_t targetCqe = stage->publishedCqeSequence;
-    const uint32_t completed = completionQueue->completedCqe;
+    const uint32_t completed =
+        GetUrmaCompletedCqeSequence(GetWqContextAt(session, peer, jettyIndex), completionQueue, session);
     if (beginCqe == targetCqe || SequenceReached(completed, targetCqe)) {
         return;
     }
@@ -250,22 +253,24 @@ AICORE PTO_INLINE bool ReclaimUrmaQueueOnWq(
     const bool wasUnpublished = UrmaStageUnpublishedForSession(stage, session.rt.urma.sessionEpoch);
     const uint32_t beginCqe = stage->publishedCqeSequence;
     if (needsNop) {
-        while (!SequenceReached(completionQueue->completedCqe, workQueue->submittedWqeCount)) {
+        while (!SequenceReached(
+            GetUrmaCompletedCqeSequence(workQueue, completionQueue, session),
+            GetUrmaSubmittedCqeSequence(workQueue, session))) {
             bool retired = false;
             if (!UrmaPollCqAt(
-                    session, peer, jettyIndex, workQueue->completedBb, completionQueue->completedCqe + 1U, false,
-                    retired)) {
+                    session, peer, jettyIndex, GetUrmaCompletedBb(workQueue, session),
+                    GetUrmaCompletedCqeSequence(workQueue, completionQueue, session) + 1U, false, retired)) {
                 return false;
             }
             if (!retired) {
                 break;
             }
-            if (HasUrmaQueueCapacity(workQueue, completionQueue, request)) {
+            if (HasUrmaQueueCapacity(workQueue, completionQueue, request, session)) {
                 return true;
             }
         }
         if (!HasUrmaQueueCapacity(
-                workQueue, completionQueue, {stage->nextBbSequence, stage->nextCqeSequence, 1U, 1U})) {
+                workQueue, completionQueue, {stage->nextBbSequence, stage->nextCqeSequence, 1U, 1U}, session)) {
             return false;
         }
         const uint32_t nopPeer =
@@ -280,7 +285,9 @@ AICORE PTO_INLINE bool ReclaimUrmaQueueOnWq(
         stage->state = UrmaQueueState::FinalQueued;
         stage->lastPeer = nopPeer;
     }
-    PublishUrmaQueueStageOnWq(session, header, workQueue, stage, wasPending, wasUnpublished);
+    if (!PublishUrmaQueueStageOnWq(session, header, workQueue, stage, wasPending, wasUnpublished)) {
+        return false;
+    }
     // Commit and update the stage before waiting so a failed poll cannot rewind a posted SQ.
     if (WaitForUrmaPostedQueue(session, peer, jettyIndex, workQueue, completionQueue)) {
         return true;
@@ -302,7 +309,8 @@ AICORE __attribute__((noinline)) inline bool ReclaimUrmaStageRoom(
         dsb(DSB_DDR);
         if (HasUrmaQueueCapacity(
                 wq, cq,
-                {stage->nextBbSequence, stage->nextCqeSequence, request.requiredBbCount, request.requiredCqeCount})) {
+                {stage->nextBbSequence, stage->nextCqeSequence, request.requiredBbCount, request.requiredCqeCount},
+                session)) {
             return true;
         }
     }
@@ -327,7 +335,7 @@ AICORE inline uint32_t NextUrmaBatchOperationCount(
 }
 
 template <bool stageAdopted = false>
-AICORE inline void CommitUrmaQueueStageOnWq(
+AICORE inline bool CommitUrmaQueueStageOnWq(
     const AsyncSession& session, __gm__ UrmaAivRuntimeHeader* header, __gm__ UrmaWQCtx* wq,
     __gm__ UrmaQueueStage* stage, uint32_t peer, uint32_t targetBb, uint32_t targetCqe, bool publish)
 {
@@ -351,11 +359,11 @@ AICORE inline void CommitUrmaQueueStageOnWq(
         stage->state = policy == UrmaCqePolicy::NoCqe ? UrmaQueueState::OpenNoCqePrefix :
                        policy == UrmaCqePolicy::Final ? UrmaQueueState::FinalQueued :
                                                         UrmaQueueState::Clean;
-        PublishUrmaQueueStageOnWq(session, header, wq, stage, wasPending, wasUnpublished);
-        return;
+        return PublishUrmaQueueStageOnWq(session, header, wq, stage, wasPending, wasUnpublished);
     }
     NoteUrmaSessionUnpublished(
         session, wasUnpublished, targetBb != stage->publishedBbSequence || targetCqe != stage->publishedCqeSequence);
+    return true;
 }
 
 template <bool singleJetty>
@@ -389,7 +397,7 @@ AICORE PTO_INLINE bool AppendOneAddressClosingNops(
         const uint32_t jetty = session.qpIdxBase + slot;
         auto* wq = SelectOneAddressStageWq<singleJetty>(session, stagePeer, peer, jetty, singleWq);
         auto* cq = GetCqContextAt(session, stagePeer, jetty);
-        if (!HasUrmaQueueCapacity(wq, cq, {stage->nextBbSequence, stage->nextCqeSequence, 1U, 1U})) {
+        if (!HasUrmaQueueCapacity(wq, cq, {stage->nextBbSequence, stage->nextCqeSequence, 1U, 1U}, session)) {
             return false;
         }
         FillUrmaFinalNopStaged(
@@ -420,8 +428,11 @@ AICORE PTO_INLINE bool CommitOneAddressStageSlots(
             state.lastOnly = policy == UrmaCqePolicy::Final ? 1U : 0U;
             auto* wq = SelectOneAddressStageWq<singleJetty>(session, state.peer, peer, jetty, singleWq);
             InitializeUrmaQueueStageOnWq<true>(session, wq, state.peer, stage);
-            CommitUrmaQueueStageOnWq<true>(
-                session, runtime.header, wq, stage, state.peer, state.pendingHead, state.submittedWqeCount, publish);
+            if (!CommitUrmaQueueStageOnWq<true>(
+                    session, runtime.header, wq, stage, state.peer, state.pendingHead, state.submittedWqeCount,
+                    publish)) {
+                return false;
+            }
         } else if (publish && stage->initialized != 0U && stage->nextBbSequence != stage->publishedBbSequence) {
             const uint32_t stagePeer = info->layout == UrmaLayout::SHARED_POOL ? stage->lastPeer : peer;
             if (stagePeer >= info->rankCount) {
@@ -432,7 +443,9 @@ AICORE PTO_INLINE bool CommitOneAddressStageSlots(
             state.lastOnly = stage->unpublishedFinalTail;
             auto* wq = SelectOneAddressStageWq<singleJetty>(session, stagePeer, peer, jetty, singleWq);
             const bool wasUnpublished = UrmaStageUnpublishedForSession(stage, session.rt.urma.sessionEpoch);
-            PublishUrmaQueueStageOnWq(session, runtime.header, wq, stage, wasPending, wasUnpublished);
+            if (!PublishUrmaQueueStageOnWq(session, runtime.header, wq, stage, wasPending, wasUnpublished)) {
+                return false;
+            }
             state.pendingHead = stage->nextBbSequence;
             state.submittedWqeCount = stage->nextCqeSequence;
             state.used = 1U;

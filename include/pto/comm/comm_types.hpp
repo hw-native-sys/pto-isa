@@ -222,7 +222,7 @@ struct AsyncEvent {
     uint16_t urmaJettyCount{0};
     bool postFailed{false};
     uint8_t urmaActiveSlotMask{0};
-    // A selected jetty exposes every CQE in (begin, target], including sequence wrap.
+    // Private-JFC completion-record ranges include every CQE in (begin, target], including sequence wrap.
     uint32_t urmaBeginCqePerJetty[urma::kUrmaMaxJettiesPerCore]{};
 
     AICORE constexpr AsyncEvent() = default;
@@ -249,6 +249,7 @@ struct AsyncEvent {
     // kCompletionRecordCountError if the session, handle, or any record cannot be resolved. A
     // consumer must treat that sentinel as an error rather than as an empty event. CompletionRecordAt
     // returns an empty record (addr == nullptr) when the requested record cannot be resolved.
+    // A non-empty shared-JFC URMA event exposes no records: Count returns the error sentinel and At is empty.
     PTO_INTERNAL uint32_t CompletionRecordCount(const AsyncSession& session) const;
     PTO_INTERNAL AsyncCompletionRecord CompletionRecordAt(const AsyncSession& session, uint32_t idx) const;
 };

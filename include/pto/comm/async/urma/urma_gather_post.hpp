@@ -80,7 +80,7 @@ AICORE PTO_INLINE bool EnsureGatherOneAddressStageRoom(
         auto* cq = (singleJetty && stagePeer == peer) ? singleCq : GetCqContextAt(session, stagePeer, jettyIdx);
         const UrmaQueueCapacityRequest request{
             stage->nextBbSequence, stage->nextCqeSequence, requiredBbCount, slotRequiredCqe[slotIdx]};
-        if (!HasUrmaQueueCapacity(wq, cq, request)) {
+        if (!HasUrmaQueueCapacity(wq, cq, request, session)) {
             if (!ReclaimUrmaStageRoom(session, runtime->header, stagePeer, jettyIdx, stage, wq, cq, request, event)) {
                 return false;
             }
@@ -122,13 +122,14 @@ AICORE PTO_INLINE bool ReserveGatherOneAddressDirectSlots(
         __gm__ UrmaWQCtx* wq = singleJetty ? singleWq : GetWqContextAt(session, peer, jettyIdx);
         __gm__ UrmaCqCtx* cq = singleJetty ? singleCq : GetCqContextAt(session, peer, jettyIdx);
         if (!EnsureUrmaRingRoom(
-                session, peer, jettyIdx, wq, cq, {wq->bbProducer, wq->submittedWqeCount, bbOnSlot, sqeOnSlot})) {
+                session, peer, jettyIdx, wq, cq,
+                {GetUrmaPostedBb(wq, session), GetUrmaSubmittedCqeSequence(wq, session), bbOnSlot, sqeOnSlot})) {
             return false;
         }
         auto& slotState = slots[slotIdx];
-        slotState.pendingHead = wq->bbProducer;
+        slotState.pendingHead = GetUrmaPostedBb(wq, session);
         slotState.announcedHead = slotState.pendingHead;
-        slotState.beginCqe = wq->submittedWqeCount;
+        slotState.beginCqe = GetUrmaSubmittedCqeSequence(wq, session);
         slotState.submittedWqeCount = slotState.beginCqe;
         slotState.used = 1U;
     }
@@ -163,7 +164,7 @@ AICORE PTO_INLINE void EmitGatherOneAddressGroup(
 }
 
 template <bool singleJetty>
-AICORE PTO_INLINE void CommitGatherOneAddressDirect(
+AICORE PTO_INLINE bool CommitGatherOneAddressDirect(
     const AsyncSession& session, uint32_t peer, __gm__ UrmaWQCtx* singleWq, const UrmaOneAddressSlotState* slots,
     uint32_t sqeOrdinal, AsyncEvent& event, __gm__ UrmaWQCtx* const* slotWq = nullptr)
 {
@@ -175,11 +176,15 @@ AICORE PTO_INLINE void CommitGatherOneAddressDirect(
             auto* wq = singleJetty ? singleWq :
                                      (slotWq != nullptr ? slotWq[commitSlotIdx] :
                                                           GetWqContextAt(session, peer, baseJetty + commitSlotIdx));
-            CommitPostedWqes(wq, slotState.pendingHead, slotState.submittedWqeCount, session);
+            if (!CommitPostedWqes(wq, slotState.pendingHead, slotState.submittedWqeCount, session)) {
+                event = FailUrmaEvent(event);
+                return false;
+            }
         }
     }
     session.rt.urma.nextWqeSeq += sqeOrdinal;
     event = MakeUrmaOneAddressEvent(session, peer, slots, qpCount);
+    return true;
 }
 
 template <bool singleJetty, bool useSimt>
@@ -308,8 +313,7 @@ AICORE inline bool PostUrmaGatherOneAddress(
         }
         return ok;
     }
-    CommitGatherOneAddressDirect<singleJetty>(session, peer, cache.wq, slots, sqeOrdinal, event);
-    return true;
+    return CommitGatherOneAddressDirect<singleJetty>(session, peer, cache.wq, slots, sqeOrdinal, event);
 }
 
 template <typename Target, bool useSimt, bool useStage, typename LocalList>

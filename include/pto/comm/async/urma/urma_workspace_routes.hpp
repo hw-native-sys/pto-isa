@@ -15,6 +15,7 @@ See LICENSE in the root of the software repository for the full text of the Lice
 #error "urma_workspace_routes.hpp is a host-only header and cannot be included in device code."
 #endif
 
+#include <algorithm>
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
@@ -64,11 +65,15 @@ public:
         return BuildCanonicalRailPlan();
     }
 
-    bool BuildRailPlan()
+    bool BuildRailPlan(bool shareCq = false)
     {
         if (rankCount_ <= 1) {
             PTO_HOST_LOG_ERROR("URMA", "Rail planning: shared pool needs at least one peer, rankCount=" << rankCount_);
             return false;
+        }
+
+        if (shareCq) {
+            return BuildSharedJfcRailPlan();
         }
 
         std::vector<std::vector<PeerLink>> bestPairLinks;
@@ -181,6 +186,75 @@ public:
 
 private:
     using RailPort = detail::RailPort;
+
+    static const void* GetSharedJfcEidAddress(const CommAddr& address)
+    {
+        if (address.type == COMM_ADDR_TYPE_EID) {
+            return address.eid;
+        }
+        return address.type == COMM_ADDR_TYPE_IP_V6 ? &address.addr6 : nullptr;
+    }
+
+    static bool SameSharedJfcContext(const EndpointDesc& a, const EndpointDesc& b)
+    {
+        const void* aEid = GetSharedJfcEidAddress(a.commAddr);
+        const void* bEid = GetSharedJfcEidAddress(b.commAddr);
+        const bool aDevice = a.loc.locType == ENDPOINT_LOC_TYPE_DEVICE;
+        const bool bDevice = b.loc.locType == ENDPOINT_LOC_TYPE_DEVICE;
+        return aEid != nullptr && bEid != nullptr && std::memcmp(aEid, bEid, sizeof(a.commAddr.eid)) == 0 &&
+               aDevice == bDevice && (!aDevice || a.loc.device.devPhyId == b.loc.device.devPhyId);
+    }
+
+    bool BuildSharedJfcRailPlan()
+    {
+        auto layers = detail::SharedPoolNetLayers(comm_);
+        layers.push_back(0U);
+        std::sort(layers.begin(), layers.end());
+        layers.erase(std::unique(layers.begin(), layers.end()), layers.end());
+        for (uint32_t layer : layers) {
+            std::vector<std::vector<PeerLink>> pairLinks;
+            if (!CollectAllPairLinks(layer, pairLinks)) {
+                continue;
+            }
+            auto ports = detail::DistinctRank0Ports(rankCount_, pairLinks);
+            std::sort(ports.begin(), ports.end(), detail::EndpointPortLess);
+            std::vector<RailPort> rails;
+            std::vector<EndpointDesc> contextPorts;
+            for (const EndpointDesc& port : ports) {
+                if (!detail::PortFormsCompleteRailOn(rankCount_, port, detail::kCommProtocolUbcCtp, pairLinks)) {
+                    continue;
+                }
+                std::vector<EndpointDesc> candidatePorts(rankCount_);
+                candidatePorts[0] = port;
+                bool compatible = GetSharedJfcEidAddress(port.commAddr) != nullptr;
+                for (uint32_t peer = 1U; compatible && peer < rankCount_; peer = peer + 1U) {
+                    PeerLink paired{};
+                    compatible = detail::PickPairedLink(
+                        rankCount_, 0U, peer, port, detail::kCommProtocolUbcCtp, pairLinks, paired);
+                    if (compatible) {
+                        candidatePorts[peer] = paired.remoteEp;
+                        compatible = GetSharedJfcEidAddress(candidatePorts[peer].commAddr) != nullptr;
+                    }
+                }
+                for (uint32_t peer = 0U; compatible && !contextPorts.empty() && peer < rankCount_; peer = peer + 1U) {
+                    compatible = SameSharedJfcContext(contextPorts[peer], candidatePorts[peer]);
+                }
+                if (!compatible) {
+                    continue;
+                }
+                if (contextPorts.empty()) {
+                    contextPorts = std::move(candidatePorts);
+                }
+                rails.push_back(RailPort{port, detail::kCommProtocolUbcCtp});
+            }
+            if (!rails.empty()) {
+                netLayer_ = layer;
+                return FillRailPeerLinks(rails, pairLinks);
+            }
+        }
+        PTO_HOST_LOG_ERROR("URMA", "shared JFC has no complete UB_CTP rail group with one context per rank");
+        return false;
+    }
 
     bool FindPeerLink(uint32_t peer, PeerLink& out) const
     {

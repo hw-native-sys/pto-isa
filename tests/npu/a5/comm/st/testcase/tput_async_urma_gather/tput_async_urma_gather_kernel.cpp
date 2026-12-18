@@ -1664,3 +1664,156 @@ bool RunPutAsyncUrmaGatherQueueBoundary(int rankCount, bool sharedPool, bool wra
             return success;
         });
 }
+
+constexpr uint32_t kSharedCqMaxAivs = 2U;
+constexpr uint32_t kSharedCqMaxJetties = 4U;
+constexpr uint32_t kSharedCqStride = 64U;
+constexpr uint32_t kSharedCqDataBytes = 16U;
+constexpr size_t kSharedCqAreaBytes = kSharedCqMaxAivs * kSharedCqMaxJetties * kSharedCqStride;
+constexpr size_t kSharedCqDescriptorOffset = kSharedCqMaxAivs * kSharedCqStride;
+constexpr size_t kSharedCqPayloadOffset = kSharedCqDescriptorOffset + kSharedCqAreaBytes;
+constexpr size_t kSharedCqReceiveOffset = kSharedCqPayloadOffset + kSharedCqAreaBytes;
+constexpr size_t kSharedCqWorkspaceBytes = kSharedCqReceiveOffset + kSharedCqAreaBytes;
+
+__global__ AICORE void TPutAsyncUrmaGatherSharedCqKernel(
+    __gm__ uint8_t* buffer, __gm__ uint8_t* workspace, uint32_t peer, uint32_t aivCount, uint32_t jettiesPerCore)
+{
+#ifdef PTO_URMA_SUPPORTED
+    const uint32_t aiv = get_block_idx() * get_subblockdim() + get_subblockid();
+    if (aiv >= aivCount) {
+        return;
+    }
+    using namespace pto::comm;
+    auto* status = reinterpret_cast<__gm__ uint32_t*>(buffer + aiv * kSharedCqStride);
+    st_dev(2U, status, 0);
+    UrmaGatherScratchTile scratch;
+    TASSIGN(scratch, 0x0);
+    AsyncSession session;
+    if (!BuildAsyncSession<DmaEngine::URMA>(workspace, scratch, session, 3U, kTestGatherSimt) ||
+        session.cfg.urma.shareCq == 0U || session.cfg.urma.qpCount != jettiesPerCore ||
+        session.qpIdxBase != aiv * jettiesPerCore) {
+        return;
+    }
+
+    uint32_t initialHeads[kSharedCqMaxJetties]{};
+    AsyncEvent events[kSharedCqMaxJetties];
+    for (uint32_t jetty = 0U; jetty < jettiesPerCore; ++jetty) {
+        const uint32_t offset = (aiv * kSharedCqMaxJetties + jetty) * kSharedCqStride;
+        auto* segments = reinterpret_cast<__gm__ GatherSegment*>(buffer + kSharedCqDescriptorOffset + offset);
+        segments[0].addr = buffer + kSharedCqPayloadOffset + offset;
+        segments[0].length = kSharedCqDataBytes / 2U;
+        segments[1].addr = segments[0].addr + kSharedCqDataBytes / 2U;
+        segments[1].length = kSharedCqDataBytes / 2U;
+        urma::DcciCachelines(reinterpret_cast<__gm__ uint8_t*>(segments), 2U * sizeof(GatherSegment));
+        const auto* wq = urma::detail::GetWqContextAt(session, peer, session.qpIdxBase + jetty);
+        initialHeads[jetty] = ld_dev(reinterpret_cast<__gm__ uint32_t*>(wq->headAddr), 0);
+    }
+    dsb(DSB_DDR);
+    const uint64_t remoteBase = urma::UrmaPeerMrBaseAddr(workspace, peer);
+    uint32_t postedEventCount = 0U;
+    bool allCompleted = true;
+    for (uint32_t jetty = 0U; jetty < jettiesPerCore; ++jetty) {
+        const uint32_t offset = (aiv * kSharedCqMaxJetties + jetty) * kSharedCqStride;
+        const auto* segments = reinterpret_cast<__gm__ GatherSegment*>(buffer + kSharedCqDescriptorOffset + offset);
+        auto* destination = reinterpret_cast<__gm__ uint8_t*>(remoteBase + kSharedCqReceiveOffset + offset);
+        events[jetty] = TPUT_ASYNC<DmaEngine::URMA>(destination, segments, 2U, session, peer);
+        postedEventCount = jetty + 1U;
+        if (!events[jetty].valid() || events[jetty].postFailed) {
+            allCompleted = false;
+            break;
+        }
+    }
+    for (uint32_t jetty = 0U; jetty < postedEventCount; ++jetty) {
+        const bool completed = events[jetty].Wait(session) && events[jetty].Test(session);
+        allCompleted = completed && allCompleted;
+        const auto* wq = urma::detail::GetWqContextAt(session, peer, session.qpIdxBase + jetty);
+        if (ld_dev(reinterpret_cast<__gm__ uint32_t*>(wq->headAddr), 0) == initialHeads[jetty]) {
+            allCompleted = false;
+        }
+    }
+    if (!allCompleted) {
+        return;
+    }
+    st_dev(1U, status, 0);
+    dsb(DSB_DDR);
+#else
+    (void)buffer;
+    (void)workspace;
+    (void)peer;
+    (void)aivCount;
+    (void)jettiesPerCore;
+#endif
+}
+
+bool RunPutAsyncUrmaGatherSharedCq(
+    int rankCount, int deviceCount, int firstRankId, int firstDeviceId, uint32_t aivCount, uint32_t jettiesPerCore)
+{
+    if (aivCount == 0U || aivCount > kSharedCqMaxAivs || jettiesPerCore == 0U || jettiesPerCore > kSharedCqMaxJetties) {
+        return false;
+    }
+    return RunUrmaTestMpiLaunch(
+        rankCount, deviceCount, firstRankId, firstDeviceId,
+        [=](int rank, int ranks, int devices, int firstDevice, int firstRank, int root) {
+            UrmaTestContext context;
+            if (!context.Setup(
+                    rank, ranks, devices, firstDevice, root, kSharedCqWorkspaceBytes, UrmaLayout::PER_PEER, aivCount,
+                    jettiesPerCore, 0U, false, 1U)) {
+                return false;
+            }
+            std::vector<uint8_t> expected(kSharedCqWorkspaceBytes, 0U);
+            std::fill(expected.begin() + kSharedCqReceiveOffset, expected.end(), 0xA5U);
+            for (uint32_t aiv = 0U; aiv < aivCount; ++aiv) {
+                for (uint32_t jetty = 0U; jetty < jettiesPerCore; ++jetty) {
+                    const uint32_t offset = (aiv * kSharedCqMaxJetties + jetty) * kSharedCqStride;
+                    for (uint32_t byte = 0U; byte < kSharedCqDataBytes; ++byte) {
+                        expected[kSharedCqPayloadOffset + offset + byte] =
+                            static_cast<uint8_t>(67U * aiv + 13U * jetty + byte + 1U);
+                    }
+                }
+            }
+            bool success = aclrtMemcpy(
+                               context.devBuf, expected.size(), expected.data(), expected.size(),
+                               ACL_MEMCPY_HOST_TO_DEVICE) == ACL_SUCCESS;
+            if (!ValidateAllRanks(success, ranks)) {
+                context.Cleanup();
+                return false;
+            }
+            constexpr uint32_t kTargetPeer = 1U;
+            CommMpiBarrier();
+            if (rank == root) {
+                TPutAsyncUrmaGatherSharedCqKernel<<<aivCount, nullptr, context.stream>>>(
+                    static_cast<uint8_t*>(context.devBuf), static_cast<uint8_t*>(context.urmaMgr.GetWorkspaceAddr()),
+                    kTargetPeer, aivCount, jettiesPerCore);
+                success = aclrtSynchronizeStream(context.stream) == ACL_SUCCESS;
+            }
+            CommMpiBarrier();
+            std::vector<uint8_t> actual(expected.size());
+            success =
+                aclrtMemcpy(actual.data(), actual.size(), context.devBuf, actual.size(), ACL_MEMCPY_DEVICE_TO_HOST) ==
+                    ACL_SUCCESS &&
+                success;
+            for (uint32_t aiv = 0U; aiv < aivCount; ++aiv) {
+                if (rank == root) {
+                    uint32_t status = 0U;
+                    const bool statusCopied =
+                        memcpy_s(&status, sizeof(status), actual.data() + aiv * kSharedCqStride, sizeof(status)) == EOK;
+                    success = statusCopied && status == 1U && success;
+                } else if (static_cast<uint32_t>(rank - firstRank) == kTargetPeer) {
+                    for (uint32_t jetty = 0U; jetty < jettiesPerCore; ++jetty) {
+                        const uint32_t offset = (aiv * kSharedCqMaxJetties + jetty) * kSharedCqStride;
+                        success = std::memcmp(
+                                      actual.data() + kSharedCqReceiveOffset + offset,
+                                      expected.data() + kSharedCqPayloadOffset + offset, kSharedCqDataBytes) == 0 &&
+                                  success;
+                    }
+                }
+            }
+            success = ValidateAllRanks(success, ranks);
+            if (!success) {
+                std::cerr << "Rank " << rank << " shared-CQ gather failed: aivCount=" << aivCount
+                          << " jettiesPerCore=" << jettiesPerCore << std::endl;
+            }
+            context.Cleanup();
+            return success;
+        });
+}

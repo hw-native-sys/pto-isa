@@ -69,7 +69,7 @@ AICORE inline bool EnsureUrmaGatherQueueCapacity(
     __gm__ UrmaQueueStage* queueStage, __gm__ UrmaWQCtx* workQueue, __gm__ UrmaCqCtx* completionQueue,
     const UrmaQueueCapacityRequest& capacityRequest, AsyncEvent& published)
 {
-    if (HasUrmaQueueCapacity(workQueue, completionQueue, capacityRequest)) {
+    if (HasUrmaQueueCapacity(workQueue, completionQueue, capacityRequest, session)) {
         return true;
     }
     if (completionQueue->cqConsumer == UrmaCqConsumer::ExternalPoller) {
@@ -343,9 +343,11 @@ AICORE inline AsyncEvent CommitUrmaGatherSubmission(
         __gm__ UrmaGatherQueueSubmission* queueSubmission = runtime.queueSubmissions + queueIdx;
         __gm__ UrmaQueueStage* queueStage = runtime.queueStages + queueSubmission->stageIndex;
         auto* wq = publish ? GetWqContextAt(session, queueSubmission->peer, queueSubmission->jettyIndex) : nullptr;
-        CommitUrmaQueueStageOnWq(
-            session, runtime.header, wq, queueStage, queueSubmission->peer, queueSubmission->endBbSequence,
-            queueSubmission->endCqeSequence, publish);
+        if (!CommitUrmaQueueStageOnWq(
+                session, runtime.header, wq, queueStage, queueSubmission->peer, queueSubmission->endBbSequence,
+                queueSubmission->endCqeSequence, publish)) {
+            return AsyncEvent::Failed(DmaEngine::URMA);
+        }
     }
     for (uint32_t queueIdx = submissionPlan.queueCount; queueIdx < submissionPlan.completionQueueCount; ++queueIdx) {
         const uint32_t stageIdx = runtime.queueSubmissions[queueIdx].stageIndex;

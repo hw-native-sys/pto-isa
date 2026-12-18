@@ -35,6 +35,13 @@ PTO_INTERNAL bool BuildSession(__gm__ uint8_t* workspace, AsyncSession& session,
         return false;
     }
     __gm__ UrmaInfo* info = reinterpret_cast<__gm__ UrmaInfo*>(workspace);
+    session.cfg.urma.shareCq = info->sharedJfcStateAddress != 0U ? 1U : 0U;
+#ifdef __CPU_SIM
+    // Shared CQ sessions require the NPU implementation; private CPU sessions remain supported.
+    if (session.cfg.urma.shareCq) {
+        return false;
+    }
+#endif
     const uint64_t runtimeBytes =
         sizeof(UrmaAivRuntimeHeader) + info->gatherQueueStageCapacity * kUrmaGatherQueueRuntimeBytes;
     const uint64_t runtimeStride = (runtimeBytes + kCacheLineSize - 1U) & ~(uint64_t{kCacheLineSize} - 1U);

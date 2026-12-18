@@ -15,6 +15,7 @@ See LICENSE in the root of the software repository for the full text of the Lice
 #error "urma_workspace_memory.hpp is a host-only header and cannot be included in device code."
 #endif
 
+#include <cstddef>
 #include <cstdint>
 #include <limits>
 #include <vector>
@@ -59,12 +60,24 @@ public:
     {
         detail::WorkspaceLayout workspace{};
         if (detail::ComputeLayout(
-                rankCount_, layout_, aivCount, jettiesPerCore, channels.Routes().RailCount(), workspace) !=
-                ACL_SUCCESS ||
+                rankCount_, layout_, aivCount, jettiesPerCore, channels.Routes().RailCount(), workspace,
+                channels.IsSharedCq()) != ACL_SUCCESS ||
             workspaceAddr == nullptr || reinterpret_cast<uintptr_t>(workspaceAddr) % kCacheLineSize != 0U ||
-            workspaceSize < workspace.totalBytes) {
+            workspaceSize < workspace.totalBytes ||
+            (channels.IsSharedCq() && reinterpret_cast<uint64_t>(workspaceAddr) > UINT64_MAX - workspace.totalBytes)) {
             PTO_HOST_LOG_ERROR("URMA", "invalid workspace layout or capacity");
             return false;
+        }
+        if (channels.IsSharedCq()) {
+            const uint64_t symmetricBase = reinterpret_cast<uint64_t>(symmetricAddr_);
+            const uint64_t workspaceBase = reinterpret_cast<uint64_t>(workspaceAddr);
+            if (comm_ == nullptr || rankId_ >= rankCount_ || symmetricAddr_ == nullptr || symmetricSize_ == 0U ||
+                symmetricSize_ > UINT32_MAX || symmetricBase > UINT64_MAX - symmetricSize_ ||
+                !(workspaceBase >= symmetricBase + symmetricSize_ ||
+                  symmetricBase >= workspaceBase + workspace.totalBytes)) {
+                PTO_HOST_LOG_ERROR("URMA", "invalid shared symmetric range or overlapping workspace");
+                return false;
+            }
         }
         aivCount_ = workspace.aivCount;
         jettiesPerCore_ = workspace.jettiesPerCore;
@@ -138,6 +151,48 @@ public:
         return extractor.ExtractAndFillUrmaInfo();
     }
 
+    // The manager calls this only for a successfully published shared workspace,
+    // after all kernels have stopped using its queues.
+    bool CheckSharedQuiescent() const
+    {
+        detail::WorkspaceLayout workspace{};
+        if (detail::ComputeLayout(rankCount_, layout_, aivCount_, jettiesPerCore_, jettiesPerCore_, workspace, true) !=
+                ACL_SUCCESS ||
+            urmaInfoDevice_ == nullptr || workspace.totalBytes != workspaceBytes_) {
+            return false;
+        }
+        const auto read = [this](uint64_t offset, void* output, uint64_t bytes) {
+            return offset <= workspaceBytes_ && bytes <= workspaceBytes_ - offset &&
+                   aclrtMemcpy(
+                       output, bytes, static_cast<const uint8_t*>(urmaInfoDevice_) + offset, bytes,
+                       ACL_MEMCPY_DEVICE_TO_HOST) == ACL_SUCCESS;
+        };
+        const uint64_t sharedJfcStateOffset = detail::GetSharedJfcStateOffset(workspace);
+        UrmaSharedJfcState sharedJfcState{};
+        if (!read(sharedJfcStateOffset, &sharedJfcState, sizeof(sharedJfcState)) ||
+            sharedJfcState.infoAddress != reinterpret_cast<uint64_t>(urmaInfoDevice_) || sharedJfcState.error != 0U ||
+            sharedJfcState.lockWord != 0U || sharedJfcState.usedCqeNum != 0U) {
+            return false;
+        }
+        std::vector<UrmaWQCtx> sqContexts(JettyCount());
+        std::vector<UrmaCqCtx> cqContexts(sqContexts.size());
+        const uint64_t cqTableOffset = kUrmaQueueMetadataOffset + 2U * sqContexts.size() * sizeof(UrmaWQCtx);
+        if (!read(kUrmaQueueMetadataOffset, sqContexts.data(), sqContexts.size() * sizeof(UrmaWQCtx)) ||
+            !read(cqTableOffset, cqContexts.data(), cqContexts.size() * sizeof(UrmaCqCtx))) {
+            return false;
+        }
+        for (size_t row = 0U; row < sqContexts.size(); row = row + 1U) {
+            if (IsPerPeer() && row / rowsPerPeer_ == rankId_) {
+                continue;
+            }
+            if (sqContexts[row].bbProducer != sqContexts[row].completedBb ||
+                cqContexts[row].completedCqe != sqContexts[row].submittedWqeCount) {
+                return false;
+            }
+        }
+        return true;
+    }
+
     void ClearWorkspaceViews()
     {
         urmaInfoDevice_ = nullptr;
@@ -154,7 +209,21 @@ public:
         return workspaceAddr == urmaInfoDevice_ && workspaceSize >= workspaceBytes_;
     }
 
+    bool IsConfiguredFor(
+        HcclComm comm, uint32_t rankId, uint32_t rankCount, void* symmetricAddr, uint64_t symmetricSize,
+        UrmaLayout layout, uint32_t aivCount, uint32_t jettiesPerCore) const
+    {
+        return comm == comm_ && rankId == rankId_ && rankCount == rankCount_ && symmetricAddr == symmetricAddr_ &&
+               symmetricSize == symmetricSize_ && layout == layout_ &&
+               (aivCount == kUrmaAutoAivCount || aivCount == aivCount_) &&
+               (jettiesPerCore == kUrmaAutoJettiesPerCore || jettiesPerCore == jettiesPerCore_);
+    }
+
     HcclMemHandle* MemHandles() { return memHandles_; }
+
+    void* GetNotifyPoolAddr() const { return notifyPoolDevice_; }
+
+    uint64_t GetNotifyPoolSize() const { return notifyPoolSize_; }
 
     void* GetWorkspaceAddr() const { return urmaInfoDevice_; }
 

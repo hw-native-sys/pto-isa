@@ -46,6 +46,8 @@ bool RunPutAsyncUrmaGatherSharedPool(
     uint32_t segments_per_destination, uint32_t jetties_per_core);
 
 bool RunPutAsyncUrmaGatherQueueBoundary(int rankCount, bool sharedPool, bool wrap);
+bool RunPutAsyncUrmaGatherSharedCq(
+    int rankCount, int deviceCount, int firstRankId, int firstDeviceId, uint32_t aivCount, uint32_t jettiesPerCore);
 bool RunPutAsyncUrmaGatherPerfOneSegment(int n_ranks, int n_devices, int first_rank_id, int first_device_id);
 
 bool RunPutAsyncUrmaGatherNoCqeFinal(int n_ranks, int n_devices, int first_rank_id, int first_device_id);

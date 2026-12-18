@@ -34,6 +34,21 @@ TEST(TPutAsyncUrma, Vec_Uint8Small)
     ASSERT_TRUE((RunPutAsyncUrmaRootPut<uint8_t, 512>(2, 2, 0, 0)));
 }
 
+TEST(TPutAsyncUrma, SharedCq_OneAivTwoJetties)
+{
+    if (CommMpiSize() != 2) {
+        GTEST_SKIP() << "Requires exactly 2 MPI ranks";
+    }
+    ASSERT_TRUE(RunPutAsyncUrmaSharedCq(1U, 2U));
+}
+TEST(TPutAsyncUrma, SharedCq_TwoAivFourJettiesPerAiv)
+{
+    if (CommMpiSize() != 2) {
+        GTEST_SKIP() << "Requires exactly 2 MPI ranks";
+    }
+    ASSERT_TRUE(RunPutAsyncUrmaSharedCq(2U, 4U));
+}
+
 // ============================================================================
 // Boundary scenarios
 // ============================================================================

@@ -692,12 +692,117 @@ bool RunNotifyUrmaPoolKernel(
     return is_ok;
 }
 
+constexpr size_t kNotifySharedCqSlotStride =
+    (kCommBytes + kUrmaCachelineBytes - 1U) / kUrmaCachelineBytes * kUrmaCachelineBytes;
+
+__global__ AICORE void TPutAsyncNotifyUrmaSharedCqKernel(
+    __gm__ uint8_t* localBase, __gm__ uint8_t* urmaWorkspace, uint32_t rankId, uint32_t rootRank,
+    uint32_t jettiesPerCore, uint32_t mode)
+{
+#ifdef PTO_URMA_SUPPORTED
+    if (rankId != rootRank) {
+        return;
+    }
+    const size_t firstSlot = static_cast<size_t>(get_block_idx()) * jettiesPerCore;
+    pto::comm::AsyncSession session;
+    if (!pto::comm::BuildAsyncSession<pto::comm::DmaEngine::URMA>(urmaWorkspace, session) ||
+        session.cfg.urma.shareCq != 1U || session.cfg.urma.qpCount != jettiesPerCore ||
+        session.qpIdxBase != firstSlot) {
+        StoreStatus(
+            reinterpret_cast<__gm__ int32_t*>(localBase + firstSlot * kNotifySharedCqSlotStride + kStatusOffset), -1);
+        return;
+    }
+    const uint64_t peerBase = pto::comm::urma::UrmaPeerMrBaseAddr(urmaWorkspace, kTargetPeer);
+    const auto notifyMode = static_cast<UrmaNotifyStMode>(mode);
+    const auto notifyOp =
+        notifyMode == UrmaNotifyStMode::Set ? pto::comm::NotifyOp::Set : pto::comm::NotifyOp::AtomicAdd;
+    const int32_t signalValue = notifyMode == UrmaNotifyStMode::Set ? kSetValue : kAddValue;
+    pto::comm::AsyncEvent events[pto::comm::urma::kUrmaMaxJettiesPerCore] = {};
+    for (uint32_t jetty = 0U; jetty < jettiesPerCore; ++jetty) {
+        const size_t slotOffset = (firstSlot + jetty) * kNotifySharedCqSlotStride;
+        pto::comm::Signal signal(reinterpret_cast<__gm__ int32_t*>(peerBase + slotOffset + kSignalOffset));
+        events[jetty] = SubmitSingleNotify(
+            reinterpret_cast<__gm__ int32_t*>(localBase + slotOffset + kSourceOffset),
+            reinterpret_cast<__gm__ int32_t*>(peerBase + slotOffset + kTargetOffset), signal, signalValue, notifyOp,
+            session, kTargetPeer);
+    }
+    for (uint32_t jetty = 0U; jetty < jettiesPerCore; ++jetty) {
+        __gm__ int32_t* status = reinterpret_cast<__gm__ int32_t*>(
+            localBase + (firstSlot + jetty) * kNotifySharedCqSlotStride + kStatusOffset);
+        CompleteNotifyMode(status, session, events[jetty]);
+        if (events[jetty].urmaActiveSlotMask != (1U << jetty)) {
+            StoreStatus(status, -9);
+        }
+    }
+#else
+    (void)localBase;
+    (void)urmaWorkspace;
+    (void)rankId;
+    (void)rootRank;
+    (void)jettiesPerCore;
+    (void)mode;
+#endif
+}
+
+bool RunTPutAsyncNotifyUrmaSharedCqKernel(
+    int rankId, int nRanks, int nDevices, int firstDeviceId, int rootRank, uint32_t aivCount, uint32_t jettiesPerCore,
+    UrmaNotifyStMode mode)
+{
+    const size_t slotCount = static_cast<size_t>(aivCount) * jettiesPerCore;
+    UrmaTestContext ctx;
+    if (!ctx.Setup(
+            rankId, nRanks, nDevices, firstDeviceId, rootRank, slotCount * kNotifySharedCqSlotStride,
+            UrmaLayout::PER_PEER, aivCount, jettiesPerCore, 0U, false, 1U)) {
+        return false;
+    }
+    std::vector<NotifyHostData> data(slotCount, NotifyHostData(mode));
+    uint8_t* base = reinterpret_cast<uint8_t*>(ctx.devBuf);
+    bool inputsReady = true;
+    for (size_t slot = 0U; slot < slotCount; ++slot) {
+        for (uint32_t elem = 0U; elem < kPayloadElems; ++elem) {
+            data[slot].source[elem] += static_cast<int32_t>(slot * kPayloadElems);
+        }
+        inputsReady = CopyNotifyInputs(base + slot * kNotifySharedCqSlotStride, data[slot]) && inputsReady;
+    }
+    if (!ValidateAllRanks(inputsReady, nRanks)) {
+        ctx.Cleanup();
+        return false;
+    }
+    CommMpiBarrier();
+    TPutAsyncNotifyUrmaSharedCqKernel<<<aivCount, nullptr, ctx.stream>>>(
+        base, reinterpret_cast<uint8_t*>(ctx.urmaMgr.GetWorkspaceAddr()), static_cast<uint32_t>(rankId),
+        static_cast<uint32_t>(rootRank), jettiesPerCore, static_cast<uint32_t>(mode));
+    bool localOk = aclrtSynchronizeStream(ctx.stream) == ACL_SUCCESS;
+    CommMpiBarrier();
+    for (size_t slot = 0U; slot < slotCount; ++slot) {
+        uint8_t* slotBase = base + slot * kNotifySharedCqSlotStride;
+        if (rankId == rootRank) {
+            localOk = ValidateRootResult(slotBase, mode, data[slot]) && localOk;
+        } else if (rankId == rootRank + 1) {
+            localOk = ValidatePeerResult(slotBase, mode, data[slot]) && localOk;
+        }
+    }
+    const bool allRanksOk = ValidateAllRanks(localOk, nRanks);
+    ctx.Cleanup();
+    return allRanksOk;
+}
+
 } // namespace
 
 bool RunTPutAsyncNotifyUrma(int nRanks, int nDevices, int firstRankId, int firstDeviceId, UrmaNotifyStMode mode)
 {
     gUrmaNotifyStMode = mode;
     return RunUrmaTestMpiLaunch(nRanks, nDevices, firstRankId, firstDeviceId, RunTPutAsyncNotifyUrmaEntry);
+}
+
+bool RunTPutAsyncNotifyUrmaSharedCq(uint32_t aivCount, uint32_t jettiesPerCore, UrmaNotifyStMode mode)
+{
+    return RunUrmaTestMpiLaunch(
+        2, 2, 0, 0,
+        [aivCount, jettiesPerCore, mode](int rankId, int nRanks, int nDevices, int firstDeviceId, int, int rootRank) {
+            return RunTPutAsyncNotifyUrmaSharedCqKernel(
+                rankId, nRanks, nDevices, firstDeviceId, rootRank, aivCount, jettiesPerCore, mode);
+        });
 }
 
 void FinalizeTPutAsyncNotifyUrma()

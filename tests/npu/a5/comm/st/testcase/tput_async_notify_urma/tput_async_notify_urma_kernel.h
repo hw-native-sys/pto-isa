@@ -23,6 +23,7 @@ enum class UrmaNotifyStMode {
 };
 
 bool RunTPutAsyncNotifyUrma(int nRanks, int nDevices, int firstRankId, int firstDeviceId, UrmaNotifyStMode mode);
+bool RunTPutAsyncNotifyUrmaSharedCq(uint32_t aivCount, uint32_t jettiesPerCore, UrmaNotifyStMode mode);
 void FinalizeTPutAsyncNotifyUrma();
 
 template <typename T, size_t count, int nAiv, int jettiesPerCore>
