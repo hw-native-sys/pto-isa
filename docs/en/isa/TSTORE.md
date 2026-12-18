@@ -99,6 +99,46 @@ Supported `TStoreL2Hint` values:
 On A2/A3, L2 hints have **no effect** (all values are no-ops; no store L2 control). A5 passes listed values through to DMA. CPU / costmodel ignore it.
 
 
+## Storing one UB row across multiple GM rows
+
+On A5 and A6, `TSTORE(dst, src)` can write one row of packed values
+to an `R × W` ND destination in one DMA. Each group of `W` consecutive values
+forms one destination row, so `dst[i, j] = src[0, i * W + j]`. Padding between
+destination rows stays unchanged.
+
+For example, let `src` contain 32 consecutive FP32 values and let `output`
+point to an 8 × 16 GM matrix. In both manual and auto modes, the store writes
+the first four columns of each row and leaves the other twelve columns unchanged.
+
+```cpp
+using Source = Tile<TileType::Vec, float, 1, 32>;
+using Destination = GlobalTensor<float, Shape<1, 1, 1, 8, 4>, pto::Stride<128, 128, 128, 16, 1>>;
+
+AICORE inline void storeRows(__gm__ float* output, Source& src)
+{
+    Destination dst(output);
+    TSTORE(dst, src);
+}
+```
+
+- A zero row count or width issues no DMA.
+- For a nonempty destination with one row, even when the row count is dynamic,
+  the transfer width is `src.GetValidCol()`. Debug builds check that it equals `W`.
+- To split a row, the source must be an unboxed row-major `TileType::Vec` with one physical
+  row and one statically valid row. Both operands must have the same
+  byte-addressable element type. Splitting a row does not support packed 4-bit
+  types such as `float4_e1m2x2_t` and `float4_e2m1x2_t`. The physical UB row size
+  must be a multiple of 32 bytes. Each group of `W` elements can occupy fewer than 32 bytes.
+- For multiple destination rows, the first three destination dimensions
+  and the last stride must be statically one. The row count, width and
+  row pitch can be dynamic.
+- For a nonempty multi-row transfer, `R * W` must equal `src.GetValidCol()` and
+  fit in the physical row. The destination pitch must be at least `W` elements.
+  The row count and group size in bytes must each fit in 21 unsigned bits.
+  The destination pitch in bytes must fit in 40 unsigned bits.
+- Invalid multi-row transfers detected at runtime trigger a debug assertion
+  and skip DMA in release builds.
+
 ## Constraints
 
 - **Implementation checks (A2A3)**:
@@ -135,8 +175,8 @@ On A2/A3, L2 hints have **no effect** (all values are no-ops; no store L2 contro
     - `sizeof(TileData::DType) == sizeof(GlobalData::DType)`.
     - `TileData::DType` must be one of: `int8_t`, `uint8_t`, `int16_t`, `uint16_t`, `int32_t`, `uint32_t`, `int64_t`, `uint64_t`, `half`, `bfloat16_t`, `float`, `float8_e4m3_t`, `float8_e5m2_t`, `hifloat8_t`, `float8_e8m0_t`, `float4_e1m2x2_t`, `float4_e2m1x2_t`.
     - Layouts must match ND/DN/NZ (or a special case where `TileData::Rows == 1` or `TileData::Cols == 1`).
-      In that special case the traversal follows the tile layout, not the `GlobalTensor` layout: the vector is
-      written as one contiguous burst and the other axis' stride is not used. A ColMajor `[N, 1]` tile stored
+      Except for the single-row mapping described above, a vector follows the tile layout and is written
+      in one contiguous burst. The stride on the other axis is unused. A ColMajor `[N, 1]` tile stored
       through an ND `GlobalTensor` therefore occupies `N` consecutive elements, not one element per row stride.
     - Additional alignment constraints are enforced (e.g., for ND the row-major width in bytes must be a multiple of 32; for DN the column-major height in bytes must be a multiple of 32, with special-case exceptions).
     - For `TileType::Acc` / ACC source tiles:

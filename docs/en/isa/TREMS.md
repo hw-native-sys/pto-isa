@@ -49,6 +49,41 @@ PTO_INST RecordEvent TREMS(TileDataDst &dst, TileDataSrc &src, typename TileData
 * `RemSAlgorithm::DEFAULT`: Normal algorithm, faster but with lower precision.
 * `RemSAlgorithm::HIGH_PRECISION`: High precision algorithm, but slower, only supports `float` type.
 
+## Default Algorithm (A5)
+
+`RemSAlgorithm::DEFAULT` handles the scalar exactly like the tensor divisor of TREM: it computes the quotient in `float`, rounds it down, and forms the residual $x - \lfloor x / s \rfloor \cdot s$ in one fused operation; one divisor is added back where the residual has the sign opposite to the scalar. `half` operands are widened to `float`. With $q = |\mathrm{src} / \mathrm{scalar}|$:
+
+| element type | quotient range | result |
+|---|---|---|
+| `half` | any | exact: the exact remainder of two `half` values is representable in `half`, nothing is rounded |
+| `float` | $q < 2^{24}$, `scalar` normal | correctly rounded floored remainder |
+| `float` | $q \ge 2^{24}$ | not exact: `float` has no fractional digits left in the quotient, so the remainder is resolved to the last place of `src` only; the result is often 0, otherwise a multiple of that last place, and it need not lie in $[0, \lvert s \rvert)$ |
+| integer types | any | exact |
+
+"Correctly rounded" means the exact remainder rounded to nearest even.
+
+Special values of the default algorithm on A5:
+
+| x | scalar | `half` | `float` |
+|---|---|---|---|
+| $\pm\infty$ | finite | NaN | NaN |
+| finite | $\pm\infty$ | x when x and the scalar have the same sign, else an infinity with the sign of the scalar | NaN |
+| $\pm 0$ | finite, $\mathrm{scalar} \ne 0$ | $+0$ | 0, sign not specified |
+| exact multiple of the scalar | $\mathrm{scalar} \ne 0$ | $+0$ | $+0$ |
+| any | $\pm 0$ | NaN | NaN |
+| NaN | any | NaN | NaN |
+| any | NaN | NaN | NaN |
+
+Limits of the default algorithm on A5:
+
+- `float`, subnormal scalar ($0 < |\mathrm{scalar}| < 2^{-126}$): the result is NaN.
+- `float`, infinite scalar: the result is NaN. The floored remainder is x when x and the scalar have the same sign, and an infinity with the sign of the scalar otherwise.
+- `float`, $q \ge 2^{24}$: the result is not exact. The add-back of one divisor runs below $2^{24}$ only, so the result can also carry the wrong sign.
+- A zero result is `+0` where NumPy gives a zero with the sign of the divisor.
+- The payload of a NaN result is not specified.
+
+`RemSAlgorithm::HIGH_PRECISION` covers quotients from $2^{24}$ on and infinite divisors, and lifts subnormal divisors by $2^{24}$; its divisor domain is described in [TREM](TREM.md#high-precision-algorithm-trem).
+
 ## High Precision Algorithm
 
 The high precision mode computes the same floored remainder, but resolves it to full `float32` precision instead of degrading once $|x/s| > 2^{24}$ (the one-shot $q \cdot s$ product of the default path rounds at the magnitude of $x$, and the subtraction cancels catastrophically, leaving $\pm(1\ldots 2)\,\mathrm{ulp}(x)$ — or $\pm\infty$ at the `FLT_MAX` boundary). Special values follow IEEE (`x % s` in numpy semantics):
@@ -56,7 +91,7 @@ The high precision mode computes the same floored remainder, but resolves it to 
 | x | s | result |
 |---|---|--------|
 | $\pm\infty$ | finite | NaN |
-| finite | $\pm\infty$ | x (NaN if x is also $\pm\infty$) |
+| finite | $\pm\infty$ | x if $\operatorname{sign}(x) = \operatorname{sign}(s)$, else an infinity with the sign of s |
 | $\pm 0$ | $s \ne 0$ | $\pm 0$ (sign of x) |
 | NaN | any | NaN |
 
@@ -226,6 +261,7 @@ Rule of thumb: `N \lesssim 23500/(rows+1)` (float), `N \lesssim 17500/(rows+1)` 
     - Static valid bounds: `ValidRow <= Rows` and `ValidCol <= Cols` for both tiles.
     - Runtime: `dst.GetValidRow() == src.GetValidRow()` and `dst.GetValidCol() == src.GetValidCol()`.
     - Note: tmp parameter is accepted but not validated or used on A5.
+    - The float limits are listed under [Default Algorithm (A5)](#default-algorithm-a5).
 - **Division by Zero**:
     - On A5, `int64_t` returns `-1` and `uint64_t` returns `UINT64_MAX` (all 64 bits set) when `scalar` is zero.
     - Behavior is target-defined; the CPU simulator asserts in debug builds.

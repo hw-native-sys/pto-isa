@@ -111,17 +111,146 @@ PTO_INTERNAL void CheckStaticVec()
          (TileData::Rows == 1)));
 }
 
+namespace detail {
+
+template <typename GlobalData, typename TileData>
+constexpr bool isFlatVecStore =
+    GlobalData::staticShape[GlobalTensorDim::DIM_0] == 1 && GlobalData::staticShape[GlobalTensorDim::DIM_1] == 1 &&
+    GlobalData::staticShape[GlobalTensorDim::DIM_2] == 1 && TileData::SFractal == SLayout::NoneBox &&
+    ((GlobalData::layout == Layout::ND && TileData::isRowMajor &&
+      GlobalData::staticStride[GlobalTensorDim::DIM_4] == 1) ||
+     (GlobalData::layout == Layout::DN && !TileData::isRowMajor &&
+      GlobalData::staticStride[GlobalTensorDim::DIM_3] == 1));
+
+// Check the 40-bit byte stride in elements before conversion, including two FP4 values per byte.
+template <typename TileData>
+constexpr int64_t maxStorePitch =
+    ((1LL << 40) - 1) * TileData::kPackedElementsPerByte / sizeof(typename TileData::DType);
+
+template <typename TileData>
+AICORE constexpr bool validPackedStore(int64_t rows, int64_t width, int64_t pitch, int64_t validCols)
+{
+    constexpr int64_t maxBurstField = (1LL << 21) - 1;
+    constexpr int64_t elementBytes = sizeof(typename TileData::DType);
+    // Bound both factors before multiplying. A dynamic valid count is checked at the call site.
+    return rows > 1 && rows <= maxBurstField && width > 0 && width <= maxBurstField / elementBytes &&
+           rows * width <= TileData::Cols && (validCols == DYNAMIC || rows * width == validCols) && pitch >= width &&
+           pitch <= maxStorePitch<TileData>;
+}
+
+template <typename GlobalData, typename TileData, TStoreL2Hint L2Control>
+PTO_INTERNAL void storeFlatVec(
+    typename GlobalData::DType* dstAddr, __ubuf__ typename TileData::DType* srcAddr, int64_t dstRows, int64_t dstCols,
+    int64_t dstPitch, unsigned validRow, unsigned validCol)
+{
+    using T = typename TileData::DType;
+    constexpr bool isND = GlobalData::layout == Layout::ND;
+    constexpr bool singleRow = isND && TileData::Rows == 1;
+
+    // A flat transfer needs neither outer stride. Reset both counts even for an empty transfer.
+    set_loop_size_ubtoout(1ULL << 21 | 1ULL);
+    const auto bursts = isND ? dstRows : dstCols;
+    // A dynamic destination with one row uses the ordinary valid width, just like a static one.
+    const bool split = singleRow && dstRows > 1;
+    const auto width = split ? dstCols : (isND ? validCol : validRow);
+    const auto srcPitch = split ? width : (isND ? TileData::RowStride : TileData::ColStride);
+    PTO_ASSERT(
+        dstRows >= 0 && dstCols >= 0, "TSTORE: negative transfer extent, rows=%ld, cols=%ld.",
+        static_cast<long>(dstRows), static_cast<long>(dstCols));
+    if (dstRows <= 0 || dstCols <= 0) {
+        return;
+    }
+    if constexpr (singleRow) {
+        constexpr auto rows = GlobalData::staticShape[GlobalTensorDim::DIM_3];
+        constexpr auto cols = GlobalData::staticShape[GlobalTensorDim::DIM_4];
+        constexpr auto pitch = GlobalData::staticStride[GlobalTensorDim::DIM_3];
+        constexpr bool canSplit =
+            TileData::ValidRow == 1 && std::is_same_v<T, typename GlobalData::RawDType> && !caps::IsFP4<T>();
+        static_assert(
+            rows == DYNAMIC || rows == 0 || rows == 1 || cols == 0 || canSplit,
+            "TSTORE: splitting a row requires one statically valid row and identical byte-addressable types.");
+        static_assert(
+            rows == DYNAMIC || cols == DYNAMIC || rows == 0 || rows == 1 || cols == 0 ||
+                validPackedStore<TileData>(rows, cols, pitch == DYNAMIC ? cols : pitch, TileData::ValidCol),
+            "TSTORE: the source valid count must equal rows * width and destination rows must fit the DMA layout.");
+        if (split && (!canSplit || !validPackedStore<TileData>(bursts, width, dstPitch, validCol))) {
+            PTO_ASSERT(
+                false,
+                "TSTORE: invalid packed transfer, rows=%ld, width=%ld, pitch=%ld, validCol=%u, cols=%u, canSplit=%d.",
+                static_cast<long>(bursts), static_cast<long>(width), static_cast<long>(dstPitch), validCol,
+                static_cast<unsigned>(TileData::Cols), static_cast<int>(canSplit));
+            return;
+        }
+    }
+    if (!split) {
+        // The physical UB tile bounds the burst count and byte length more tightly than the 21-bit DMA fields.
+        constexpr int maxBursts = isND ? TileData::Rows : TileData::Cols;
+        if (bursts == 1) {
+            dstPitch = 0; // A single burst never advances the destination.
+        }
+        if (bursts > maxBursts || width > srcPitch || dstPitch < 0 || dstPitch > maxStorePitch<TileData>) {
+            PTO_ASSERT(
+                false,
+                "TSTORE: invalid flat transfer, bursts=%ld, width=%ld, dstPitch=%ld, maxBursts=%d, srcPitch=%ld.",
+                static_cast<long>(bursts), static_cast<long>(width), static_cast<long>(dstPitch), maxBursts,
+                static_cast<long>(srcPitch));
+            return;
+        }
+        PTO_ASSERT(
+            validRow == dstRows, "TSTORE: row mismatch, validRow=%u, rows=%ld.", validRow, static_cast<long>(dstRows));
+        PTO_ASSERT(
+            validCol == dstCols, "TSTORE: column mismatch, validCol=%u, cols=%ld.", validCol,
+            static_cast<long>(dstCols));
+    }
+    if (width == 0) {
+        return;
+    }
+    TStoreInstr<TileData, GlobalData, L2Control>(
+        dstAddr, srcAddr, bursts, GetByteSize<T>(width), GetByteSize<T>(dstPitch), GetByteSize<T>(srcPitch));
+}
+
+} // namespace detail
+
 template <typename GlobalData, typename TileData, TStoreL2Hint l2Control>
 PTO_INTERNAL void TStoreVecND(
-    typename GlobalData::DType* dstAddr, __ubuf__ typename TileData::DType* srcAddr, int gShape0, int gShape1,
-    int gShape2, int gShape3, int gShape4, int gStride0, int gStride1, int gStride2, int gStride3, int gStride4,
-    int validRow, int validCol)
+    typename GlobalData::DType* dstAddr, __ubuf__ typename TileData::DType* srcAddr, TStoreOuterDim<TileData> gShape0,
+    TStoreOuterDim<TileData> gShape1, TStoreOuterDim<TileData> gShape2, TStoreInnerDim gShape3, TStoreInnerDim gShape4,
+    int gStride0, int gStride1, int gStride2, TStoreInnerDim gStride3, TStoreInnerDim gStride4, int validRow,
+    int validCol)
 {
+    if constexpr (detail::isFlatVecStore<GlobalData, TileData>) {
+        detail::storeFlatVec<GlobalData, TileData, l2Control>(
+            dstAddr, srcAddr, gShape3, gShape4, gStride3, validRow, validCol);
+        return;
+    } else if constexpr (GlobalData::layout == Layout::ND && TileData::Rows == 1) {
+        // The general ND loops advance by a physical UB row and cannot split a single source row.
+        constexpr auto& shape = GlobalData::staticShape;
+        constexpr bool nonempty = shape[0] > 0 && shape[1] > 0 && shape[2] > 0 && shape[3] > 0 && shape[4] > 0;
+        static_assert(
+            !nonempty || (shape[0] == 1 && shape[1] == 1 && shape[2] == 1 && shape[3] == 1),
+            "TSTORE: splitting a row requires static unit outer dimensions and a static unit last stride.");
+        if (gShape0 != 1 || gShape1 != 1 || gShape2 != 1 || gShape3 != 1 || gShape4 <= 0) {
+            set_loop_size_ubtoout(1ULL << 21 | 1ULL);
+            PTO_ASSERT(
+                gShape0 >= 0 && gShape1 >= 0 && gShape2 >= 0 && gShape3 >= 0 && gShape4 >= 0,
+                "TSTORE: negative transfer extent, shape=(%ld,%ld,%ld,%ld,%ld).", static_cast<long>(gShape0),
+                static_cast<long>(gShape1), static_cast<long>(gShape2), static_cast<long>(gShape3),
+                static_cast<long>(gShape4));
+            PTO_ASSERT(
+                gShape0 == 0 || gShape1 == 0 || gShape2 == 0 || gShape3 == 0 || gShape4 == 0,
+                "TSTORE: splitting a row requires static unit outer dimensions and a static unit last stride, "
+                "shape=(%ld,%ld,%ld,%ld,%ld).",
+                static_cast<long>(gShape0), static_cast<long>(gShape1), static_cast<long>(gShape2),
+                static_cast<long>(gShape3), static_cast<long>(gShape4));
+            return;
+        }
+    }
+
     PTO_ASSERT(
         validCol == gShape4,
         "The validCol of TileData must be equal to the 5th dim(Shape4) of ND shape! validCol=%d, "
-        "shape4=%d.",
-        validCol, gShape4);
+        "shape4=%ld.",
+        validCol, static_cast<long>(gShape4));
     PTO_ASSERT(
         validRow == gShape0 * gShape1 * gShape2 * gShape3,
         "The validRow of TileData must be equal to (Shape0 * Shape1 * Shape2 * Shape3) of ND shape! validRow=%d, "
@@ -171,13 +300,19 @@ PTO_INTERNAL void TStoreVecND(
 template <typename GlobalData, typename TileData, TStoreL2Hint l2Control>
 PTO_INTERNAL void TStoreVecDN(
     typename GlobalData::DType* dstAddr, __ubuf__ typename TileData::DType* srcAddr, int gShape0, int gShape1,
-    int gShape2, int gShape3, int gShape4, int gStride0, int gStride1, int gStride2, int gStride3, int gStride4,
-    int validRow, int validCol)
+    int gShape2, TStoreInnerDim gShape3, TStoreInnerDim gShape4, int gStride0, int gStride1, int gStride2,
+    TStoreInnerDim gStride3, TStoreInnerDim gStride4, int validRow, int validCol)
 {
+    if constexpr (detail::isFlatVecStore<GlobalData, TileData>) {
+        detail::storeFlatVec<GlobalData, TileData, l2Control>(
+            dstAddr, srcAddr, gShape3, gShape4, gStride4, validRow, validCol);
+        return;
+    }
+
     PTO_ASSERT(
         validRow == gShape3,
-        "The validRow of TileData must be equal to the 4th dim(Shape3) of DN shape! validRow=%d, shape3=%d.", validRow,
-        gShape3);
+        "The validRow of TileData must be equal to the 4th dim(Shape3) of DN shape! validRow=%d, shape3=%ld.", validRow,
+        static_cast<long>(gShape3));
     PTO_ASSERT(
         validCol == gShape0 * gShape1 * gShape2 * gShape4,
         "The validCol of TileData must be equal to (Shape0 * Shape1 * Shape2 * Shape4) of DN shape! validCol=%d, "

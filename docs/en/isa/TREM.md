@@ -48,6 +48,41 @@ PTO_INST RecordEvent TREM(TileDataDst &dst, TileDataSrc0 &src0, TileDataSrc1 &sr
 * `RemAlgorithm::DEFAULT`: Normal algorithm, faster but with lower precision.
 * `RemAlgorithm::HIGH_PRECISION`: High precision algorithm, only supports `float` type.
 
+## Default Algorithm (A5)
+
+`RemAlgorithm::DEFAULT` computes the quotient in `float`, rounds it down, and forms the residual $x - \lfloor x / y \rfloor \cdot y$ in one fused operation; one divisor is added back where the residual has the sign opposite to the divisor. `half` operands are widened to `float`. With $q = |\mathrm{src0} / \mathrm{src1}|$:
+
+| element type | quotient range | result |
+|---|---|---|
+| `half` | any | exact: the exact remainder of two `half` values is representable in `half`, nothing is rounded |
+| `float` | $q < 2^{24}$, `src1` normal | correctly rounded floored remainder |
+| `float` | $q \ge 2^{24}$ | not exact: `float` has no fractional digits left in the quotient, so the remainder is resolved to the last place of `src0` only; the result is often 0, otherwise a multiple of that last place, and it need not lie in $[0, \lvert y \rvert)$ |
+| integer types | any | exact |
+
+"Correctly rounded" means the exact remainder rounded to nearest even.
+
+Special values of the default algorithm on A5:
+
+| x | y | `half` | `float` |
+|---|---|---|---|
+| $\pm\infty$ | finite | NaN | NaN |
+| finite | $\pm\infty$ | x when x and y have the same sign, else an infinity with the sign of y | NaN |
+| $\pm 0$ | finite, $y \ne 0$ | $+0$ | 0, sign not specified |
+| exact multiple of y | $y \ne 0$ | $+0$ | $+0$ |
+| any | $\pm 0$ | NaN | NaN |
+| NaN | any | NaN | NaN |
+| any | NaN | NaN | NaN |
+
+Limits of the default algorithm on A5:
+
+- `float`, subnormal divisor ($0 < |y| < 2^{-126}$): the result is NaN.
+- `float`, infinite divisor: the result is NaN. The floored remainder is x when x and y have the same sign, and an infinity with the sign of y otherwise.
+- `float`, $q \ge 2^{24}$: the result is not exact.
+- A zero result is `+0` where NumPy gives a zero with the sign of the divisor.
+- The payload of a NaN result is not specified.
+
+`RemAlgorithm::HIGH_PRECISION` covers quotients from $2^{24}$ on and infinite divisors, and lifts subnormal divisors by $2^{24}$; its divisor domain is described in the next section.
+
 ## High Precision Algorithm (TREM)
 
 `RemAlgorithm::HIGH_PRECISION` runs the same 11-iteration base-$2^{24}$ digit-peeling and the same staged loop inversion as TREMS (see the [TREMS high precision section](TREMS.md#high-precision-algorithm) for the algorithm and the shared tiling budget). The differences all come from the divisor being a tensor (specified in the [appendix](#section_trem_appendix)):
@@ -101,6 +136,7 @@ Wider tiles must be split into multiple calls. In-place `dst == src0` is support
     - Tile location must be vector (`TileData::Loc == TileType::Vec`).
     - Runtime: `src0`, `src1` and `dst` tiles should have the same `validRow/validCol`.
     - Note: `tmp` parameter is accepted but not used on A5.
+    - The float limits are listed under [Default Algorithm (A5)](#default-algorithm-a5).
 - **Valid region**:
     - The op uses `dst.GetValidRow()` / `dst.GetValidCol()` as the iteration domain.
 - **Division-by-zero**:

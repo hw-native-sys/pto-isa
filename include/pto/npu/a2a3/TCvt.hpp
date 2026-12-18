@@ -516,24 +516,7 @@ PTO_INTERNAL void GenCastCallFp16ToInt8_NonSatTorch(
 
             // Step 1: fp16 -> int32 with saturation (clamps inf/overflow into int32 range).
             set_ctrl(sbitset0(get_ctrl(), SAT_MODE_BIT));
-            switch (static_cast<RoundMode>(mode)) {
-                case RoundMode::CAST_RINT:
-                    vconv_f162s32r(tempInt32Buf, chunkSrc, 1, srcBlockStride, srcBlockStride, 8, 8);
-                    break;
-                case RoundMode::CAST_ROUND:
-                    vconv_f162s32a(tempInt32Buf, chunkSrc, 1, srcBlockStride, srcBlockStride, 8, 8);
-                    break;
-                case RoundMode::CAST_FLOOR:
-                    vconv_f162s32f(tempInt32Buf, chunkSrc, 1, srcBlockStride, srcBlockStride, 8, 8);
-                    break;
-                case RoundMode::CAST_CEIL:
-                    vconv_f162s32c(tempInt32Buf, chunkSrc, 1, srcBlockStride, srcBlockStride, 8, 8);
-                    break;
-                case RoundMode::CAST_TRUNC:
-                default:
-                    vconv_f162s32z(tempInt32Buf, chunkSrc, 1, srcBlockStride, srcBlockStride, 8, 8);
-                    break;
-            }
+            GenCastCallFp16ToInt32ByRoundMode(tempInt32Buf, chunkSrc, 1, mode, srcBlockStride, srcBlockStride, 8, 8);
             pipe_barrier(PIPE_V);
 
             // Switch to non-saturating (wrap-around) mode for the remaining narrowing stages —
@@ -800,102 +783,185 @@ PTO_INTERNAL void GenCastCallSpecialCases(
 // ============================================================================
 // Type Conversion Dispatcher
 // ============================================================================
+// Compile-time routing via a <Src, Dst> tag map plus function-overload resolution instead of a
+// long if/else-if constexpr chain, keeping GenCastCall's cyclomatic complexity at 1.
+//
 // The trailing `numElemsPerRow` parameter is only consumed by NonSatTorch paths that need
 // explicit sub-chunk splitting (currently fp16 -> int8).  TCvtTail forwards its
 // numRemainPerLine as this argument so the NonSatTorch path can split rows wider than the
 // int32 hardware capacity (64 elements) into multiple sub-chunks.  TCvtHead leaves it at the
 // default 0 which the NonSatTorch path interprets as "full logical repeat" (= 128 elements).
+namespace TCvtDispatch {
+// --- Tag types: one per direct conversion; SpecialCases covers everything else ---
+struct Fp32ToFp16 {};
+struct Fp32ToFp32 {};
+struct Fp32ToInt64 {};
+struct Fp32ToInt32 {};
+struct Fp32ToInt16 {};
+struct Fp32ToBf16 {};
+struct Fp16ToInt32 {};
+struct Fp16ToInt16 {};
+struct Fp16ToInt8 {};
+struct Fp16ToUint8 {};
+struct Fp16ToS4 {};
+struct S4ToFp16 {};
+struct Bf16ToInt32 {};
+struct Int16ToFp16 {};
+struct Int32ToFp32 {};
+struct Int64ToFp32 {};
+struct SpecialCases {}; // half<->fp32, bf16->fp32, int/uint8->half, int64/int32/int16<->..., deq
+
+// --- <Src, Dst> -> tag map. Unlisted pairs fall back to SpecialCases (which no-ops if unsupported). ---
+// The bf16 entries are SFINAE-guarded: on host/simulator builds where bfloat16_t is a placeholder
+// alias of half, they drop out and the half entries take precedence, preserving the pre-refactor
+// if/else-if fall-through (half is checked before bf16).
+template <typename Src, typename Dst, typename Enable = void>
+struct CastTag {
+    using type = SpecialCases;
+};
+
+template <>
+struct CastTag<float, half, void> {
+    using type = Fp32ToFp16;
+};
+template <>
+struct CastTag<float, float, void> {
+    using type = Fp32ToFp32;
+};
+template <>
+struct CastTag<float, int64_t, void> {
+    using type = Fp32ToInt64;
+};
+template <>
+struct CastTag<float, int32_t, void> {
+    using type = Fp32ToInt32;
+};
+template <>
+struct CastTag<float, int16_t, void> {
+    using type = Fp32ToInt16;
+};
+template <>
+struct CastTag<half, int32_t, void> {
+    using type = Fp16ToInt32;
+};
+template <>
+struct CastTag<half, int16_t, void> {
+    using type = Fp16ToInt16;
+};
+template <>
+struct CastTag<half, int8_t, void> {
+    using type = Fp16ToInt8;
+};
+template <>
+struct CastTag<half, uint8_t, void> {
+    using type = Fp16ToUint8;
+};
+template <>
+struct CastTag<half, int4b_t, void> {
+    using type = Fp16ToS4;
+};
+template <>
+struct CastTag<int4b_t, half, void> {
+    using type = S4ToFp16;
+};
+template <>
+struct CastTag<int16_t, half, void> {
+    using type = Int16ToFp16;
+};
+template <>
+struct CastTag<int32_t, float, void> {
+    using type = Int32ToFp32;
+};
+template <>
+struct CastTag<int64_t, float, void> {
+    using type = Int64ToFp32;
+};
+template <typename Dst>
+struct CastTag<
+    float, Dst, std::enable_if_t<std::is_same<Dst, bfloat16_t>::value && !std::is_same<bfloat16_t, half>::value>> {
+    using type = Fp32ToBf16;
+};
+template <typename Src>
+struct CastTag<
+    Src, int32_t, std::enable_if_t<std::is_same<Src, bfloat16_t>::value && !std::is_same<bfloat16_t, half>::value>> {
+    using type = Bf16ToInt32;
+};
+} // namespace TCvtDispatch
+
+// One thin overload per direct conversion, selected by the tag type.  The 14 conversions that
+// share the same pointer shape are generated by a macro; the two int4b_t conversions and the
+// SpecialCases fallback need explicit pointer casts / dispatch and are written out below.
+#define PTO_DISPATCH_CAST(Tag, Helper)                                                                                 \
+    template <typename TileDataD, typename TileDataS>                                                                  \
+    PTO_INTERNAL void DispatchCast(                                                                                    \
+        TCvtDispatch::Tag, __ubuf__ typename TileDataD::DType* dst, __ubuf__ typename TileDataS::DType* src,           \
+        uint8_t repeatNum, RoundMode mode, uint16_t dstBlockStride, uint16_t srcBlockStride, uint16_t dstRepeatStride, \
+        uint16_t srcRepeatStride)                                                                                      \
+    {                                                                                                                  \
+        Helper<TileDataD, TileDataS>(                                                                                  \
+            dst, src, repeatNum, mode, dstBlockStride, srcBlockStride, dstRepeatStride, srcRepeatStride);              \
+    }
+
+PTO_DISPATCH_CAST(Fp32ToFp16, GenCastCallFp32ToFp16)
+PTO_DISPATCH_CAST(Fp32ToFp32, GenCastCallFp32ToFp32)
+PTO_DISPATCH_CAST(Fp32ToInt64, GenCastCallFp32ToInt64)
+PTO_DISPATCH_CAST(Fp32ToInt32, GenCastCallFp32ToInt32)
+PTO_DISPATCH_CAST(Fp32ToInt16, GenCastCallFp32ToInt16)
+PTO_DISPATCH_CAST(Fp32ToBf16, GenCastCallFp32ToBf16)
+PTO_DISPATCH_CAST(Fp16ToInt32, GenCastCallFp16ToInt32)
+PTO_DISPATCH_CAST(Fp16ToInt16, GenCastCallFp16ToInt16)
+PTO_DISPATCH_CAST(Fp16ToInt8, GenCastCallFp16ToInt8)
+PTO_DISPATCH_CAST(Fp16ToUint8, GenCastCallFp16ToUint8)
+PTO_DISPATCH_CAST(Bf16ToInt32, GenCastCallBf16ToInt32)
+PTO_DISPATCH_CAST(Int16ToFp16, GenCastCallInt16ToFp16)
+PTO_DISPATCH_CAST(Int32ToFp32, GenCastCallInt32ToFp32)
+PTO_DISPATCH_CAST(Int64ToFp32, GenCastCallInt64ToFp32)
+
+#undef PTO_DISPATCH_CAST
+
+// int4 destinations are packed (2 elements/byte): the helper takes a void* destination.
+template <typename TileDataD, typename TileDataS>
+PTO_INTERNAL void DispatchCast(
+    TCvtDispatch::Fp16ToS4, __ubuf__ typename TileDataD::DType* dst, __ubuf__ typename TileDataS::DType* src,
+    uint8_t repeatNum, RoundMode mode, uint16_t dstBlockStride, uint16_t srcBlockStride, uint16_t dstRepeatStride,
+    uint16_t srcRepeatStride)
+{
+    GenCastCallFp16ToS4<TileDataD, TileDataS>(
+        (__ubuf__ void*)dst, src, repeatNum, mode, dstBlockStride, srcBlockStride, dstRepeatStride, srcRepeatStride);
+}
+
+// int4 sources are packed: the helper takes a void* source.
+template <typename TileDataD, typename TileDataS>
+PTO_INTERNAL void DispatchCast(
+    TCvtDispatch::S4ToFp16, __ubuf__ typename TileDataD::DType* dst, __ubuf__ typename TileDataS::DType* src,
+    uint8_t repeatNum, RoundMode mode, uint16_t dstBlockStride, uint16_t srcBlockStride, uint16_t dstRepeatStride,
+    uint16_t srcRepeatStride)
+{
+    GenCastCallS4ToFp16<TileDataD, TileDataS>(
+        dst, (__ubuf__ void*)src, repeatNum, mode, dstBlockStride, srcBlockStride, dstRepeatStride, srcRepeatStride);
+}
+
+// Fallback: half<->fp32, bf16->fp32, int/uint8->half, int32/int64/int16<->..., int32->half (deq).
+// Unsupported pairs reach here too and no-op, matching the previous dispatch's fall-through.
+template <typename TileDataD, typename TileDataS>
+PTO_INTERNAL void DispatchCast(
+    TCvtDispatch::SpecialCases, __ubuf__ typename TileDataD::DType* dst, __ubuf__ typename TileDataS::DType* src,
+    uint8_t repeatNum, RoundMode mode, uint16_t dstBlockStride, uint16_t srcBlockStride, uint16_t dstRepeatStride,
+    uint16_t srcRepeatStride)
+{
+    GenCastCallSpecialCases<TileDataD, TileDataS>(
+        dst, src, repeatNum, mode, dstBlockStride, srcBlockStride, dstRepeatStride, srcRepeatStride);
+}
+
 template <typename TileDataD, typename TileDataS>
 AICORE void GenCastCall(
     __ubuf__ typename TileDataD::DType* dst, __ubuf__ typename TileDataS::DType* src, uint8_t repeatNum, RoundMode mode,
     uint16_t dstBlockStride, uint16_t srcBlockStride, uint16_t dstRepeatStride, uint16_t srcRepeatStride,
     uint16_t /*numElemsPerRow*/ = 0)
 {
-    if constexpr (
-        std::is_same<typename TileDataD::DType, half>::value && std::is_same<typename TileDataS::DType, float>::value) {
-        GenCastCallFp32ToFp16<TileDataD, TileDataS>(
-            dst, src, repeatNum, mode, dstBlockStride, srcBlockStride, dstRepeatStride, srcRepeatStride);
-    } else if constexpr (
-        std::is_same<typename TileDataD::DType, float>::value &&
-        std::is_same<typename TileDataS::DType, float>::value) { // fp32 to fp32
-        GenCastCallFp32ToFp32<TileDataD, TileDataS>(
-            dst, src, repeatNum, mode, dstBlockStride, srcBlockStride, dstRepeatStride, srcRepeatStride);
-    } else if constexpr (
-        std::is_same<typename TileDataD::DType, int64_t>::value &&
-        std::is_same<typename TileDataS::DType, float>::value) { // fp32 to int64
-        GenCastCallFp32ToInt64<TileDataD, TileDataS>(
-            dst, src, repeatNum, mode, dstBlockStride, srcBlockStride, dstRepeatStride, srcRepeatStride);
-    } else if constexpr (
-        std::is_same<typename TileDataD::DType, int32_t>::value &&
-        std::is_same<typename TileDataS::DType, float>::value) { // fp32 to int32
-        GenCastCallFp32ToInt32<TileDataD, TileDataS>(
-            dst, src, repeatNum, mode, dstBlockStride, srcBlockStride, dstRepeatStride, srcRepeatStride);
-    } else if constexpr (
-        std::is_same<typename TileDataD::DType, int16_t>::value &&
-        std::is_same<typename TileDataS::DType, float>::value) { // fp32 to int16
-        GenCastCallFp32ToInt16<TileDataD, TileDataS>(
-            dst, src, repeatNum, mode, dstBlockStride, srcBlockStride, dstRepeatStride, srcRepeatStride);
-    } else if constexpr (
-        std::is_same<typename TileDataD::DType, bfloat16_t>::value &&
-        std::is_same<typename TileDataS::DType, float>::value) { // fp32 to bf16
-        GenCastCallFp32ToBf16<TileDataD, TileDataS>(
-            dst, src, repeatNum, mode, dstBlockStride, srcBlockStride, dstRepeatStride, srcRepeatStride);
-    } else if constexpr (
-        std::is_same<typename TileDataD::DType, int32_t>::value &&
-        std::is_same<typename TileDataS::DType, half>::value) { // half to int32
-        GenCastCallFp16ToInt32<TileDataD, TileDataS>(
-            dst, src, repeatNum, mode, dstBlockStride, srcBlockStride, dstRepeatStride, srcRepeatStride);
-    } else if constexpr (
-        std::is_same<typename TileDataD::DType, int16_t>::value &&
-        std::is_same<typename TileDataS::DType, half>::value) { // half to int16
-        GenCastCallFp16ToInt16<TileDataD, TileDataS>(
-            dst, src, repeatNum, mode, dstBlockStride, srcBlockStride, dstRepeatStride, srcRepeatStride);
-    } else if constexpr (
-        std::is_same<typename TileDataD::DType, int8_t>::value &&
-        std::is_same<typename TileDataS::DType, half>::value) { // half to int8
-        GenCastCallFp16ToInt8<TileDataD, TileDataS>(
-            dst, src, repeatNum, mode, dstBlockStride, srcBlockStride, dstRepeatStride, srcRepeatStride);
-    } else if constexpr (
-        std::is_same<typename TileDataD::DType, uint8_t>::value &&
-        std::is_same<typename TileDataS::DType, half>::value) { // half to uint8
-        GenCastCallFp16ToUint8<TileDataD, TileDataS>(
-            dst, src, repeatNum, mode, dstBlockStride, srcBlockStride, dstRepeatStride, srcRepeatStride);
-    } else if constexpr (
-        std::is_same<typename TileDataD::DType, int4b_t>::value &&
-        std::is_same<typename TileDataS::DType, half>::value) { // half to int4
-        GenCastCallFp16ToS4<TileDataD, TileDataS>(
-            (__ubuf__ void*)dst, src, repeatNum, mode, dstBlockStride, srcBlockStride, dstRepeatStride,
-            srcRepeatStride);
-    } else if constexpr (
-        std::is_same<typename TileDataD::DType, half>::value &&
-        std::is_same<typename TileDataS::DType, int4b_t>::value) { // int4 to half
-        GenCastCallS4ToFp16<TileDataD, TileDataS>(
-            dst, (__ubuf__ void*)src, repeatNum, mode, dstBlockStride, srcBlockStride, dstRepeatStride,
-            srcRepeatStride);
-    } else if constexpr (
-        std::is_same<typename TileDataD::DType, int32_t>::value &&
-        std::is_same<typename TileDataS::DType, bfloat16_t>::value) { // bfloat16 to int32
-        GenCastCallBf16ToInt32<TileDataD, TileDataS>(
-            dst, src, repeatNum, mode, dstBlockStride, srcBlockStride, dstRepeatStride, srcRepeatStride);
-    } else if constexpr (
-        std::is_same<typename TileDataD::DType, half>::value &&
-        std::is_same<typename TileDataS::DType, int16_t>::value) { // int16 to half
-        GenCastCallInt16ToFp16<TileDataD, TileDataS>(
-            dst, src, repeatNum, mode, dstBlockStride, srcBlockStride, dstRepeatStride, srcRepeatStride);
-    } else if constexpr (
-        std::is_same<typename TileDataD::DType, float>::value &&
-        std::is_same<typename TileDataS::DType, int32_t>::value) { // int32 to float
-        GenCastCallInt32ToFp32<TileDataD, TileDataS>(
-            dst, src, repeatNum, mode, dstBlockStride, srcBlockStride, dstRepeatStride, srcRepeatStride);
-    } else if constexpr (
-        std::is_same<typename TileDataD::DType, float>::value &&
-        std::is_same<typename TileDataS::DType, int64_t>::value) { // int64 to float
-        GenCastCallInt64ToFp32<TileDataD, TileDataS>(
-            dst, src, repeatNum, mode, dstBlockStride, srcBlockStride, dstRepeatStride, srcRepeatStride);
-    } else {
-        GenCastCallSpecialCases<TileDataD, TileDataS>(
-            dst, src, repeatNum, mode, dstBlockStride, srcBlockStride, dstRepeatStride, srcRepeatStride);
-    }
+    DispatchCast<TileDataD, TileDataS>(
+        typename TCvtDispatch::CastTag<typename TileDataS::DType, typename TileDataD::DType>::type{}, dst, src,
+        repeatNum, mode, dstBlockStride, srcBlockStride, dstRepeatStride, srcRepeatStride);
 }
 
 // GenCastCall overload with explicit temporary buffer pointer.
@@ -911,9 +977,8 @@ AICORE void GenCastCall(
     uint16_t dstBlockStride, uint16_t srcBlockStride, uint16_t dstRepeatStride, uint16_t srcRepeatStride,
     __ubuf__ int32_t* tmpPtr, uint16_t numElemsPerRow = 0)
 {
-    if constexpr (
-        std::is_same<typename TileDataD::DType, int16_t>::value &&
-        std::is_same<typename TileDataS::DType, float>::value) { // fp32 to int16
+    using CastTagType = typename TCvtDispatch::CastTag<typename TileDataS::DType, typename TileDataD::DType>::type;
+    if constexpr (std::is_same<CastTagType, TCvtDispatch::Fp32ToInt16>::value) { // fp32 to int16
         bool isSatOn = (get_ctrl() & (1ULL << SAT_MODE_BIT)) == 0;
 #if EDGE_CASE_ALIGN_ENABLE
         if (!isSatOn) {
@@ -927,9 +992,7 @@ AICORE void GenCastCall(
         GenCastCallFp32ToInt16<TileDataD, TileDataS>(
             dst, src, repeatNum, mode, dstBlockStride, srcBlockStride, dstRepeatStride, srcRepeatStride);
 #endif
-    } else if constexpr (
-        std::is_same<typename TileDataD::DType, int16_t>::value &&
-        std::is_same<typename TileDataS::DType, half>::value) { // half to int16
+    } else if constexpr (std::is_same<CastTagType, TCvtDispatch::Fp16ToInt16>::value) { // half to int16
         bool isSatOn = (get_ctrl() & (1ULL << SAT_MODE_BIT)) == 0;
 #if EDGE_CASE_ALIGN_ENABLE
         if (!isSatOn) {
@@ -944,9 +1007,7 @@ AICORE void GenCastCall(
         GenCastCallFp16ToInt16<TileDataD, TileDataS>(
             dst, src, repeatNum, mode, dstBlockStride, srcBlockStride, dstRepeatStride, srcRepeatStride);
 #endif
-    } else if constexpr (
-        std::is_same<typename TileDataD::DType, int8_t>::value &&
-        std::is_same<typename TileDataS::DType, half>::value) { // half to int8
+    } else if constexpr (std::is_same<CastTagType, TCvtDispatch::Fp16ToInt8>::value) { // half to int8
         bool isSatOn = (get_ctrl() & (1ULL << SAT_MODE_BIT)) == 0;
 #if EDGE_CASE_ALIGN_ENABLE
         if (!isSatOn) {

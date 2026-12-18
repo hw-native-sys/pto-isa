@@ -433,6 +433,84 @@ def gen_bf16_fp16_saturation_golden(case_name, param):
     golden_truncated.tofile("./golden_truncated.bin")
 
 
+def gen_fp8_saturation_golden(case_name, param):
+    """Golden for the FP8 saturation regression: FP32/FP16 -> FP8 wider->narrower.
+
+    SaturationMode::ON clamps finite overflow and +/-inf to the signed finite
+    maximum; SaturationMode::OFF maps overflow to NaN (E4M3) or +/-inf (E5M2/H8).
+    Inputs are exact representable values, +/-inf, and clear overflow, so the
+    golden does not depend on the host rounding mode. Writes x1_gm.bin,
+    golden_saturated.bin, golden_truncated.bin, and golden_default.bin (FP8 has
+    no default-off conversion, so default == saturated).
+    """
+    srctype = param.srctype
+    dsttype = param.dsttype
+    m, n = param.m, param.n
+    valid_m = param.valid_m
+    valid_n = param.valid_n
+
+    if dsttype is fp8_e4m3:
+        max_finite = 448.0
+        specials = [
+            -np.inf,
+            -1.0e10,
+            -1000.0,
+            -448.0,
+            -224.0,
+            -1.0,
+            -0.5,
+            0.0,
+            0.5,
+            1.0,
+            224.0,
+            448.0,
+            1000.0,
+            1.0e10,
+            np.inf,
+        ]
+    elif dsttype is fp8_e5m2:
+        max_finite = 57344.0
+        specials = [-np.inf, -1.0e10, -100000.0, -57344.0, -1.0, -0.5, 0.0, 0.5, 1.0, 57344.0, 100000.0, 1.0e10, np.inf]
+    elif dsttype is hifloat8:
+        max_finite = 32768.0
+        # HiFloat8 hardware uses ROUND_A (away from zero) while en_dtypes uses
+        # RNE, so keep only exact values and clear overflow (no "just above max"
+        # values like 40000 that round to max under RNE but to inf under ROUND_A).
+        overflow = 1.0e10 if srctype == np.float32 else 65504.0  # 65504 = fp16 max
+        specials = [-np.inf, -overflow, -32768.0, -1.0, -0.5, 0.0, 0.5, 1.0, 32768.0, overflow, np.inf]
+    else:
+        raise ValueError(f"unsupported FP8 destination dtype: {dsttype}")
+
+    assert len(specials) <= m * n, "specials list exceeds tile element count"
+    x1 = np.zeros(m * n, dtype=srctype)
+    x1[: len(specials)] = np.asarray(specials, dtype=srctype)
+    x1 = x1.reshape(m, n)
+
+    with np.errstate(over="ignore", invalid="ignore"):
+        golden_truncated = x1.astype(dsttype)
+        if dsttype is fp8_e4m3:
+            # E4M3 hardware encodes every NaN as 0x7F (positive NaN); ml_dtypes
+            # uses 0xFF for negative overflow. Normalize 0xFF -> 0x7F to match.
+            bits = golden_truncated.view(np.uint8)
+            bits[bits == 0xFF] = 0x7F
+        golden_saturated = np.clip(x1.astype(np.float64), -max_finite, max_finite).astype(dsttype)
+
+    # TSTORE writes only the valid region; padding stays zero (matching the
+    # kernel's memset destination and the valid-region mask convention in gen_golden).
+    if valid_m < m or valid_n < n:
+        sat_full = np.zeros([m, n], dtype=dsttype)
+        sat_full[:valid_m, :valid_n] = golden_saturated[:valid_m, :valid_n]
+        golden_saturated = sat_full
+        trunc_full = np.zeros([m, n], dtype=dsttype)
+        trunc_full[:valid_m, :valid_n] = golden_truncated[:valid_m, :valid_n]
+        golden_truncated = trunc_full
+
+    x1.tofile("./x1_gm.bin")
+    golden_saturated.tofile("./golden_saturated.bin")
+    golden_truncated.tofile("./golden_truncated.bin")
+    golden_saturated.tofile("./golden_default.bin")
+
+
 class tcvtParams:
     def __init__(self, srctype, dsttype, m, n, mode, valid_m=None, valid_n=None):
         self.srctype = srctype
@@ -586,3 +664,72 @@ if __name__ == "__main__":
     os.chdir(case_name)
     gen_bf16_fp16_saturation_golden(case_name, param)
     os.chdir(original_dir)
+
+    # FP8 saturation regressions (FP32/FP16 -> FP8 wider->narrower). Always
+    # generated because the matching TEST_F cases are always compiled.
+    fp8_saturation_cases = []
+    if HAS_ML_DTYPES:
+        fp8_saturation_cases.extend(
+            [
+                (
+                    "TCVTTest.fp32_fp8_e4m3_saturation_1x32",
+                    tcvtParams(np.float32, fp8_e4m3, 1, 32, "RoundMode::CAST_RINT"),
+                ),
+                (
+                    "TCVTTest.fp32_fp8_e5m2_saturation_1x32",
+                    tcvtParams(np.float32, fp8_e5m2, 1, 32, "RoundMode::CAST_RINT"),
+                ),
+            ]
+        )
+    if HAS_EN_DTYPES:
+        fp8_saturation_cases.extend(
+            [
+                ("TCVTTest.fp32_h8_saturation_1x32", tcvtParams(np.float32, hifloat8, 1, 32, "RoundMode::CAST_RINT")),
+                ("TCVTTest.fp16_h8_saturation_1x32", tcvtParams(np.float16, hifloat8, 1, 32, "RoundMode::CAST_RINT")),
+            ]
+        )
+    for case_name, param in fp8_saturation_cases:
+        if not os.path.exists(case_name):
+            os.makedirs(case_name)
+        original_dir = os.getcwd()
+        os.chdir(case_name)
+        gen_fp8_saturation_golden(case_name, param)
+        os.chdir(original_dir)
+
+    # 2D-path regressions: multi-row + partial valid columns force the cast32to8/
+    # castData (2D) branches, which the 1x32 cases never exercise. Shape matches
+    # the tcvt_kernel.cpp instantiations and main.cpp TEST_F names.
+    fp8_saturation_2d_cases = []
+    if HAS_ML_DTYPES:
+        fp8_saturation_2d_cases.extend(
+            [
+                (
+                    "TCVTTest.fp32_fp8_e4m3_saturation_4x128_4x65",
+                    tcvtParams(np.float32, fp8_e4m3, 4, 128, "RoundMode::CAST_RINT", 4, 65),
+                ),
+                (
+                    "TCVTTest.fp32_fp8_e5m2_saturation_4x128_4x65",
+                    tcvtParams(np.float32, fp8_e5m2, 4, 128, "RoundMode::CAST_RINT", 4, 65),
+                ),
+            ]
+        )
+    if HAS_EN_DTYPES:
+        fp8_saturation_2d_cases.extend(
+            [
+                (
+                    "TCVTTest.fp32_h8_saturation_4x128_4x65",
+                    tcvtParams(np.float32, hifloat8, 4, 128, "RoundMode::CAST_RINT", 4, 65),
+                ),
+                (
+                    "TCVTTest.fp16_h8_saturation_4x128_4x65",
+                    tcvtParams(np.float16, hifloat8, 4, 128, "RoundMode::CAST_RINT", 4, 65),
+                ),
+            ]
+        )
+    for case_name, param in fp8_saturation_2d_cases:
+        if not os.path.exists(case_name):
+            os.makedirs(case_name)
+        original_dir = os.getcwd()
+        os.chdir(case_name)
+        gen_fp8_saturation_golden(case_name, param)
+        os.chdir(original_dir)

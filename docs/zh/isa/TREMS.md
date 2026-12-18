@@ -47,6 +47,41 @@ PTO_INST RecordEvent TREMS(TileDataDst &dst, TileDataSrc &src, typename TileData
 * `RemSAlgorithm::DEFAULT`：普通算法，速度快但精度较低。
 * `RemSAlgorithm::HIGH_PRECISION`：高精度算法，速度较慢，仅支持`float`类型。
 
+## 默认算法（A5）
+
+`RemSAlgorithm::DEFAULT` 对标量的处理与 TREM 对张量除数的处理完全相同：在 `float` 中计算商并向下取整，再用一次融合操作形成残差 $x - \lfloor x / s \rfloor \cdot s$；残差与标量符号相反时加回一个除数。`half` 操作数扩展为 `float`。记 $q = |\mathrm{src} / \mathrm{scalar}|$：
+
+| 元素类型 | 商的范围 | 结果 |
+|---|---|---|
+| `half` | 任意 | 精确：两个 `half` 值的精确余数可由 `half` 表示，不做任何舍入 |
+| `float` | $q < 2^{24}$，`scalar` 为正规数 | 正确舍入的向下取整余数 |
+| `float` | $q \ge 2^{24}$ | 不精确：`float` 的商已不含小数位，余数只能解析到 `src` 最低位的精度；结果常常为 0，否则是最低位的整数倍，并且未必落在 $[0, \lvert s \rvert)$ 内 |
+| 整数类型 | 任意 | 精确 |
+
+“正确舍入”指精确余数按就近偶数舍入。
+
+默认算法在 A5 上的特殊值：
+
+| x | scalar | `half` | `float` |
+|---|---|---|---|
+| $\pm\infty$ | 有限值 | NaN | NaN |
+| 有限值 | $\pm\infty$ | x 与标量同号时为 x，否则为符号同标量的无穷 | NaN |
+| $\pm 0$ | 有限值，$\mathrm{scalar} \ne 0$ | $+0$ | 0，符号未作规定 |
+| 标量的精确倍数 | $\mathrm{scalar} \ne 0$ | $+0$ | $+0$ |
+| 任意 | $\pm 0$ | NaN | NaN |
+| NaN | 任意 | NaN | NaN |
+| 任意 | NaN | NaN | NaN |
+
+默认算法在 A5 上的限制：
+
+- `float`，次正规标量（$0 < |\mathrm{scalar}| < 2^{-126}$）：结果为 NaN。
+- `float`，无穷标量：结果为 NaN。向下取整余数在 x 与标量同号时为 x，否则为符号同标量的无穷。
+- `float`，$q \ge 2^{24}$：结果不精确。加回一个除数仅在 $2^{24}$ 以下执行，因此结果还可能带有错误的符号。
+- 结果为零时给出 `+0`，而 NumPy 给出带除数符号的零。
+- NaN 结果的载荷未作规定。
+
+`RemSAlgorithm::HIGH_PRECISION` 覆盖 $2^{24}$ 及以上的商和无穷除数，并对次正规除数乘以 $2^{24}$ 进行提升；其除数域见 [TREM 高精度算法](TREM.md#高精度算法trem)。
+
 ## 高精度算法
 
 高精度模式计算同样的向下取整求余，但把结果解析到完整 `float32` 精度，而不是在 $|x/s| > 2^{24}$ 后退化（默认路径的一次成形乘积 $q \cdot s$ 在 $x$ 的量级上舍入，随后的减法灾难性抵消，只剩 $\pm(1\ldots 2)\,\mathrm{ulp}(x)$ —— 在 `FLT_MAX` 边界附近甚至翻转为 $\pm\infty$）。特殊值遵循 IEEE 语义（即 numpy 的 `x % s`）：
@@ -54,7 +89,7 @@ PTO_INST RecordEvent TREMS(TileDataDst &dst, TileDataSrc &src, typename TileData
 | x | s | 结果 |
 |---|---|------|
 | $\pm\infty$ | 有限值 | NaN |
-| 有限值 | $\pm\infty$ | x（若 x 也是 $\pm\infty$ 则为 NaN） |
+| 有限值 | $\pm\infty$ | x 与 s 同号时为 x，否则为符号同 s 的无穷 |
 | $\pm 0$ | $s \ne 0$ | $\pm 0$（保留 x 的符号） |
 | NaN | 任意 | NaN |
 
@@ -220,6 +255,7 @@ HIGH_PRECISION 路径需满足上文[高精度切分预算](#高精度切分预�
     - 两个Tile的静态有效边界都必须满足 `ValidRow <= Rows` 且 `ValidCol <= Cols`。
     - 运行时：`dst.GetValidRow() == src.GetValidRow()` 且 `dst.GetValidCol() == src.GetValidCol()`。
     - 注意：tmp参数在Ascend 950PR/Ascend 950DT上被接受但不进行验证或使用。
+    - `float` 的限制见[默认算法（A5）](#默认算法a5)。
 - **除零**:
     - 在Ascend 950PR/Ascend 950DT上，`int64_t` 和 `uint64_t` 在 `scalar` 为零时分别返回 `-1` 和 `UINT64_MAX`（64 位全为 1）。
     - 行为由目标定义；CPU模拟器在调试构建中会断言。

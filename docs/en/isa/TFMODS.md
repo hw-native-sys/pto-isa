@@ -63,6 +63,39 @@ PTO_INST RecordEvent TFMODS(TileDataDst &dst, TileDataSrc &src, typename TileDat
 * `FmodSAlgorithm::DEFAULT`: Normal algorithm, faster but with lower precision.
 * `FmodSAlgorithm::HIGH_PRECISION`: High precision algorithm, but slower, only supports `float` type.
 
+## Default Algorithm (A5)
+
+`FmodSAlgorithm::DEFAULT` handles the scalar exactly like the tensor divisor of TFMOD: it takes the magnitudes of both operands, peels the quotient in digits truncated toward zero, and restores the sign of the dividend at the end. `half` operands are widened to `float` for the digits. The precision depends on the element type and on the quotient $q = |\mathrm{src} / \mathrm{scalar}|$:
+
+| element type | quotient range | result |
+|---|---|---|
+| `half` | any | exact: the exact remainder of two `half` values is representable in `half`, nothing is rounded |
+| `float` | $q < 2^{48}$, `scalar` normal | correctly rounded `fmod` |
+| `float` | $q \ge 2^{48}$ | not exact: the second quotient digit can no longer absorb the overshoot of the first |
+| integer types | any | exact |
+
+"Correctly rounded" means the exact remainder rounded to nearest even.
+
+Special values of the default algorithm on A5, for `half` and `float` alike:
+
+| x | scalar | result |
+|---|---|---|
+| $\pm\infty$ | any | NaN |
+| finite | $\pm\infty$ | x |
+| $\pm 0$ | $\mathrm{scalar} \ne 0$ | $\pm 0$ (sign of x) |
+| any | $\pm 0$ | NaN |
+| NaN | any | NaN |
+| any | NaN | NaN |
+
+Limits of the default algorithm on A5:
+
+- `float`, subnormal scalar ($0 < |\mathrm{scalar}| < 2^{-126}$): the result is NaN.
+- `float`, quotient that overflows `float`: the result is NaN.
+- `float`, $q \ge 2^{48}$: the result is not exact and can be far from the true remainder.
+- The payload of a NaN result is not specified.
+
+`FmodSAlgorithm::HIGH_PRECISION` covers large and overflowing quotients and lifts subnormal divisors; its divisor domain is the one of [high-precision TREM](TREM.md#high-precision-algorithm-trem).
+
 ## Constraints
 
 - **Implementation checks (A2A3)**:
@@ -77,6 +110,7 @@ PTO_INST RecordEvent TFMODS(TileDataDst &dst, TileDataSrc &src, typename TileDat
     - `dst` and `src` must be vector tiles.
     - Static valid bounds must satisfy `ValidRow <= Rows` and `ValidCol <= Cols` for both tiles.
     - Runtime: `dst.GetValidRow() == src.GetValidRow()` and `dst.GetValidCol() == src.GetValidCol()`.
+    - The float limits are listed under [Default Algorithm (A5)](#default-algorithm-a5).
 - **Division-by-zero**:
     - Behavior is target-defined; the CPU simulator asserts in debug builds.
 - **Valid region**:

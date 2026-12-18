@@ -67,7 +67,9 @@ enum class CastMode {
     ROUND,          // vcvt(..., R()) - Conversion with rounding only
     ROUND_SAT,      // vcvt(..., R(), RS_DISABLE) - Conversion with rounding and saturation
     ROUND_PART,     // vcvt(..., R(), PART_EVEN) - Conversion with rounding and part operation
-    ROUND_SAT_PART, // vcvt(..., R(), RS_DISABLE, PART_EVEN) - Rounding, saturation, and part
+    ROUND_SAT_PART, // vcvt(..., R(), #sat, PART_*) - Rounding, saturation, and part; #sat is RS_DISABLE for
+                    // CTRL-driven integer narrowing and RS_ENABLE/RS_DISABLE (by satMode) for FP8 float->float
+                    // narrowing (which ignores CTRL and uses the per-instruction #sat operand)
     SAT_PART,       // vcvt(..., RS_DISABLE, PART_EVEN) - Saturation and part (no rounding)
     SAT_ROUND       // vcvt(..., RS_DISABLE, R()) - Saturation then rounding (reversed order)
 };
@@ -595,7 +597,14 @@ inline AICORE void cast32to8_1D_NoPostUpdate(
         vlds(v_input, src, i * ELE_CNT_B32, NORM);
 
         if constexpr (MODE == CastMode::ROUND_SAT_PART) {
-            vcvt(v_output_p0, v_input, preg_b32, ROUND_R, RS_DISABLE, PART_P0);
+            // FP8 float->float narrowing saturates via the #sat operand, not
+            // CTRL[59]. RS_ENABLE clamps overflow to +/-max finite; RS_DISABLE
+            // lets it overflow to +/-inf (E5M2/H8) or NaN (E4M3).
+            if (satMode == SaturationMode::OFF) {
+                vcvt(v_output_p0, v_input, preg_b32, ROUND_R, RS_DISABLE, PART_P0);
+            } else {
+                vcvt(v_output_p0, v_input, preg_b32, ROUND_R, RS_ENABLE, PART_P0);
+            }
         } else {
             vcvt(v_output_p0, v_input, preg_b32, ARCH_RS_SAT, PART_P0);
         }
@@ -650,7 +659,11 @@ inline AICORE void cast32toH8_1D_NoPostUpdate(
 #endif
 
         vlds(v_input, src, i * ELE_CNT_B32, NORM);
-        vcvt(v_output_p0, v_input, preg_b32, ROUND_A, RS_DISABLE, PART_P0);
+        if (satMode == SaturationMode::OFF) {
+            vcvt(v_output_p0, v_input, preg_b32, ROUND_A, RS_DISABLE, PART_P0);
+        } else {
+            vcvt(v_output_p0, v_input, preg_b32, ROUND_A, RS_ENABLE, PART_P0);
+        }
 #ifdef PTO_NPU_ARCH_KIRIN9050
         // Hardware-packed store (PK4_B32): no vselr gather needed
         vsts((vector_u8&)v_output_p0, (__ubuf__ uint8_t*)dst, i * ELE_CNT_B32, PK4_B32, preg_b32);
@@ -687,7 +700,11 @@ inline AICORE void cast16toH8_1D_NoPostUpdate(
         MaskReg preg_b16_st = CreatePredicate<half>(sReg);
 
         vlds(v_input_0, src, i * ELE_CNT_B16, NORM);
-        vcvt(v_output_even, v_input_0, preg_b16, ROUND_A, RS_DISABLE, PART_EVEN);
+        if (satMode == SaturationMode::OFF) {
+            vcvt(v_output_even, v_input_0, preg_b16, ROUND_A, RS_DISABLE, PART_EVEN);
+        } else {
+            vcvt(v_output_even, v_input_0, preg_b16, ROUND_A, RS_ENABLE, PART_EVEN);
+        }
         vsts((RegTensor<uint8_t>&)v_output_even, (__ubuf__ uint8_t*)dst, i * ELE_CNT_B16, PK_B16, preg_b16_st);
         // sReg is decremented by CreatePredicate with POST_UPDATE
     }
@@ -1301,9 +1318,15 @@ inline AICORE void cast32to8(
 
     vlds(v_input, src, srcOffset, NORM);
 
-    // Convert with or without rounding based on mode - saturation controlled by CTRL register
+    // Integer narrowing (SAT_PART) is CTRL-controlled; FP8 float->float narrowing
+    // (ROUND_SAT_PART) saturates via the #sat operand and ignores CTRL[59]:
+    // RS_ENABLE clamps overflow to +/-max finite, RS_DISABLE lets it overflow.
     if constexpr (MODE == CastMode::ROUND_SAT_PART) {
-        vcvt(v_output_p0, v_input, preg_b32, ROUND_R, RS_DISABLE, PART_P0);
+        if (satMode == SaturationMode::OFF) {
+            vcvt(v_output_p0, v_input, preg_b32, ROUND_R, RS_DISABLE, PART_P0);
+        } else {
+            vcvt(v_output_p0, v_input, preg_b32, ROUND_R, RS_ENABLE, PART_P0);
+        }
     } else {
         vcvt(v_output_p0, v_input, preg_b32, ARCH_RS_SAT, PART_P0);
     }
@@ -1575,7 +1598,11 @@ inline AICORE void castData(
 #endif
 
     vlds(v_input, src, srcOffset, NORM);
-    vcvt(v_output_p0, v_input, preg_b32, ROUND_A, RS_DISABLE, PART_P0);
+    if (satMode == SaturationMode::OFF) {
+        vcvt(v_output_p0, v_input, preg_b32, ROUND_A, RS_DISABLE, PART_P0);
+    } else {
+        vcvt(v_output_p0, v_input, preg_b32, ROUND_A, RS_ENABLE, PART_P0);
+    }
 #ifdef PTO_NPU_ARCH_KIRIN9050
     // Hardware-packed store (PK4_B32): no vselr gather needed
     vsts((vector_u8&)v_output_p0, (__ubuf__ uint8_t*)dst, dstOffset, PK4_B32, preg_b32);
@@ -1729,8 +1756,13 @@ inline AICORE void castData(
     MaskReg preg_b8 = CreatePredicate<uint8_t>(sreg);
 
     vlds(v_input_0, v_input_1, src, srcOffset, DINTLV_B16);
-    vcvt(v_output_odd, v_input_1, preg_b16, ROUND_A, RS_DISABLE, PART_ODD);
-    vcvt(v_output_even, v_input_0, preg_b16, ROUND_A, RS_DISABLE, PART_EVEN);
+    if (satMode == SaturationMode::OFF) {
+        vcvt(v_output_odd, v_input_1, preg_b16, ROUND_A, RS_DISABLE, PART_ODD);
+        vcvt(v_output_even, v_input_0, preg_b16, ROUND_A, RS_DISABLE, PART_EVEN);
+    } else {
+        vcvt(v_output_odd, v_input_1, preg_b16, ROUND_A, RS_ENABLE, PART_ODD);
+        vcvt(v_output_even, v_input_0, preg_b16, ROUND_A, RS_ENABLE, PART_EVEN);
+    }
     vor((RegTensor<uint8_t>&)v_output, (RegTensor<uint8_t>&)v_output_even, (RegTensor<uint8_t>&)v_output_odd, preg_b8);
     vsts((RegTensor<uint8_t>&)v_output, (__ubuf__ uint8_t*)dst, dstOffset, NORM_B8, preg_b8);
     END_FOR_ELEMENTS
@@ -3055,11 +3087,14 @@ __tf__ PTO_INTERNAL OP_NAME(TCVT) OP_TYPE(element_wise) void implTCVT(
     typename TileDataD::TileDType __out__ dst, typename TileDataS::TileDType __in__ src, SaturationMode satMode,
     unsigned validRows, unsigned validCols, VFImplKind version = VFImplKind::VFIMPL_DEFAULT)
 {
-    // Saturation is controlled by:
-    // 1. CTRL[60]/CTRL[48] register bits (set by caller TCVT_IMPL based on conversion type)
-    // 2. RS_DISABLE/RS_DISABLE in vcvt intrinsics (determined by CastMode in castData templates)
-    // The satMode parameter is passed through to castData functions which use it to select
-    // between RS_DISABLE and RS_DISABLE in the vcvt intrinsic calls.
+    // Saturation is controlled by either:
+    // 1. CTRL[60]/CTRL[59]/CTRL[48] register bits (set by caller TCVT_IMPL via SaturationCtrlTraits for
+    //    CTRL-driven conversions: float->integer, integer narrowing, fp32->fp16/bf16, fp16/bf16 pairs), or
+    // 2. the per-instruction #sat operand (RS_ENABLE/RS_DISABLE) for FP8 float->float narrowing, which
+    //    is selected here from satMode by the FP8 castData/ROUND_SAT_PART path; it ignores CTRL[59]/[48]
+    //    but is honored only while CTRL[60]=0, which SaturationCtrlTraits forces and restores.
+    // The satMode parameter is passed through to castData functions, which use it to select between
+    // RS_ENABLE and RS_DISABLE in the vcvt intrinsic calls where the #sat operand applies.
 
     using T1 = typename TileDataD::DType;
     using T2 = typename TileDataS::DType;
@@ -3166,6 +3201,108 @@ PTO_INTERNAL void storeFp4E4M3Register(
     }
 }
 
+AICORE constexpr uint32_t MinU32(uint32_t lhs, uint32_t rhs) { return lhs < rhs ? lhs : rhs; }
+
+template <typename TileDataD>
+PTO_INTERNAL uint32_t ComputeFp4PanelRows(uint32_t validRows)
+{
+    uint32_t panelRows = TileDataD::Rows;
+    if constexpr (TileDataD::SFractal != SLayout::NoneBox && TileDataD::Compact == CompactMode::Normal) {
+        panelRows = CeilDivision(validRows, static_cast<uint32_t>(FRACTAL_NZ_ROW)) * FRACTAL_NZ_ROW;
+    }
+    if constexpr (TileDataD::Compact == CompactMode::RowPlusOne) {
+        panelRows = CeilDivision(validRows, static_cast<uint32_t>(FRACTAL_NZ_ROW)) * FRACTAL_NZ_ROW + 1u;
+    }
+    return panelRows;
+}
+
+template <typename TileDataD, typename TileDataS>
+PTO_INTERNAL void ImplFp4E2M1ToE4M3Bulk(
+    __ubuf__ uint8_t* dstPtr, __ubuf__ uint8_t* srcPtr, RegTensor<uint8_t>& table, MaskReg fullMask,
+    uint16_t bulkGroupCount, uint32_t panelRows)
+{
+    constexpr uint32_t sourceRowBytes = TileDataS::Cols / 2;
+    constexpr uint32_t registerBytes = CCE_VL;
+    constexpr uint32_t rowsPerGroup = registerBytes / sourceRowBytes;
+    RegTensor<uint8_t> rotate128Index;
+    if constexpr (sourceRowBytes == 64) {
+        vci((RegTensor<int8_t>&)rotate128Index, static_cast<int8_t>(-128), INC_ORDER);
+    }
+    for (uint16_t group = 0; group < bulkGroupCount; ++group) {
+        RegTensor<uint8_t> packed, highIndex, low, high, out0, out1;
+        uint32_t row = static_cast<uint32_t>(group) * rowsPerGroup;
+        // Source byte = row * sourceRowBytes. A group contains exactly
+        // 256 bytes within complete valid rows; no load beyond the group.
+        uint32_t sourceOffset = row * sourceRowBytes;
+        vlds(packed, srcPtr, sourceOffset, NORM);
+        vshrs(highIndex, packed, static_cast<uint16_t>(4), fullMask, MODE_ZEROING);
+        vselr(low, table, packed);
+        vselr(high, table, highIndex);
+        vintlv(out0, out1, low, high);
+        // The helper retains ND byte = row * destination physical Cols + column;
+        // NZ byte = (column/32) * panelRows * 32 + row * 32 + column%32.
+        if constexpr (sourceRowBytes == 128) {
+            storeFp4E4M3Register<TileDataD>(out0, dstPtr, row, 0, panelRows, registerBytes);
+            storeFp4E4M3Register<TileDataD>(out1, dstPtr, row + 1, 0, panelRows, registerBytes);
+        } else {
+            RegTensor<uint8_t> upper0, upper1;
+            vselr(upper0, out0, rotate128Index);
+            vselr(upper1, out1, rotate128Index);
+            constexpr uint32_t rowOutputBytes = sourceRowBytes * 2;
+            storeFp4E4M3Register<TileDataD>(out0, dstPtr, row, 0, panelRows, rowOutputBytes);
+            storeFp4E4M3Register<TileDataD>(upper0, dstPtr, row + 1, 0, panelRows, rowOutputBytes);
+            storeFp4E4M3Register<TileDataD>(out1, dstPtr, row + 2, 0, panelRows, rowOutputBytes);
+            storeFp4E4M3Register<TileDataD>(upper1, dstPtr, row + 3, 0, panelRows, rowOutputBytes);
+        }
+    }
+}
+
+template <typename TileDataD, typename TileDataS>
+PTO_INTERNAL void ImplFp4E2M1ToE4M3Rows(
+    __ubuf__ uint8_t* dstPtr, __ubuf__ uint8_t* srcPtr, RegTensor<uint8_t>& table, MaskReg fullMask, uint16_t rowCount,
+    uint16_t registerCount, uint16_t residualCount, uint16_t processedRows, uint32_t validCols, uint32_t fullBytes,
+    uint32_t panelRows)
+{
+    constexpr uint32_t sourceRowBytes = TileDataS::Cols / 2;
+    constexpr uint32_t registerBytes = CCE_VL;
+    constexpr uint32_t blockBytes = BLOCK_BYTE_SIZE;
+    for (uint16_t row = processedRows; row < rowCount; ++row) {
+        for (uint16_t chunk = 0; chunk < registerCount; ++chunk) {
+            RegTensor<uint8_t> packed, highIndex, low, high, out0, out1;
+            uint32_t packedColumn = static_cast<uint32_t>(chunk) * registerBytes;
+            uint32_t sourceOffset = static_cast<uint32_t>(row) * sourceRowBytes + packedColumn;
+            vlds(packed, srcPtr, sourceOffset, NORM);
+            vshrs(highIndex, packed, static_cast<uint16_t>(4), fullMask, MODE_ZEROING);
+            vselr(low, table, packed);
+            vselr(high, table, highIndex);
+            vintlv(out0, out1, low, high);
+            uint32_t column = packedColumn * 2;
+            uint32_t count = MinU32(validCols - column, registerBytes * 2);
+            uint32_t firstCount = MinU32(count, registerBytes);
+            storeFp4E4M3Register<TileDataD>(out0, dstPtr, row, column, panelRows, firstCount);
+            if (count > registerBytes) {
+                storeFp4E4M3Register<TileDataD>(
+                    out1, dstPtr, row, column + registerBytes, panelRows, count - registerBytes);
+            }
+        }
+        for (uint16_t chunk = 0; chunk < residualCount; ++chunk) {
+            RegTensor<uint8_t> packed, highIndex, low, high, out0, out1;
+            uint32_t packedColumn = fullBytes + static_cast<uint32_t>(chunk) * blockBytes;
+            uint32_t sourceOffset = static_cast<uint32_t>(row) * sourceRowBytes + packedColumn;
+            // BLK reads one aligned 32-byte block. Only its first 64
+            // expanded bytes are stored, so even 1x64 FP4 tiles are safe.
+            vlds(packed, srcPtr, sourceOffset, BLK);
+            vshrs(highIndex, packed, static_cast<uint16_t>(4), fullMask, MODE_ZEROING);
+            vselr(low, table, packed);
+            vselr(high, table, highIndex);
+            vintlv(out0, out1, low, high);
+            uint32_t column = packedColumn * 2;
+            uint32_t count = MinU32(validCols - column, blockBytes * 2);
+            storeFp4E4M3Register<TileDataD>(out0, dstPtr, row, column, panelRows, count);
+        }
+    }
+}
+
 template <typename TileDataD, typename TileDataS>
 __tf__ PTO_INTERNAL OP_NAME(TCVT) OP_TYPE(element_wise) void implTCVTFp4E2M1ToE4M3(
     typename TileDataD::TileDType __out__ dst, typename TileDataS::TileDType __in__ src, uint32_t validRows,
@@ -3174,38 +3311,36 @@ __tf__ PTO_INTERNAL OP_NAME(TCVT) OP_TYPE(element_wise) void implTCVTFp4E2M1ToE4
     constexpr uint32_t sourceRowBytes = TileDataS::Cols / 2;
     constexpr uint32_t registerBytes = CCE_VL;
     constexpr uint32_t blockBytes = BLOCK_BYTE_SIZE;
-    constexpr uint32_t maxValidRows = TileDataS::Rows < TileDataD::Rows ? TileDataS::Rows : TileDataD::Rows;
+    constexpr bool kUseBulkFp4 = sourceRowBytes == 128 || sourceRowBytes == 64;
+    constexpr uint32_t maxValidRows = MinU32(TileDataS::Rows, TileDataD::Rows);
     static_assert(maxValidRows <= 0xFFFF, "TCVT FP4/FP8 valid rows must fit the VF loop counter.");
     static_assert(
         sourceRowBytes / registerBytes <= 0xFFFF, "TCVT FP4 row register count must fit the VF loop counter.");
     uint32_t packedValidBytes = CeilDivision(validCols, 2u);
-    uint32_t registerChunks = CeilDivision(packedValidBytes, registerBytes);
-    registerChunks = registerChunks < sourceRowBytes / registerBytes ? registerChunks : sourceRowBytes / registerBytes;
+    uint32_t registerChunks = MinU32(CeilDivision(packedValidBytes, registerBytes), sourceRowBytes / registerBytes);
     uint32_t fullBytes = registerChunks * registerBytes;
-    uint32_t residualBytes = packedValidBytes > fullBytes ? packedValidBytes - fullBytes : 0;
+    uint32_t residualBytes = 0;
+    if (packedValidBytes > fullBytes) {
+        residualBytes = packedValidBytes - fullBytes;
+    }
     uint32_t residualChunks = CeilDivision(residualBytes, blockBytes);
+    PTO_ASSERT(validRows <= maxValidRows, "TCVT FP4/FP8 valid rows exceed the scalar counter range.");
+    PTO_ASSERT(registerChunks <= 0xFFFF, "TCVT FP4/FP8 register chunks exceed the scalar counter range.");
     PTO_ASSERT(
-        validRows <= maxValidRows && registerChunks <= 0xFFFF && residualChunks < registerBytes / blockBytes,
-        "TCVT FP4/FP8 VF loop bounds exceed their scalar counter range.");
+        residualChunks < registerBytes / blockBytes, "TCVT FP4/FP8 residual chunks exceed the scalar counter range.");
     uint16_t rowCount = static_cast<uint16_t>(validRows);
     uint16_t registerCount = static_cast<uint16_t>(registerChunks);
     uint16_t residualCount = static_cast<uint16_t>(residualChunks);
     uint16_t bulkGroupCount = 0;
     uint16_t processedRows = 0;
-    if constexpr (sourceRowBytes == 128 || sourceRowBytes == 64) {
+    if constexpr (kUseBulkFp4) {
         constexpr uint32_t rowsPerGroup = registerBytes / sourceRowBytes;
         if (validCols == TileDataS::Cols) {
             bulkGroupCount = static_cast<uint16_t>(validRows / rowsPerGroup);
             processedRows = static_cast<uint16_t>(static_cast<uint32_t>(bulkGroupCount) * rowsPerGroup);
         }
     }
-    uint32_t panelRows = TileDataD::Rows;
-    if constexpr (TileDataD::SFractal != SLayout::NoneBox && TileDataD::Compact == CompactMode::Normal) {
-        panelRows = CeilDivision(validRows, static_cast<uint32_t>(FRACTAL_NZ_ROW)) * FRACTAL_NZ_ROW;
-    }
-    if constexpr (TileDataD::Compact == CompactMode::RowPlusOne) {
-        panelRows = CeilDivision(validRows, static_cast<uint32_t>(FRACTAL_NZ_ROW)) * FRACTAL_NZ_ROW + 1u;
-    }
+    uint32_t panelRows = ComputeFp4PanelRows<TileDataD>(validRows);
     __ubuf__ uint8_t* dstPtr = (__ubuf__ uint8_t*)__cce_get_tile_ptr(dst);
     __ubuf__ uint8_t* srcPtr = (__ubuf__ uint8_t*)__cce_get_tile_ptr(src);
     __VEC_SCOPE__
@@ -3213,77 +3348,12 @@ __tf__ PTO_INTERNAL OP_NAME(TCVT) OP_TYPE(element_wise) void implTCVTFp4E2M1ToE4
         MaskReg fullMask = pset_b8(PAT_ALL);
         RegTensor<uint8_t> table;
         buildFp4E2M1ToE4M3Lut(table, fullMask);
-        if constexpr (sourceRowBytes == 128 || sourceRowBytes == 64) {
-            constexpr uint32_t rowsPerGroup = registerBytes / sourceRowBytes;
-            RegTensor<uint8_t> rotate128Index;
-            if constexpr (sourceRowBytes == 64) {
-                vci((RegTensor<int8_t>&)rotate128Index, static_cast<int8_t>(-128), INC_ORDER);
-            }
-            for (uint16_t group = 0; group < bulkGroupCount; ++group) {
-                RegTensor<uint8_t> packed, highIndex, low, high, out0, out1;
-                uint32_t row = static_cast<uint32_t>(group) * rowsPerGroup;
-                // Source byte = row * sourceRowBytes. A group contains exactly
-                // 256 bytes within complete valid rows; no load beyond the group.
-                uint32_t sourceOffset = row * sourceRowBytes;
-                vlds(packed, srcPtr, sourceOffset, NORM);
-                vshrs(highIndex, packed, static_cast<uint16_t>(4), fullMask, MODE_ZEROING);
-                vselr(low, table, packed);
-                vselr(high, table, highIndex);
-                vintlv(out0, out1, low, high);
-                // The helper retains ND byte = row * destination physical Cols + column;
-                // NZ byte = (column/32) * panelRows * 32 + row * 32 + column%32.
-                if constexpr (sourceRowBytes == 128) {
-                    storeFp4E4M3Register<TileDataD>(out0, dstPtr, row, 0, panelRows, registerBytes);
-                    storeFp4E4M3Register<TileDataD>(out1, dstPtr, row + 1, 0, panelRows, registerBytes);
-                } else {
-                    RegTensor<uint8_t> upper0, upper1;
-                    vselr(upper0, out0, rotate128Index);
-                    vselr(upper1, out1, rotate128Index);
-                    constexpr uint32_t rowOutputBytes = sourceRowBytes * 2;
-                    storeFp4E4M3Register<TileDataD>(out0, dstPtr, row, 0, panelRows, rowOutputBytes);
-                    storeFp4E4M3Register<TileDataD>(upper0, dstPtr, row + 1, 0, panelRows, rowOutputBytes);
-                    storeFp4E4M3Register<TileDataD>(out1, dstPtr, row + 2, 0, panelRows, rowOutputBytes);
-                    storeFp4E4M3Register<TileDataD>(upper1, dstPtr, row + 3, 0, panelRows, rowOutputBytes);
-                }
-            }
+        if constexpr (kUseBulkFp4) {
+            ImplFp4E2M1ToE4M3Bulk<TileDataD, TileDataS>(dstPtr, srcPtr, table, fullMask, bulkGroupCount, panelRows);
         }
-        for (uint16_t row = processedRows; row < rowCount; ++row) {
-            for (uint16_t chunk = 0; chunk < registerCount; ++chunk) {
-                RegTensor<uint8_t> packed, highIndex, low, high, out0, out1;
-                uint32_t packedColumn = static_cast<uint32_t>(chunk) * registerBytes;
-                uint32_t sourceOffset = static_cast<uint32_t>(row) * sourceRowBytes + packedColumn;
-                vlds(packed, srcPtr, sourceOffset, NORM);
-                vshrs(highIndex, packed, static_cast<uint16_t>(4), fullMask, MODE_ZEROING);
-                vselr(low, table, packed);
-                vselr(high, table, highIndex);
-                vintlv(out0, out1, low, high);
-                uint32_t column = packedColumn * 2;
-                uint32_t count = validCols - column;
-                count = count < registerBytes * 2 ? count : registerBytes * 2;
-                uint32_t firstCount = count < registerBytes ? count : registerBytes;
-                storeFp4E4M3Register<TileDataD>(out0, dstPtr, row, column, panelRows, firstCount);
-                if (count > registerBytes) {
-                    storeFp4E4M3Register<TileDataD>(
-                        out1, dstPtr, row, column + registerBytes, panelRows, count - registerBytes);
-                }
-            }
-            for (uint16_t chunk = 0; chunk < residualCount; ++chunk) {
-                RegTensor<uint8_t> packed, highIndex, low, high, out0, out1;
-                uint32_t packedColumn = fullBytes + static_cast<uint32_t>(chunk) * blockBytes;
-                uint32_t sourceOffset = static_cast<uint32_t>(row) * sourceRowBytes + packedColumn;
-                // BLK reads one aligned 32-byte block. Only its first 64
-                // expanded bytes are stored, so even 1x64 FP4 tiles are safe.
-                vlds(packed, srcPtr, sourceOffset, BLK);
-                vshrs(highIndex, packed, static_cast<uint16_t>(4), fullMask, MODE_ZEROING);
-                vselr(low, table, packed);
-                vselr(high, table, highIndex);
-                vintlv(out0, out1, low, high);
-                uint32_t column = packedColumn * 2;
-                uint32_t count = validCols - column;
-                count = count < blockBytes * 2 ? count : blockBytes * 2;
-                storeFp4E4M3Register<TileDataD>(out0, dstPtr, row, column, panelRows, count);
-            }
-        }
+        ImplFp4E2M1ToE4M3Rows<TileDataD, TileDataS>(
+            dstPtr, srcPtr, table, fullMask, rowCount, registerCount, residualCount, processedRows, validCols,
+            fullBytes, panelRows);
     }
 }
 
@@ -3359,11 +3429,13 @@ PTO_INTERNAL void tcvtFp4E2M1ToE4M3(TileDataD& dst, TileDataS& src)
  *   - fp32  -> fp16/bf16                    : CTRL[60]=1, CTRL[59]=(satMode==OFF)
  *   - fp16/bf16 <-> fp16/bf16               : CTRL[60]=1, CTRL[48]=(satMode==OFF)
  *   - integer -> float (sizeof src >= dst)  : CTRL[60]=1, CTRL[59]=(satMode==OFF)
+ *   - fp32/fp16 -> FP8 (E4M3/E5M2/H8)       : CTRL[60]=0 (forced), #sat operand controls satMode
  */
 template <typename SrcType, typename DstType, SaturationMode SatMode, bool NeedSetCtrl>
 struct SaturationCtrlTraits {
 private:
     static constexpr bool dstIsFp32 = caps::IsFP32<DstType>();
+    static constexpr bool dstIsFp8 = caps::IsFP8<DstType>();
     static constexpr bool srcIsFloat = caps::IsFloatingPoint<SrcType>();
     static constexpr bool dstIsFloat = caps::IsFloatingPoint<DstType>();
     static constexpr bool srcIsInt = caps::IsInteger<SrcType>();
@@ -3387,8 +3459,17 @@ public:
     static constexpr bool useCtrl59 = !dstIsFp32 && (floatToInt || intToIntNarrow || fp32ToFp16Bf16 || intToFloat);
     static constexpr bool useCtrl48 = !dstIsFp32 && fp16Bf16Pair;
     static constexpr bool useCtrl60 = useCtrl59 || useCtrl48;
+    // FP8 float->float narrowing (fp32/fp16 -> E4M3/E5M2/H8) saturates via the
+    // per-instruction #sat operand (RS_ENABLE clamps to +/-max finite, RS_DISABLE
+    // overflows to +/-inf/NaN), which the hardware honors only while CTRL[60]
+    // (USE_GLOBAL) is 0. Force CTRL[60]=0 for the duration of the conversion and
+    // restore it afterwards, so the #sat operand is authoritative regardless of the
+    // entry CTRL state (with CTRL[60]=1 left set, RS_ENABLE was ignored and overflow
+    // produced NaN instead of clamping).
+    static constexpr bool fp8FloatNarrow = dstIsFp8 && srcIsFloat && !dstIsFp32 && (sizeof(SrcType) > sizeof(DstType));
+    static constexpr bool useCtrl60Clear = fp8FloatNarrow;
     // True iff this conversion needs to inspect/restore any CTRL bit at all.
-    static constexpr bool any = (useCtrl60 || useCtrl59 || useCtrl48) && (NeedSetCtrl);
+    static constexpr bool any = (useCtrl60 || useCtrl59 || useCtrl48 || useCtrl60Clear) && (NeedSetCtrl);
 
     bool originalCtrl60 = false;
     bool originalCtrl59 = false;
@@ -3409,6 +3490,12 @@ public:
                 // CTRL[60] is always set to 1 whenever this conversion uses it.
                 originalCtrl60 = (originalCtrl & (1ULL << SAT_MODE_BIT_60)) != 0;
                 set_ctrl(sbitset1(get_ctrl(), SAT_MODE_BIT_60));
+            }
+            if constexpr (useCtrl60Clear) {
+                // FP8 float->float narrowing: clear CTRL[60] so the per-instruction
+                // #sat operand is authoritative (CTRL[59] is ignored when CTRL[60]=0).
+                originalCtrl60 = (originalCtrl & (1ULL << SAT_MODE_BIT_60)) != 0;
+                set_ctrl(sbitset0(get_ctrl(), SAT_MODE_BIT_60));
             }
             if constexpr (useCtrl59) {
                 // CTRL[59] = 1 for OFF, 0 for ON (inverted).
@@ -3439,6 +3526,13 @@ public:
     {
         if constexpr (any) {
             if constexpr (useCtrl60) {
+                if (originalCtrl60) {
+                    set_ctrl(sbitset1(get_ctrl(), SAT_MODE_BIT_60));
+                } else {
+                    set_ctrl(sbitset0(get_ctrl(), SAT_MODE_BIT_60));
+                }
+            }
+            if constexpr (useCtrl60Clear) {
                 if (originalCtrl60) {
                     set_ctrl(sbitset1(get_ctrl(), SAT_MODE_BIT_60));
                 } else {
@@ -3547,9 +3641,13 @@ PTO_INTERNAL void tcvtDispatchByRound(TileDataD& dst, TileDataS& src, RoundMode 
  *
  * 3. FLOAT → FLOAT conversions:
  *    a) WIDER → NARROWER range (dst ≠ fp32):
- *       - Set CTRL[60]=1 with CTRL[59]=0 for saturation mode
- *       - Set CTRL[60]=1 with CTRL[59]=1 for non-saturation mode
- *       - RS_DISABLE used consistently in vcvt intrinsics
+ *       - fp16/bf16 destinations: set CTRL[60]=1 with CTRL[59]=0 for saturation mode;
+ *         CTRL[60]=1 with CTRL[59]=1 for non-saturation mode; RS_DISABLE used consistently.
+ *       - FP8 destinations (E4M3/E5M2/H8): saturation is controlled by the per-instruction
+ *         #sat operand (RS_ENABLE clamps overflow to +/-max finite for SaturationMode::ON,
+ *         RS_DISABLE overflows to +/-inf/NaN for SaturationMode::OFF). #sat is honored only
+ *         while CTRL[60] (USE_GLOBAL) is 0, so SaturationCtrlTraits forces CTRL[60]=0 and
+ *         restores it afterwards; CTRL[59]/[48] are not used for FP8.
  *
  *    b) NARROWER → WIDER range (dst ≠ fp32):
  *       - Set CTRL[48]=1 for non-saturation mode

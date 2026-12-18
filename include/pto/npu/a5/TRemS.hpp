@@ -130,7 +130,7 @@ PTO_INTERNAL void TRemSStaged(
     }
 }
 
-template <RemSAlgorithm PrecisionType, typename T>
+template <RemSAlgorithm PrecisionType, typename T, bool OneDigit = false>
 struct RemSOp {
     static constexpr bool isDynFunc = false;
     PTO_INTERNAL static void BinSInstr(RegTensor<T>& reg_dst, RegTensor<T>& reg_src0, T scalar, MaskReg& preg)
@@ -140,34 +140,12 @@ struct RemSOp {
         if constexpr (PrecisionType == RemSAlgorithm::HIGH_PRECISION && std::is_same<T, float>::value) {
             TFmodRemHP<false>(reg_dst, reg_src0, reg_src1, preg);
         } else if constexpr (std::is_same<T, float>::value) {
-            vdiv(reg_dst, reg_src0, reg_src1, preg, MODE_ZEROING);
-            vtrc(reg_dst, reg_dst, ROUND_F, preg);
-            vmuls(reg_dst, reg_dst, scalar, preg, MODE_ZEROING);
-            vsub(reg_dst, reg_src0, reg_dst, preg, MODE_ZEROING);
+            // RemDefaultFloat with a broadcast scalar; the add-back runs below 2^24 only in this form.
+            // Precision, special values and limits: docs/en/isa/TREMS.md, section "Default Algorithm (A5)".
+            RemDefaultFloat<true>(reg_dst, reg_src0, reg_src1, preg);
         } else if constexpr (std::is_same<T, half>::value) {
-            RegTensor<float> reg_src0_even, reg_src1_even, reg_even, reg_src0_odd, reg_src1_odd, reg_odd;
-            RegTensor<T> reg_dst_even, reg_dst_odd;
-            vcvt(reg_src0_even, reg_src0, preg, PART_EVEN);
-            vcvt(reg_src1_even, reg_src1, preg, PART_EVEN);
-            vcvt(reg_src0_odd, reg_src0, preg, PART_ODD);
-            vcvt(reg_src1_odd, reg_src1, preg, PART_ODD);
-
-            vdiv(reg_even, reg_src0_even, reg_src1_even, preg, MODE_ZEROING);
-            vdiv(reg_odd, reg_src0_odd, reg_src1_odd, preg, MODE_ZEROING);
-
-            vtrc(reg_even, reg_even, ROUND_F, preg);
-            vtrc(reg_odd, reg_odd, ROUND_F, preg);
-
-            vmuls(reg_even, reg_even, (float)scalar, preg, MODE_ZEROING);
-            vmuls(reg_odd, reg_odd, (float)scalar, preg, MODE_ZEROING);
-
-            vsub(reg_even, reg_src0_even, reg_even, preg, MODE_ZEROING);
-            vsub(reg_odd, reg_src0_odd, reg_odd, preg, MODE_ZEROING);
-
-            vcvt(reg_dst_even, reg_even, preg, ROUND_Z, RS_ENABLE, PART_EVEN);
-            vcvt(reg_dst_odd, reg_odd, preg, ROUND_Z, RS_ENABLE, PART_ODD);
-
-            vor(reg_dst, reg_dst_even, reg_dst_odd, preg);
+            // OneDigit is chosen per tile by TRemS. Same results as the tensor form: see docs/en/isa/TREMS.md.
+            halfRem<OneDigit>(reg_dst, reg_src0, reg_src1, preg);
         } else {
             vmod(reg_dst, reg_src0, reg_src1, preg, MODE_ZEROING);
         }
@@ -198,9 +176,28 @@ __tf__ PTO_INTERNAL OP_NAME(TREMS) OP_TYPE(element_wise) void TRemS(
                 return;
             }
         }
-        BinaryInstr<
-            RemSOp<PrecisionType, T>, TileDataDst, TileDataSrc, T, elementsPerRepeat, blockSizeElem, dstRowStride,
-            srcRowStride>(dstPtr, srcPtr, scalar, kValidRows, kValidCols, version);
+        if constexpr (std::is_same<T, half>::value && PrecisionType == RemSAlgorithm::DEFAULT) {
+            // Decided once per tile: the same test inside the repeat loop costs a scalar compare and two branches
+            // on every repeat, more than the second digit it saves.
+            // Every fp16 dividend over a finite divisor of 8 or more stays below 2^13, where one digit is exact.
+            float magnitude = static_cast<float>(scalar);
+            if (magnitude <= 0.0f) {
+                magnitude = -magnitude;
+            }
+            if (magnitude >= 8.0f && magnitude <= 65504.0f) {
+                BinaryInstr<
+                    RemSOp<PrecisionType, T, true>, TileDataDst, TileDataSrc, T, elementsPerRepeat, blockSizeElem,
+                    dstRowStride, srcRowStride>(dstPtr, srcPtr, scalar, kValidRows, kValidCols, version);
+            } else {
+                BinaryInstr<
+                    RemSOp<PrecisionType, T>, TileDataDst, TileDataSrc, T, elementsPerRepeat, blockSizeElem,
+                    dstRowStride, srcRowStride>(dstPtr, srcPtr, scalar, kValidRows, kValidCols, version);
+            }
+        } else {
+            BinaryInstr<
+                RemSOp<PrecisionType, T>, TileDataDst, TileDataSrc, T, elementsPerRepeat, blockSizeElem, dstRowStride,
+                srcRowStride>(dstPtr, srcPtr, scalar, kValidRows, kValidCols, version);
+        }
     }
 }
 
