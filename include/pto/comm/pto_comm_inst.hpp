@@ -497,7 +497,7 @@ PTO_INST AsyncEvent TPUT_ASYNC(
     }
 }
 
-#elif defined(PTO_NPU_ARCH_A5) || defined(PTO_NPU_ARCH_A6)
+#elif defined(PTO_NPU_ARCH_A5) || defined(PTO_NPU_ARCH_A6) || defined(__CPU_SIM)
 template <DmaEngine engine = DmaEngine::SDMA, typename GlobalDstData, typename GlobalSrcData, typename... WaitEvents>
 PTO_INST AsyncEvent TPUT_ASYNC(
     GlobalDstData& dstGlobalData, GlobalSrcData& srcGlobalData, const AsyncSession& session, WaitEvents&... events)
@@ -526,28 +526,15 @@ PTO_INST AsyncEvent TPUT_ASYNC(
         PTO_ASSERT(false, "Gather TPUT_ASYNC descriptor pointer is null for a non-zero count.");
         return AsyncEvent::Failed(DmaEngine::URMA);
     }
-    return urma::detail::SubmitUrmaGatherPut<engine>(dst, segs, segCount, peer, session);
-}
-
+    const AsyncEvent event = urma::detail::SubmitUrmaGatherPut<engine>(dst, segs, segCount, peer, session);
+#ifdef __CPU_SIM
+    if (!urma::detail::CpuSimUrmaDrainPublishedPeer(session, peer)) {
+        return AsyncEvent::Failed(engine);
+    }
 #endif
-
-#elif defined(__CPU_SIM)
-template <DmaEngine engine = DmaEngine::SDMA, typename GlobalDstData, typename GlobalSrcData, typename... WaitEvents>
-PTO_INST AsyncEvent TPUT_ASYNC(
-    GlobalDstData& dstGlobalData, GlobalSrcData& srcGlobalData, const AsyncSession& session, WaitEvents&... events)
-{
-    WaitAllEvents(events...);
-    return TPUT_ASYNC_IMPL<engine>(dstGlobalData, srcGlobalData, session);
+    return event;
 }
-
-template <DmaEngine engine = DmaEngine::SDMA, typename GlobalDstData, typename GlobalSrcData, typename... WaitEvents>
-PTO_INST AsyncEvent TPUT_ASYNC(
-    GlobalDstData& dstGlobalData, GlobalSrcData& srcGlobalData, const AsyncSession& session, uint32_t peer,
-    WaitEvents&... events)
-{
-    WaitAllEvents(events...);
-    return TPUT_ASYNC_IMPL<engine>(dstGlobalData, srcGlobalData, session, peer);
-}
+#endif
 #endif
 
 // ============================================================================

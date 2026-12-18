@@ -87,6 +87,9 @@ See LICENSE in the root of the software repository for the full text of the Lice
 // Point-to-Point Communication (Synchronous)
 #include "pto/cpu/comm/TPut.hpp"
 #include "pto/cpu/comm/TGet.hpp"
+#ifdef PTO_URMA_SUPPORTED
+#include "pto/comm/async/urma/urma_gather_async.hpp"
+#endif
 
 // Signal-Based Synchronization
 #include "pto/cpu/comm/TNotify.hpp"
