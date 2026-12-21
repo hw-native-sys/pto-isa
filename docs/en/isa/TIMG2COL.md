@@ -20,7 +20,7 @@
 
 ## Introduction
 
-Transform an input feature-map tile (e.g. NC1HWC0 layout) into an im2col-style matrix tile for convolution-like workloads. Parameters are provided via `Img2colTileConfig` and `(posM, posK)` offsets.
+Transform an input feature-map tile (e.g. NC1HWC0 layout) into an im2col-style matrix tile for convolution-like workloads. Parameters are provided via `ConvTile` and `(posM, posK)` offsets.
 
 ## C++ Intrinsic
 
