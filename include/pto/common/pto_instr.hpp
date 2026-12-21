@@ -2939,6 +2939,36 @@ PTO_INST RecordEvent MGATHER(TileDst& dst, GlobalData& src, TileInd& indexes, Wa
     return {};
 }
 
+#if defined(PTO_NPU_ARCH_A5) && defined(__CCE_AICORE__)
+// GM-to-UB DMA row gathers selected by GatherMode.
+template <
+    Coalesce CMode, GatherOOB Oob, GatherMode Mode, bool AllActive = false, typename TileDst, typename GlobalData,
+    typename Index, typename... WaitEvents,
+    std::enable_if_t<Mode != GatherMode::DmaVector && all_events_v<WaitEvents...>, int> = 0>
+PTO_INST RecordEvent MGATHER(TileDst& dst, GlobalData& src, Index& idx, WaitEvents&... events)
+{
+    static_assert(CMode == Coalesce::Row && Oob == GatherOOB::Undefined, "DMA MGATHER requires Row and Undefined.");
+    static_assert(!AllActive || Mode == GatherMode::DmaPaired, "AllActive only applies to DmaPaired.");
+    detail::PtoWaitEvents(events...);
+    MAP_INSTR_IMPL_T(MGATHER_DMA, PTO_TEMPLATE_ARGS(Mode, AllActive), dst, src, idx);
+    return {};
+}
+
+// Manual DmaVector uses V -> S event 0 unless the caller selects another free slot.
+template <
+    Coalesce CMode, GatherOOB Oob, GatherMode Mode, event_t OffsetSyncEventId = EVENT_ID0, typename TileDst,
+    typename GlobalData, typename Index, typename OffsetTile, typename... WaitEvents,
+    std::enable_if_t<Mode == GatherMode::DmaVector && is_tile_data_v<OffsetTile> && all_events_v<WaitEvents...>, int> =
+        0>
+PTO_INST RecordEvent MGATHER(TileDst& dst, GlobalData& src, Index& idx, OffsetTile& tmp, WaitEvents&... events)
+{
+    static_assert(CMode == Coalesce::Row && Oob == GatherOOB::Undefined, "DMA MGATHER requires Row and Undefined.");
+    detail::PtoWaitEvents(events...);
+    MAP_INSTR_IMPL_T(MGATHER_DMA, PTO_TEMPLATE_ARGS(OffsetSyncEventId), dst, src, idx, tmp);
+    return {};
+}
+#endif
+
 #if defined(PTO_NPU_ARCH_A2A3) || defined(PTO_CPU_SIM_TARGET_A2A3)
 template <
     Coalesce CMode, GatherOOB Mode, GatherSync Sync, typename TileDst, typename GlobalData, typename TileInd,

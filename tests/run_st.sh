@@ -1132,6 +1132,7 @@ if [ "$ENABLE_A5" = "true" ]; then
     _cases+=("-t trelu -g TRELUTest.case_int32_64x64_64x64_64x64")
     _cases+=("-t tmov_acc2mat -g TMOVTest.case_nz2nz_insert")
     _cases+=("-t mgather -g MGATHERTest.case_row_half_16x64_64rows")
+    _cases+=("-t mgather_vec_dma -g MGATHERVECDMATest.Fp4DmaScalarTail:MGATHERVECDMATest.Fp4DmaVectorTail:MGATHERVECDMATest.Fp4DmaOffsetsTail:MGATHERVECDMATest.Fp4DmaPairedTail:MGATHERVECDMATest.Fp4VfPairedTail")
     _cases+=("-t mscatter -g MSCATTERTest.case_row_uint8_random_8x32_32rows")
     _cases+=("-t mscatter -g MSCATTERTest.case_row_int32_clamp_8x16_8rows")
     _cases+=("-t mscatter -g MSCATTERTest.case_elem2d_float_3072x8_default_24576size")
@@ -1528,6 +1529,7 @@ if [ "$ENABLE_A5" = "true" ]; then
     python3 tests/script/run_st.py $ARGS -w -v a5 -t trelu
     python3 tests/script/run_st.py $ARGS -w -v a5 -t tmov_acc2mat
     python3 tests/script/run_st.py $ARGS -w -v a5 -t mgather
+    python3 tests/script/run_st.py $ARGS -w -v a5 -t mgather_vec_dma
     python3 tests/script/run_st.py $ARGS -w -v a5 -t mscatter
     python3 tests/script/run_st.py $ARGS -w -v a5 -t tconcat
     python3 tests/script/run_st.py $ARGS -w -v a5 -t textract_vec
