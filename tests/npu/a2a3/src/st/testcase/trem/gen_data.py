@@ -105,11 +105,74 @@ def hp_divisor_pool(dtype):
       including the probe-underflow limitation."""
     fi = np.finfo(np.float32)
     vals = [np.inf, -np.inf, f32(1.0), f32(-1.0), f32(7.5), f32(-7.5), f32(256.0), f32(-256.0),
-            f32(1e30), f32(-1e30), fi.max, -fi.max, f32(fi.max / 2**23), f32(fi.max / 2**13)]
+            f32(1e30), f32(-1e30), fi.max, -fi.max, f32(fi.max / 2**23), f32(fi.max / 2**13),
+            # issue #968: full-mantissa divisors, whose products with a 24-bit digit need all 48 bits
+            f32(65.93), f32(-75.59), f32(1.0000673), f32(3.1415927), f32(12345.678), f32(-99.5)]
     # FLT_MAX/2^23 and /2^13 close the issue-435 gap: paired with the FLT_MAX
     # dividend in the pool they give k*b == FLT_MAX exactly (r == 0); with
-    # random dividends they exercise the finiteness-guard fallback lanes
+    # random dividends they exercise the largest-quotient rung
     return np.array(vals, dtype=np.float32)
+
+
+def hp_pair_pool():
+    """(x, y) lanes of issue #968: quotients far above 2^24, where every non-final rung used to round
+    its product k*b and lose the remainder (FLT_MAX % 65.93 came back 0). Huge dividends over rich
+    divisors, one rung each, then exact multiples at large quotients with one ulp on either side (the
+    true remainder is zero, a single ulp of the dividend, or |y| minus one), then FLT_MAX over divisors
+    whose digit the rounded quotient pushes one past the true floor, so that digit times divisor
+    overflows FLT_MAX (about 15 percent of the divisors in the binade that rung 6 sees from 2^104), and
+    divisors below 2^-16 with |x/y| in [2^144, 2^145), where the plain rung 7 peels once or twice."""
+    fi = np.finfo(np.float32)
+    fm = fi.max
+    up, down = f32(np.inf), f32(-np.inf)
+    big = lambda m, e: f32(m * 2.0 ** e)
+    y0 = big(3, 100)
+    x0 = f32(5000000 * 3 * 2.0 ** 100)
+    y2 = f32(1.0000673)
+    x2 = f32(np.ldexp(y2, 60))
+    # |y| < 2^-16 lets the plain rung 7 act inside the contract (|x/y| in [2^144, 2^145)) with digit 1 or 2
+    # and an exact product. b7 = y*2^144; x on it, one and two ulps below, one above, 1.5*b7 and just
+    # below 2*b7, so the exact rungs below are entered at every offset and overshoot into negative states.
+    rung7 = []
+    for y in (big(1.5, -40), big(1.0000673, -60), big(1.9999999, -17), f32(5e-40)):
+        b7 = f32(np.ldexp(y, 144))
+        d1 = f32(np.nextafter(b7, down))
+        near = [b7, d1, f32(np.nextafter(d1, down)), f32(np.nextafter(b7, up)), f32(1.5 * b7),
+                f32(np.nextafter(f32(2.0 * b7), down))]
+        rung7 += [(x, y) for x in near if np.isfinite(x)] + [(-b7, y), (b7, -y)]
+    return [
+        (fm, f32(65.93)), (-fm, f32(75.59)), (fm, f32(-75.59)), (f32(1e30), f32(75.59)), (f32(-1e30), f32(65.93)),
+        (fm, f32(1.0000673)), (fm, f32(3.1415927)), (fm, f32(12345.678)), (f32(-1e30), f32(-99.5)),
+        (big(1.7, 100), f32(1.0000673)), (big(1.1, 72), f32(75.59)), (big(1.5, 48), f32(65.93)),
+        (big(1.3, 30), f32(7.5)), (big(1.1, 25), f32(1.0000001)), (big(1.9, 26), f32(1.0000001)),
+        *rung7,
+        # a rounded-up digit overshoots FLT_MAX: digit * divisor overflows. One divisor
+        # per exact rung, then the further first hits of the binades below 2^124
+        (fm, big(8396136, -15)), (-fm, big(8396136, -15)), (fm, big(8396136, 9)), (fm, big(8396136, 33)),
+        (fm, big(8396136, 57)), (-fm, big(8396136, -39)), (fm, big(8396410, -38)), (fm, big(8400990, -37)),
+        (fm, big(8413602, -35)), (fm, big(8610384, -29)), (fm, big(8400990, 35)), (fm, big(8413602, 61)),
+        (fm, big(8610384, 67)),
+        # exact zeros at huge quotients (only power-of-two divisors allow them above 2^25)
+        (fm, f32(1024.0)), (-fm, f32(65536.0)), (fm, f32(2.0 ** 104)), (f32(1e30), f32(2.0 ** 40)),
+        # exact multiples of a short-mantissa divisor, and one ulp on either side
+        (x0, y0), (f32(np.nextafter(x0, up)), y0), (f32(np.nextafter(x0, down)), y0), (-x0, y0), (x0, -y0),
+        (x2, y2), (f32(np.nextafter(x2, up)), y2), (f32(np.nextafter(x2, down)), y2)]
+
+
+def weave_hp_pairs(arr1, arr2, pairs):
+    """Place (x, y) lanes in both operands at the same flat positions: the first lanes of the tile, then
+    every 97th lane, so rows and repeat windows beyond the first see them too."""
+    f1, f2 = arr1.reshape(-1), arr2.reshape(-1)
+    n = len(f1)
+    pos = 0
+    k = 0
+    while pos < n and k < len(pairs):
+        f1[pos], f2[pos] = pairs[k]
+        pos += 1
+        k += 1
+    for j in range(97, n, 97):
+        f1[j], f2[j] = pairs[(j // 97) % len(pairs)]
+    return arr1, arr2
 
 
 def golden_hp_vec(x, y):
@@ -153,6 +216,7 @@ def gen_golden_data_trem(param):
     if getattr(param, "hp", False):
         input1 = weave_corners(input1, dividend_pool(dtype))
         input2 = weave_corners(input2, hp_divisor_pool(dtype))
+        input1, input2 = weave_hp_pairs(input1, input2, hp_pair_pool())
     else:
         input1 = weave_corners(input1, dividend_pool(dtype))
         input2 = weave_corners(input2, divisor_pool(dtype))
@@ -250,14 +314,15 @@ if __name__ == "__main__":
         TremParams(np.float32, 5, 320, 5, 320, 5, 320, 5, 320, hp=True),
         TremParams(np.float32, 8, 456, 8, 456, 8, 456, 8, 456, hp=True),
         TremParams(np.float32, 4, 136, 4, 136, 4, 136, 4, 136, hp=True),
-        TremParams(np.float32, 1, 7296, 1, 7296, 1, 7296, 1, 7296, hp=True),
+        TremParams(np.float32, 1, 6784, 1, 6784, 1, 6784, 1, 6784, hp=True),
         TremParams(np.float32, 16, 64, 16, 64, 16, 64, 16, 63, hp=True),
-        # HP size matrix (compensated final iteration)
+        # HP size matrix (exact rungs 6 to 1)
         TremParams(np.float32, 2, 448, 2, 448, 2, 448, 2, 448, hp=True),
         TremParams(np.float32, 26, 448, 26, 448, 26, 448, 26, 448, hp=True),
         TremParams(np.float32, 49, 64, 49, 64, 49, 64, 49, 64, hp=True),
         TremParams(np.float32, 47, 64, 47, 64, 47, 64, 47, 64, hp=True),
         TremParams(np.float32, 100, 64, 100, 64, 100, 64, 100, 64, hp=True),
+        TremParams(np.float32, 1536, 8, 1536, 8, 1536, 8, 1536, 8, hp=True),  # issue #968
         TremParams(np.float32, 8, 464, 8, 464, 8, 464, 8, 457, hp=True),
         TremParams(np.float32, 8, 456, 8, 456, 8, 456, 8, 449, hp=True),
         TremParams(np.float32, 3, 72, 3, 72, 3, 72, 3, 65, hp=True),
@@ -291,7 +356,8 @@ if __name__ == "__main__":
         TremParams(f, 5, 320, 5, 320, 5, 320, 5, 320, hp=True, mode="ip_hp_"),
         TremParams(f, 8, 456, 8, 456, 8, 456, 8, 456, hp=True, mode="ip_hp_"),
         TremParams(f, 4, 136, 4, 136, 4, 136, 4, 136, hp=True, mode="ip_hp_"),
-        TremParams(f, 1, 7296, 1, 7296, 1, 7296, 1, 7296, hp=True, mode="ip_hp_"),
+        TremParams(f, 1, 6784, 1, 6784, 1, 6784, 1, 6784, hp=True, mode="ip_hp_"),
+        TremParams(f, 1536, 8, 1536, 8, 1536, 8, 1536, 8, hp=True, mode="ip_hp_"),  # issue #968
         TremParams(f, 33, 64, 33, 64, 33, 64, 33, 64, mode="ctrl_disj_def_"),
         TremParams(f, 8, 448, 8, 448, 8, 448, 8, 448, hp=True, mode="ctrl_disj_hp_"),
     ]

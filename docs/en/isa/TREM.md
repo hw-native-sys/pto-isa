@@ -90,36 +90,38 @@ Limits of the default algorithm on A5:
 - **Per-pass divisor reload**: each pass re-reads `|src1|` from the original tile (`vabs` into the scratch `div` region), because a scaled divisor must not feed the next pass.
 - **Per-element subnormal regime**: with a scalar divisor, "is the divisor subnormal" is a host-side constant; here iteration 1 decides per element — where `|src1| <= minNormal`, divisor and state are lifted by $2^{24}$ (packed-mask compare + selects) and the post pass rescales exactly those lanes by $2^{-24}$.
 - **Exception fixups are per-element selects**: `src1 = ±inf → src0`; then (after it) `src0 = ±inf ∧ src1 = ±inf → NaN`; then `src0 = ±0` with an in-domain divisor `→ src0`.
-- **One more scratch region**: the unscaled `|src1|` row persists across a pass's iterations, so TREM's tmp is $192C$-based (912 floats at $C=1$, including the 640-float compensation window; it grows with $\min(C,8)$ for wider rows) versus TREMS's $128C$ — see the `tmpCols` cases equation in [TREMS](TREMS.md#tmp-occupancy).
+- **One more scratch region**: the unscaled `|src1|` row persists across a pass's iterations, so TREM's tmp is $192C$-based (784 floats at $C=1$, including the 512-float exact-step window; it grows with $\min(C,16)$ for wider rows) versus TREMS's $128C$ — see the `tmpCols` cases equation in [TREMS](TREMS.md#tmp-occupancy).
 
-**Divisor domain**: `src1` elements must be nonzero and not NaN. $\pm\infty$ is fine (floored semantics; see the special-value table in [TREMS](TREMS.md#high-precision-algorithm)). The guaranteed domain is $|y| \ge 1$ (or $\pm\infty$): the remainder sign correction probes $r \cdot y$, which underflows to $\pm 0$ when $|r \cdot y| < 2^{-149}$ and would then miss the correction — a limitation inherited from the A5 implementation. Smaller divisors follow the A5 iteration arithmetic including that limitation.
+**Choosing between `DEFAULT` and `HIGH_PRECISION` (A2/A3)**: *(A5 uses a separate register-based implementation with hardware FMA and no `tmp` tile.)* On A2/A3, `DEFAULT` runs a single `x - floor(x/y) * y` pass and is fastest when quotients stay small/moderate (it loses precision as `q * y` rounds and is unreliable once `|x/y| >= 2^24`). `HIGH_PRECISION` guarantees **bit-exact** floored remainder matching NumPy `float32 %` for finite $x$ and finite $y \ne 0$ with $|x/y| < 2^{145}$ (every finite $x$ when $|y| \ge 1$), plus floored $\pm\infty$ and lifted subnormal support. With range-adaptive rung skipping, normal-range tiles (`|x/y| < 2^23`) cost roughly **~3–4×** the SIMD cycles of `DEFAULT`, scaling up to roughly **~6–8×** when tiles contain extreme quotients activating all rungs.
 
-## Supported Tile Sizes (A2/A3)
+**Divisor domain**: `src1` elements must be nonzero and not NaN. $\pm\infty$ is fine (floored semantics; see the special-value table in [TREMS](TREMS.md#high-precision-algorithm)). The guaranteed domain is $|y| \ge 1$ (or $\pm\infty$), and smaller nonzero divisors are exact as well within $|x/y| < 2^{145}$ because the post pass compares the signs of $r$ and $y$ directly rather than probing the product $r \cdot y$.
 
-TREM carries one more `tmp` region than TREMS (the unscaled `|src1|` row), and the int DEFAULT path routes all float-domain conversions through `tmp` (both input tiles read-only). The `tmp` width per mode, with $R$ the dst row stride in elements, $\mathit{maskF} = 8\lceil R/256\rceil$ and $C = \max(\lfloor N/64 \rfloor, 1)$:
+## Supported Tile Sizes (A2/A3 & A5)
+
+On **A2/A3 (192 KB UB)**, TREM carries one more `tmp` region than TREMS (the unscaled `|src1|` row), and the int DEFAULT path routes all float-domain conversions through `tmp` (both input tiles read-only). The `tmp` width per mode, with $R$ the dst row stride in elements, $\mathit{maskF} = 8\lceil R/256\rceil$ and $C = \max(\lfloor N/64 \rfloor, 1)$:
 
 $$
 \mathit{tmpCols}(N)=
 \begin{cases}
 R+8\lceil R/256\rceil+8, & \text{DEFAULT},\ \texttt{float} \\[2pt]
 3R+8\lceil R/256\rceil+8, & \text{DEFAULT},\ \texttt{int32\_t} \\[2pt]
-272+640, & \text{HIGH\_PRECISION},\ C=1 \\[2pt]
-192C+8\lceil C/4\rceil+8+640\min(C,8), & \text{HIGH\_PRECISION},\ C\ge 2
+272+512, & \text{HIGH\_PRECISION},\ C=1 \\[2pt]
+192C+8\lceil C/4\rceil+8+512\min(C,16), & \text{HIGH\_PRECISION},\ C\ge 2
 \end{cases}
 $$
 
-The $C=1$ HIGH_PRECISION branch folds in the 64-float per-vector state buffer; the $640\min(C,8)$ term is the batched compensation window of the exact final iteration (8-bit Veltkamp split, three 8-bit quotient digits, result-finiteness guard; see TREMS.md for the full description). Widest valid `N` per row count under the 192 KB budget and `validCols/64 <= 255`:
+The $C=1$ HIGH_PRECISION branch folds in the 64-float per-vector state buffer; the $512\min(C,16)$ term is the scratch window of the exact rungs 6 to 1 (seven temp vectors and a split mask per batched vector; see TREMS.md for the full description). Widest valid `N` per row count under the 192 KB budget and `validCols/64 <= 255`:
 
 | rows | TREM float | TREM int32 | TREM HP |
 |---|---|---|---|
-| 1 | 12160 | 8128 | 7296 |
-| 2 | 6976 | 5440 | 4864 |
-| 4 | 3712 | 3264 | 2880 |
-| 8 | 1920 | 1792 | 1600 |
+| 1 | 12160 | 8128 | 6784 |
+| 2 | 6976 | 5440 | 4480 |
+| 4 | 3712 | 3264 | 2688 |
+| 8 | 1920 | 1792 | 1472 |
 | 16 | 960 | 960 | 832 |
 | 32 | 448 | 448 | 448 |
 
-Wider tiles must be split into multiple calls. In-place `dst == src0` is supported in both precision modes (`src1` must remain disjoint).
+On **A5 (256 KB UB)**, `tmp` is unused, so the UB limit is simply `3 * sizeof(T) * rows * cols <= 262144` bytes (up to ~21,845 `float` elements per tile). Wider tiles must be split into multiple calls. In-place `dst == src0` is supported in both precision modes (`src1` must remain disjoint).
 
 ## Constraints
 
@@ -161,21 +163,21 @@ void example() {
   TREM(dst, src0, src1, tmp);
 
   // High precision (float only): tmp sized per the TREMS tiling budget,
-  // e.g. 8x448 tiles -> C = 7, tmpCols = 192*7 + 8*ceil(7/4) + 8 + 640*7 = 5848
+  // e.g. 8x448 tiles -> C = 7, tmpCols = 192*7 + 8*ceil(7/4) + 8 + 512*7 = 4952
   Tile<TileType::Vec, float, 8, 448> hpDst, hpSrc0, hpSrc1;
-  Tile<TileType::Vec, float, 1, 5848> hpTmp;
+  Tile<TileType::Vec, float, 1, 4952> hpTmp;
   TREM<RemAlgorithm::HIGH_PRECISION>(hpDst, hpSrc0, hpSrc1, hpTmp);
 }
 ```
 
 ## Appendix: TREM under a Vector Divisor (A2/A3)<a name="section_trem_appendix"></a>
 
-The mathematical specification of the shared high-precision core — semantics and domain, the base-$2^{24}$ digit-peeling ladder, the exact compensated final iteration, the finiteness guard, the subnormal regime and the post pass — is given in the [TREMS appendix](TREMS.md#section_hp_appendix) and is not repeated here. This appendix specifies what changes when the divisor is a tensor.
+The mathematical specification of the shared high-precision core — semantics and domain, the base-$2^{24}$ digit-peeling ladder with its plain rungs 11 to 7 and exact rungs 6 to 1, range-adaptive rung skipping, the subnormal regime and the post pass — is given in the [TREMS appendix](TREMS.md#section_hp_appendix) and is not repeated here. This appendix specifies what changes when the divisor is a tensor.
 
-- **Per-pass divisor reload.** Every pass re-reads the divisor as $b_i = \mathrm{RN}(|\mathit{src1}| \cdot 2^{e(i)})$ from the *original* tile (`vabs` + power-of-two scalings), never from the previous pass's scaled buffer: each rung of the ladder must be an exact scaling of $|y|$ itself, and reusing a scaled divisor would compound the scale factors and break the ladder of A.2. The unscaled $|\mathit{src1}|$ row therefore stays live across a pass, which is the one extra scratch region behind TREM's $192C$ tmp base (versus TREMS's $128C$).
+- **Per-row divisor reload and loop-inverted exact rungs.** Every plain pass re-reads the divisor from the *original* tile (`vabs` into the scratch `div` region) and forms $b_i = \mathit{div} \cdot 2^{e(i)}$ from it by power-of-two scalings, never from the previous pass's scaled buffer. For the exact rungs 6 to 1, the staged loop is inverted (`row -> chunk -> rung 6..1`) so `vabs` runs once per row and `HpSplit12` runs once per chunk across rungs 6 to 2. The unscaled $|\mathit{src1}|$ row stays live across a pass, which is the one extra scratch region behind TREM's $192C$ tmp base (versus TREMS's $128C$).
 
 - **Per-element subnormal regime.** Whether the divisor is subnormal is a per-lane property here, not a host constant: iteration 1 applies the $2^{24}$ lift of the TREMS appendix (A.5) only on lanes with $|\mathit{src1}| \le \mathit{minNormal}$, via packed-mask compare + select, and the post pass rescales exactly those lanes by $2^{-24}$.
 
-- **Post-pass order.** The chain of the TREMS appendix (A.6) runs per element with the divisor read from $\mathit{src1}$: sign restore → subnormal rescale → $|\mathit{src1}| = \pm\infty$ selects $x$ → both-inf selects NaN → $x = \pm 0$ selects $x$ → remainder sign correction ($r \cdot y < 0 \Rightarrow r + y$) → floored-inf select on $|y| = \pm\infty$ lanes ($x$ same-sign, $x + y$ opposite-sign, $\pm 0$ keeps $x$) → NaN re-applied on $|x| = \pm\infty$. The NaN re-application runs last because the floored-inf select would otherwise overwrite the both-inf NaN lanes with the dividend.
+- **Post-pass order.** The chain of the TREMS appendix (A.6) runs per element with the divisor read from $\mathit{src1}$: sign restore → subnormal rescale → $x = \pm 0$ selects $x$ → remainder sign correction ($r \ne 0$ and $r$, $y$ of opposite signs $\Rightarrow r + y$; the probe is $\operatorname{sign}(y) \cdot r$, the sign of $y$ formed by one compare and one select, where TREMS takes it from the host scalar) → floored-inf select on $|y| = \pm\infty$ lanes ($x$ same-sign, $x + y$ opposite-sign, $\pm 0$ keeps $x$) → NaN applied on $|x| = \pm\infty$. The NaN select runs last because the floored-inf select would otherwise overwrite the both-inf NaN lanes with the dividend.
 
 - **Lane-wise equivalence.** As in the TREMS appendix (A.7), the per-vector, staged, and chunked schedules evaluate the same per-lane round-to-nearest dataflow graph, so all organizations produce bitwise-identical per-lane results.

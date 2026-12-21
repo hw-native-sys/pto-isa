@@ -118,25 +118,39 @@ k &= \begin{cases} \lfloor \mathit{state}/b \rfloor & \text{求余 remainder} \\
 \end{aligned}
 $$
 
-$b$ 是除数的精确 2 的幂缩放；$k$ 为整数，在 f32 中精确（int32 转换饱和，相当于极端指数差下免费的商钳制）；减法只在该量级的 chunk 上有 $\le 1$ ulp 舍入 —— 从不在 $|x|$ 的量级上舍入 —— 从而抵消掉指数差的最高约 24 bit。第 1 次迭代额外在 $|s| \le \mathit{minNormal}$ 时把除数与状态同乘 $2^{24}$（后处理再乘回 $2^{-24}$），执行最终不缩放的 $k = \lfloor \mathit{state}/|s| \rfloor$，并做次正规尺度的符号修正。后处理恢复被除数符号、应用上表的异常修正，并修正余数符号（$\mathit{state} \cdot s < 0 \Rightarrow \mathit{state} \leftarrow \mathit{state} + s$）。
+$b$ 是除数的精确 2 的幂缩放，分两步施加（每步至多 $2^{120}$），因此缩放后会溢出的那一级得到的数字为 $k = 0$；$k$ 为整数，在 f32 中精确（int32 转换饱和，相当于极端指数差下免费的商钳制）。只要 $|x| < |s| \cdot 2^{144}(1 - 2^{-25})$，第 11 至 7 次迭代都是空操作 —— 对 $|s| \ge 2^{-16}$ 和任意有限 $x$ 必然如此。当 $|s| < 2^{-16}$ 且商小于 $2^{145}$ 时，第 7 次迭代精确地减去一次或两次它的除数 $|s| \cdot 2^{144}$，并留下非负状态；超出这一范围后，普通梯级使用带舍入乘积 $k \cdot b$，以该 chunk 量级上至多 1 ulp 的舍入（从不在 $|x|$ 的量级上舍入）抵消指数差的最高约 24 bit，并留下 $|x/s| < 2^{145}$。第 6 至 1 次迭代决定全部结果：每一步都减去**精确**乘积 $k \cdot b$（[精确梯级](#精确梯级第-6-至-1-次迭代)），因此只要进入第 6 次迭代时满足 $|x/s| < 2^{145}$，第 1 次迭代之后的状态就是精确余数。第 1 次迭代额外在 $|s| \le \mathit{minNormal}$ 时把除数与状态同乘 $2^{24}$（后处理再乘回 $2^{-24}$），执行最终不缩放的 $k = \lfloor \mathit{state}/|s| \rfloor$，并做次正规尺度的符号修正。后处理恢复被除数符号、应用上表的异常修正，并在余数符号与 $s$ 的符号不同时修正它（$\mathit{state} \leftarrow \mathit{state} + s$，按符号探测；A.6）。
 
 算法的严格数学规范见[附录](#section_hp_appendix)。
 
 存在两种执行组织方式（issue #2 的循环倒置）。逐向量路径一次一个 64 元素向量，在暂存 state 缓冲中跑完全部 11 次迭代 —— 小 tile、重叠 tile 和行尾的回退路径。staged 路径**每个满向量每遍只推进一次迭代**，逐向量状态暂存于 `dst`；在 A2/A3 上每一遍中的每条操作都是一条覆盖该行全部满向量的 repeat 指令：
 
-```
-seed:      dst[row] = |src[row]|                     (vabs, rep = fullPerRow)
-第 11→2 遍: 对每一行: 在 dst[row] 上原地做 SolveScale 迭代  (rep = fullPerRow)
-末遍(第1遍): 按 min(8, C) 个向量分批执行补偿减法（补偿窗口随分批取宽）
-post:      对每一行: HpPostS
-行尾:      每行不足 64 元素的尾部走逐向量回退
-```
-
 当 `validRows * (validCols / 64) >= TREM_HP_STAGED_MIN_VECS`（48）且 `dst` tile 不与输入重叠时启用 staged；`validCols / 64 <= 255`（8 bit repeatTimes）始终适用 —— 更宽的 tile 请拆分成多次调用。
 
-### 末次迭代精确化
+### 如何在 `DEFAULT` 与 `HIGH_PRECISION` 之间选择（A2/A3）
 
-最后一次剥离迭代以单次舍入语义计算 `state -= k * b`。A5 用融合 `vmula` 一步完成；A2/A3 没有融合乘加（`vmla` 先对乘积舍入），因此用 Veltkamp 常数 $257 = 2^8+1$ 拆分 $b$（$b_H \le 8$ 位有效数字，$b_H + b_L = b$ 精确），并把小于 $2^{24}$ 的商数字 $k$ 拆成三个 8 位数字 $k_1 2^{16} + k_2 2^8 + k_3$。每个部分积 $k_i \cdot b_{\{H,L\}}$ 不超过 24 位、均精确；一串标准 TwoSum 把 $k \cdot b$ 精确重组为 `(hi, lo)`，两部分先后相减只舍入一次，得到真余数（真余数总是可表示的）。staged 末遍按 $\min(C, 8)$ 个向量分批（`TREM_HP_FUSED_CHUNK_A2A3`）。结果有限性守卫（$|r| \le \text{FLT\_MAX}$；NaN 比较为假）把罕见的近 FLT_MAX 溢出通道与 $|b| > \text{FLT\_MAX}/257$ 区域（拆分本身溢出）引到普通两步结果，其误差不超过被除数的半个 ulp。这使得 $4580025 \bmod -7.25$ 之类得到精确结果（$-3.0$ 而非 $-3.25$），$\text{FLT\_MAX} \bmod \text{FLT\_MAX}/2^{23}$ 精确为 $0$（而非 NaN），并让富尾数除数在 $|b|$ 达 $\text{FLT\_MAX}/257$ 时仍得到真余数。
+*(注：A5 使用独立的寄存器级 FMA 实现且不使用 `tmp`；下表除特别说明外均描述 A2/A3 实现。)*
+
+| 维度 | `DEFAULT` | `HIGH_PRECISION` |
+|---|---|---|
+| **算法（A2/A3）** | 单遍 `x - floor(x / s) * s` 加符号修正 | 以 $2^{24}$ 为基的逐位剥离 + Dekker 精确乘积（第 6..1 阶）、范围自适应跳阶与符号比较 |
+| **正确性保证** | 适用于中小商（`q * s` 舍入会引入误差，$\lvert x/s \rvert \ge 2^{24}$ 后不可靠）；A5 上非规格或 $\pm\infty$ 除数返回 NaN | **A2/A3：**对所有有限 $x$、有限 $s \ne 0$ 且 $\lvert x/s \rvert < 2^{145}$（$\lvert s \rvert \ge 1$ 时覆盖全部有限 $x$）**按位精确**，与 NumPy `float32 %` 一致，并支持 $\pm\infty$ 与非规格除数 |
+| **A2/A3 平均 SIMD 开销** | 1×（基准） | 常规范围（$\lvert x/s \rvert < 2^{23}$，跳过高阶）约 **2–3×**；极端大商激活多阶时约 **4–6×** |
+| **UB 内存预算** | **A2/A3 (192 KB)：** 2 个数据 tile + 小 `tmp`；**A5 (256 KB)：** 2 个数据 tile（不使用 `tmp`） | **A2/A3 (192 KB)：** 2 个数据 tile + 较大 `tmp`；**A5 (256 KB)：** 2 个数据 tile（不使用 `tmp`） |
+
+当商保持较小且追求最高吞吐时使用 `DEFAULT`；当商可能接近或超过 $2^{24}$、输入跨越大动态范围，或需要与 NumPy `float32 %` 按位一致时使用 `HIGH_PRECISION`。
+
+### 精确梯级（第 6 至 1 次迭代）
+
+在 issue #968 之前，除末次之外的每次迭代减去的都是普通的带舍入乘积 `RN(k * b)`。这只在数字的有效位约为 12 bit 以内时是精确的；再往上，乘积的舍入误差会整个落进余数，精确的末次迭代也无从挽回，因此从约 $2^{34}$ 的商开始所有通道都是错的（$\text{FLT\_MAX} \bmod 65.93$ 返回 0）。梯级因此被拆成两段：
+
+- **第 11 至 7 次迭代（普通）。** 与之前一样 `state -= RN(k * RN(div * scale))`。只要 $|x| < |s| \cdot 2^{144}(1 - 2^{-25})$，这些数字都为 0，所以对 $|s| \ge 2^{-16}$ 和任意有限 $x$ 它们是空操作。只有 $|s| < 2^{-16}$ 且商超过 $2^{144}$ 时才真正生效：在结果契约之内（商小于 $2^{145}$）第 7 次迭代随后减去 $b_7$ 或 $2\,b_7$，二者都精确，并留下非负状态（A.2）；超出契约后它们保持原有的精度。
+- **第 6 至 1 次迭代（精确，`FMOD_HP_EXACT_RUNGS_A2A3` = 6）。** 用 Dekker 的无误差变换精确地形成乘积 $k \cdot b$，并以单次舍入减去。两个 f32 值的余数总是可表示的，所以这次舍入是精确的，第 1 次迭代之后的状态就是真实余数（附录 A.3）。唯一的假设是 `vdiv`、`vmul`、`vadd`、`vsub` 与 `vmins` 就近偶舍入。该步骤每个分批向量需要七个 64 lane 临时向量和一个拆分掩码，因此 staged 的各遍按每次调用 $\min(C, 16)$ 个向量分批（`TREM_HP_FUSED_CHUNK_A2A3`；暂存窗口随分批取宽）。
+
+**结果契约。** 对有限的 $x$ 和满足 $|x/s| < 2^{145}$ 的有限 $s \ne 0$，结果是精确的向下取整余数，逐位相同，包括零结果的符号，与 numpy 对 `float32` 的 `\%` 返回的值一致。当 $|s| \ge 1$ 时这覆盖任意有限的 $x$。后处理的余数符号修正过去探测 $r \cdot s$；除数很小时该乘积下溢为零，通道便保留 $x$ 的符号（继承自 A5）。现在改为比较符号（A.6）。
+
+数字是舍入后商的下取整，可能比真实下取整大 1。当状态为 $\text{FLT\_MAX}$ 时，这一超出可能把 $k \cdot b$ 推过 $\text{FLT\_MAX}$（某些二进制区段中约 15% 的除数，例如 $s = 256.22974$），因此先把舍入后的乘积钳制到 $\text{FLT\_MAX}/\mathit{scale}$，再形成它的误差；该步骤保持精确（A.3，引理 4）。
+
+这正是使 $4580025 \bmod -7.25$ 这类结果精确（$-3.0$ 而非 $-3.25$）、使 $\text{FLT\_MAX} \bmod \text{FLT\_MAX}/2^{23}$ 精确（$0$），并对任意量级的稠密尾数除数给出真实余数的原因。
 
 ## 高精度切分预算
 
@@ -151,7 +165,7 @@ post:      对每一行: HpPostS
 | `cmpMask` | `[128C, +maskF)` | 打包比较位掩码，从 `vcmp` 直到消费它的 `vsel` |
 | `addrBuf` | `+8` | `cmpMask` 的完整 64 位地址，伴随每次 `set_cmpmask` |
 | `state` | `+64`，仅 $C = 1$ | 逐向量回退跨 11 次迭代的状态 |
-| `comp` | `+640\,\min(C,8)` | 末次迭代的补偿减法（`HpFusedSub`），按 $\min(C,8)$ 个向量分批：8 位 Veltkamp 拆分、三个 8 位商数字、六个精确部分积与 $k \cdot b$ 的 TwoSum 重组 |
+| `comp` | `+512\,\min(C,16)` | 精确梯级（`HpSplit12`、`HpExactSub`），按 $\min(C,16)$ 个向量分批：每个分批向量一个 12/12 拆分掩码和七个临时向量（商的拆分、舍入后的乘积、一个部分乘积，staged 路径下还有广播的除数及其拆分） |
 
 商/临时量共用是安全的：`k` 在读取它的 `vmul` 处即死亡，后处理的探测值在被 `vcmp` 消费后才被候选覆盖 —— 每次交接都以 `pipe_barrier` 分隔（原地 `dst == src0` 操作是 A2/A3 的既有习惯）。staged 路径的状态在 `dst` 中，`state` 绝不随 $C$ 增长。
 
@@ -160,16 +174,16 @@ post:      对每一行: HpPostS
 $$
 \mathit{tmpCols}(N)=
 \begin{cases}
-208+640, & \text{TREMS},\ C=1 \\[2pt]
-128C+8\lceil C/4\rceil+8+640\min(C,8), & \text{TREMS},\ C\ge 2 \\[2pt]
-272+640, & \text{TREM},\ C=1 \\[2pt]
-192C+8\lceil C/4\rceil+8+640\min(C,8), & \text{TREM},\ C\ge 2
+208+512, & \text{TREMS},\ C=1 \\[2pt]
+128C+8\lceil C/4\rceil+8+512\min(C,16), & \text{TREMS},\ C\ge 2 \\[2pt]
+272+512, & \text{TREM},\ C=1 \\[2pt]
+192C+8\lceil C/4\rceil+8+512\min(C,16), & \text{TREM},\ C\ge 2
 \end{cases}
 \qquad
 C=\max\Bigl(\Bigl\lfloor \frac{N}{64}\Bigr\rfloor,\ 1\Bigr)
 $$
 
-其中 $8\lceil C/4\rceil$ 为打包比较掩码（按 32 字节对齐填充）；$C=1$ 的常量分支折入了 64 个 float 的逐向量 state 缓冲。TREM 比 TREMS 多一个区域 —— 未缩放的 `|src1|` 行必须跨该遍的全部迭代存活作为重新缩放的源（它不能放进会被第 1 次迭代覆盖的 `bTmp`，也不能放进会被商中途覆盖的 `k`）。
+其中 $8\lceil C/4\rceil$ 为打包比较掩码（按 32 字节对齐填充）；$C=1$ 的常量分支折入了 64 个 float 的逐向量 state 缓冲；$+512\min(C,16)$ 项是第 6 至 1 次迭代精确步的暂存窗口（`TREM_HP_FUSED_CHUNK_A2A3` = 16；把 `TREM_HP_FUSED_CHUNK_A2A3_OVERRIDE` 定义为 10 可让该窗口以及最宽的合法行保持原来的大小）。TREM 比 TREMS 多一个区域 —— 未缩放的 `|src1|` 行必须跨该遍的全部迭代存活作为重新缩放的源（它不能放进会被第 1 次迭代覆盖的 `bTmp`，也不能放进会被商中途覆盖的 `k`）。
 
 ### 各 tile 占用与最大切分
 
@@ -186,22 +200,22 @@ $$
 
 | tile $[M, N]$ | dst | src | tmp | 总 UBUF | 占 196608 B | 分发（$M \cdot C$ 对 48） |
 |---|---|---|---|---|---|---|
-| $[1, 64]$ | 256 | 256 | 3392 | 3904 | 2% | 逐向量（1） |
-| $[32, 64]$ | 8192 | 8192 | 3392 | 19776 | 10% | 逐向量（32） |
-| $[12, 256]$ | 12288 | 12288 | 12352 | 36928 | 19% | staged（48） |
-| $[8, 448]$ | 14336 | 14336 | 21600 | 50272 | 26% | staged（56） |
-| $[2, 2048]$ | 16384 | 16384 | 37152 | 69920 | 36% | staged（64） |
-| $[1, 8192]$ | 32768 | 32768 | 87072 | 152608 | 78% | staged（128） |
-| $[8, 2432]$ | 77312 | 77312 | 38528 | 196224 | 100% | staged（304） |
-| $[1, 10880]$ | 43520 | 43520 | 108032 | 195968 | 100% | staged（170） |
+| $[1, 64]$ | 256 | 256 | 2880 | 3392 | 2% | 逐向量（1） |
+| $[32, 64]$ | 8192 | 8192 | 2880 | 19264 | 10% | 逐向量（32） |
+| $[12, 256]$ | 12288 | 12288 | 10304 | 34880 | 18% | staged（48） |
+| $[8, 448]$ | 14336 | 14336 | 18016 | 46688 | 24% | staged（56） |
+| $[2, 2048]$ | 16384 | 16384 | 49440 | 82208 | 42% | staged（64） |
+| $[1, 8192]$ | 32768 | 32768 | 99360 | 164896 | 84% | staged（128） |
+| $[8, 2240]$ | 71680 | 71680 | 51008 | 194368 | 99% | staged（280） |
+| $[1, 10112]$ | 40448 | 40448 | 114976 | 195872 | 100% | staged（158） |
 
-每个行数下最大的打包 $W$（TREMS；经验公式 $W \lesssim 21760/(R+1)$）：
+每个行数下最大的打包 $W$（TREMS；经验公式 $W \lesssim 20000/(R+1)$）：
 
 | 行数 R | 1 | 2 | 3 | 4 | 7 | 8 | 12 | 16 | 32 |
 |---|---|---|---|---|---|---|---|---|---|
-| 最大 W | 10880 | 7296 | 5440 | 4352 | 2688 | 2432 | 1664 | 1280 | 640 |
+| 最大 W | 10112 | 6784 | 5056 | 4032 | 2496 | 2240 | 1536 | 1152 | 640 |
 
-TREM（$W \lesssim 14400/(R+1)$）：相同行数下最大 W 分别为 7296 / 4864 / 3648 / 2880 / 1792 / 1600 / 1088 / 832 / 448；单行合法最大宽度为 `[1, 7296]`（196544 B）。
+TREM（$W \lesssim 13200/(R+1)$）：相同行数下最大 W 分别为 6784 / 4480 / 3392 / 2688 / 1664 / 1472 / 1024 / 832 / 448；单行合法最大宽度为 `[1, 6784]`（196480 B）。
 
 切分设计清单：
 
@@ -226,11 +240,11 @@ HIGH_PRECISION 路径需满足上文[高精度切分预算](#高精度切分预�
 
 | 行数 | TREMS float | TREMS int32 | TREMS HP |
 |---|---|---|---|
-| 1 | 16192 | 12160 | 10880 |
-| 2 | 9728 | 8128 | 7296 |
-| 4 | 5440 | 4864 | 4352 |
-| 8 | 2880 | 2688 | 2432 |
-| 16 | 1472 | 1408 | 1280 |
+| 1 | 16192 | 12160 | 10112 |
+| 2 | 9728 | 8128 | 6784 |
+| 4 | 5440 | 4864 | 4032 |
+| 8 | 2880 | 2688 | 2240 |
+| 16 | 1472 | 1408 | 1152 |
 | 32 | 704 | 704 | 640 |
 
 经验公式：float 约 `N \lesssim 23500/(行数+1)`，int32 约 `N \lesssim 17500/(行数+1)`，staged-HP 上限见预算章节。更宽的 tile 需拆分为多次调用。两种精度模式均支持原地 `dst == src`。
@@ -279,8 +293,8 @@ void example() {
   TREMS(out, x, 3.0f, tmp);
 
   // 高精度：8x448 tile，tmp 按高精度切分预算取宽
-  // (C = 448/64 = 7, tmpCols = 128*7 + 8*ceil(7/4) + 8 + 640*7 = 5400)
-  using HpTmpT = Tile<TileType::Vec, float, 1, 5400>;
+  // (C = 448/64 = 7, tmpCols = 128*7 + 8*ceil(7/4) + 8 + 512*7 = 4504)
+  using HpTmpT = Tile<TileType::Vec, float, 1, 4504>;
   Tile<TileType::Vec, float, 8, 448> hpOut, hpSrc;
   HpTmpT hpTmp;
   TREMS<RemSAlgorithm::HIGH_PRECISION>(hpOut, hpSrc, 7.5f, hpTmp);
@@ -289,7 +303,7 @@ void example() {
 
 ## 附录：高精度算法数学规范（A2/A3）<a name="section_hp_appendix"></a>
 
-本附录给出当前 A2/A3 `HIGH_PRECISION` 实现的数学规范。记 $\mathrm{RN}$ 为 `float32` 就近舍入（24 位尾数，$\mathit{minNormal} = 2^{-126}$，$\mathit{FLT\_MAX} = (2 - 2^{-23})\,2^{127}$），$\operatorname{ulp}(v)$ 为 $v$ 的最小位数单位。下文所有内积的操作数均为非负数。
+本附录给出 A2/A3 `HIGH_PRECISION` 实现的数学规范。记 $\mathrm{RN}$ 为 `float32` 就近偶舍入（24 位有效数字，$\mathit{minNormal} = 2^{-126}$，$\mathit{FLT\_MAX} = (2 - 2^{-23})\,2^{127}$），$\operatorname{ulp}(v)$ 为 $v$ 的最低位单位，$u \oplus v$、$u \otimes v$ 为带舍入的和与积。`vdiv`、`vmul`、`vadd`、`vsub` 与 `vmins` 实现的正是这些运算，这也是下文所有引理唯一的硬件假设。各条引理都只对幅值作论证，因此对负的状态与负的数字同样成立；$d$、$d_H$、$d_L$ 为正。
 
 ### A.1 语义与定义域
 
@@ -299,7 +313,7 @@ $$
 r \;=\; x - \lfloor x/y \rfloor\, y, \qquad r\,\operatorname{sign}(y) \in [\,0,\ |y|\,), \qquad \operatorname{sign}(r) = \operatorname{sign}(y)\ \text{（当}\ r \ne 0\text{）},
 $$
 
-按完整 `float32` 精度求值 —— 只要精确值可表示（由 A.3，这总是成立）则结果精确。契约：$y \ne 0$ 且 $y \ne \mathrm{NaN}$。保证范围：$|y| \ge 1$ 或 $y = \pm\infty$。特殊值：
+并且是**精确计算**的：对有限的 $x$ 和满足 $|x/y| < 2^{145}$ 的有限 $y \ne 0$，返回值与 $r$ 逐位相等（A.2–A.6）；零结果保留 $x$ 的符号，与 numpy 的 `\%` 一致。由于 $|x| < 2^{128}$，当 $|y| \ge 1$ 时这对任意有限的 $x$ 都成立。契约：$y \ne 0$ 且 $y \ne \mathrm{NaN}$。保证范围：$|y| \ge 1$ 或 $y = \pm\infty$。特殊值：
 
 | $x$ | $y$ | 结果 |
 |---|---|---|
@@ -310,61 +324,74 @@ $$
 
 ### A.2 数字剥离
 
-核心以每次 24 bit 一段的方式，用 $\mathit{state} = |x|$ 对 $\mathit{div} = |y|$ 做长除。迭代 $i = 11, \dots, 1$ 使用刻度梯 $e(i) = 24(i-1)$，以至多两次精确的 2 的幂缩放实现（两步式避免中间溢出；TREMS 在宿主常量中折算 $\mathrm{RN}(\mathrm{RN}(|y| 2^{a}) 2^{b})$，TREM 在向量单元上施加）：
+核心是对 $\mathit{div} = |y|$ 逐个 24 bit 数字地削减 $\mathit{state} = |x|$。第 $i = 11, \dots, 1$ 次迭代使用缩放阶梯 $e(i) = 24(i-1)$：
 
 $$
 b_i \;=\; \mathit{div}\cdot 2^{e(i)}, \qquad
-k_i \;=\; \begin{cases} \lfloor \mathit{state}/b_i \rfloor & \text{求余（就近取整）} \\ \operatorname{trunc}(\mathit{state}/b_i) & \text{fmod} \end{cases} \qquad
+k_i \;=\; \begin{cases} \lfloor \mathrm{RN}(\mathit{state}/b_i) \rfloor & \text{求余 remainder} \\ \operatorname{trunc}(\mathrm{RN}(\mathit{state}/b_i)) & \text{fmod} \end{cases} \qquad
 \mathit{state} \;\leftarrow\; \mathit{state} - k_i\, b_i .
 $$
 
 每一步在实现中的性质：
 
-- **缩放除数。** $b_i$ 是 $\mathit{div}$ 的精确 2 的幂缩放（不溢出则在 `float32` 中精确）。非末次迭代将 $b_i$ 钳制到 $\mathit{FLT\_MAX}$（`vmins`），因此 $b_i > \mathit{state}$ 的梯级得到 $k_i = 0$，且即使未钳制的 $b_i$ 为 $+\infty$，乘积 $0 \cdot b_i$ 仍为 $0$。
-- **商数字。** $k_i = \mathrm{roundToInt}(\mathrm{RN}(\mathit{state}/b_i))$，经饱和式 `f32 → s32 → f32` 转换：一切 $|k_i| \le 2^{24}$ 的整数精确往返；更大的商（仅在 $|y| < 1$、保证范围之外可达）在 $2^{31}$ 饱和，每个梯级把指数差钳掉 $\ge 31$ bit。相邻梯级间隔 24 个指数位，第 $i+1$ 级留下 $\mathit{state} < b_{i+1}\cdot(1 + O(2^{-23}))$，故随后的每个数字满足 $k_i \le 2^{24}$ 且精确。
-- **减法更新。** 对 $i \ge 2$，$\mathit{state} \leftarrow \mathrm{RN}(\mathit{state} - \mathrm{RN}(k_i b_i))$：乘积与减法都在 *该量级* 上舍入、从不在 $|x|$ 的量级上舍入，每次迭代抵消剩余指数差的高约 24 bit，累计误差沿梯级几何衰减。第 $i = 1$ 次迭代改用 A.3 的补偿更新，随后施加守卫修正 $\mathit{state} < 0 \Rightarrow \mathit{state} \leftarrow \mathit{state} + b_1$，恢复 $\mathit{state} \in [0, b_1)$。
+- **缩放后的除数。** $b_i$ 是 $\mathit{div}$ 的精确 2 的幂缩放，分两个精确步骤施加，每步至多 $2^{120}$（TREMS 把它们折入宿主常量，TREM 在向量单元上施加）。$b_i$ 超过 $\mathit{FLT\_MAX}$ 的那一级有 $b_i = +\infty$，商为 0、数字为 0，其更新是空操作。
+- **商数字。** $k_i$ 是舍入后商的下取整，通过单条向量指令 `vconv_f322f32f`（fmod 为 `vconv_f322f32z`）直接在 float32 内完成。舍入可能将商抬高到下一个整数，故 $k_i$ 等于 $\lfloor \mathit{state}/b_i \rfloor$ 或比其大 1，且 $|k_i b_i| \le |\mathit{state}|(1 + 2^{-24})$。
+- **范围自适应跳阶（`HpComputeStartRung`）。** 进入阶梯前，对 $|x|$ 做 `vmax`/`vcmax` 归约（TREM 同时对 $|y|$ 做 `vmin`/`vcmin`，TREMS 直接使用标量 $|y|$）以上界整块的最大商。对任意 $i \ge 2$，若 $b_i = \min(|y|)\cdot 2^{e(i)}$ 溢出为 $+\infty$ 或满足 $\max(|x|) < \tfrac{1}{2} b_i$，则每个有限通道均满足 $k_i = 0$（NaN 通道保持不变），因此直接跳过该阶且结果按位完全一致。
+- **普通梯级，$i \ge 7$。** $\mathit{state} \leftarrow \mathit{state} \ominus \bigl(k_i \otimes \min(b_i, \mathit{FLT\_MAX})\bigr)$：乘积在该 chunk 的量级上舍入。这样的梯级只有在 $|\mathit{state}| \ge b_7 (1 - 2^{-25})$ 时数字才非零。在 A.1 的契约之内 $|x| < 2\,b_7$，故第 11 至 8 级是空操作，第 7 级取数字 0、1 或 2。此时它的更新是精确的（$k_7 b_7$ 是 f32 值，且 $|x|$ 与它相差不超过 2 倍），并留下**非负**状态。*证明。* 设 $|x| < k_7 b_7$。则 $|x| \ge k_7 b_7 (1 - 2^{-25})$ 落在 $k_7 b_7$ 所在的二进制区段内，或者，当 $k_7 b_7$ 是 2 的幂时，是它下方的最大 f32 值。第一种情形下 $k_7 b_7 - |x|$ 是 $\operatorname{ulp}(k_7 b_7)$ 的正整数倍，而 $\operatorname{ulp}(k_7 b_7)/b_7 = 2^{-23} k_7/m$（$m < 2$ 为 $k_7 b_7$ 的有效数字），大于商 $|x|/b_7$ 的半 ulp（其 ulp 在 $[1, 2)$ 内为 $2^{-23}$，在 1 以下为 $2^{-24}$），故舍入后的商小于 $k_7$。第二种情形下商为 $k_7 (1 - 2^{-24})$，它本身就是 f32 值，其下取整为 $k_7 - 1$。两种情形下数字都小于 $k_7$。∎ 契约之外，更高的普通梯级也会生效，并对乘积舍入。
+- **精确梯级，$i \le 6$。** $\mathit{state} \leftarrow \mathit{state} - k_i b_i$ 精确（A.3），与符号无关：A.3 只对幅值作论证。无论 $k_i$ 是真实下取整还是大 1，新状态都满足 $|\mathit{state}| < b_i (1 + 2^{-23})$，因此下一个商仍小于 $2^{24}$，其数字又是一个精确的整数。新状态可能为负（数字超出）；此时其幅值小于 $b_i/2$。
+- **符号引理。** 第 $i$ 级留下的负状态是 $\operatorname{ulp}(b_i)$ 的非零整数倍，因为它的减法的两个操作数都是：数字非零的状态落在 $k_i b_i$ 所在的二进制区段内，或者是它下方的最大 f32 值，而后者处数字为 0（普通梯级一条的论证）。于是对 $b_i = m \, 2^{e_i}$、$m < 2$，有 $|\mathit{state}| \ge \operatorname{ulp}(b_i) = 2^{e_i - 23} > b_{i-1} = b_i \, 2^{-24}$。因此负状态绝不会以小于某一级除数的幅值进入该级：它的数字至多为 $-1$，A.3 中的估计 $|s|/b < |k| + 1$、$|k b| \le |s|(1 + 2^{-24})$ 对它成立。它的幅值小于留下它的那一级除数的一半，而该除数至多为 $\mathit{FLT\_MAX}/(1 - 2^{-25})$，故 $|\mathit{state}| < 2^{127}$。
+- **第 1 次迭代**使用未缩放的除数，在次正规区间把两个操作数同乘 $2^{24}$（A.5），并以修正 $\mathit{state} < 0 \Rightarrow \mathit{state} \leftarrow \mathit{state} + b_1$ 结束。
 
-第 1 次迭代之后，state 即 $|x|$ 对 $|y|$（次正规区间为对 $|y|\,2^{24}$，见 A.5）的精确向下取整余数，仅携带末次迭代的单次舍入 —— 而 A.3 将其消除。
+**命题。** 若以一个小于 $\mathit{div} \cdot 2^{145}$ 的非负状态进入第 6 次迭代，则第 1 次迭代之后的状态是该状态对 $\mathit{div}$ 的精确余数（提升区间内是对 $\mathit{div}\,2^{24}$ 的精确余数）。
 
-### A.3 末次迭代精确化（`HpFusedSub`）
+*证明。* 该状态小于 $b_7$，故第 6 级是数字可能非零的第一级；又因该状态小于 $2^{128}$，其商小于 $2^{24}$。由 A.3，此后每个精确梯级都精确地计算 $\mathit{state} - k_i b_i$ 并留下 $|\mathit{state}| < b_i (1 + 2^{-23})$，可能为负；符号引理使 A.3 的条件对下一级仍然成立，如此重复直至第 1 级。经过第 1 级的修正后状态落在 $[0, b_1)$ 内，且与进入时的状态相差 $b_1$ 的整数倍：它就是余数。∎
 
-最后一次更新需以**单次舍入**语义减去 $k \cdot b$：即 $\mathrm{RN}(\mathit{state} - k\,b)$，其中 $k\,b$ 精确成形。向量单元没有融合乘加，故乘积由若干各自装得进 24 位尾数的片段精确重组。记 $s = \mathit{state}$，$b = b_1$，数字 $k < 2^{24}$（整数，精确）。
+取 $\mathit{state} = |x| < 2^{128}$，进入条件即 $|x/y| < 2^{145}$；$|y| \ge 1$ 时它自动成立。第 7 级剥除过时，进入状态也是非负的（见普通梯级一条）。
 
-**引理 1（Veltkamp 拆分，$C = 257 = 2^8 + 1$）。** 取 $t = \mathrm{RN}(bC)$，$q = \mathrm{RN}(t - b)$，$b_H = \mathrm{RN}(t - q)$，$b_L = \mathrm{RN}(b - b_H)$：
+### A.3 一个精确梯级（`HpSplit12`、`HpExactSub`）
 
-$$
-b_H + b_L = b\ \text{精确}, \qquad b_H\ \text{含}\ \le 8\ \text{位有效数字}, \qquad b_L\ \text{含}\ \le 16\ \text{位},
-$$
-
-在 $|b| \le \mathit{FLT\_MAX}/257$ 时成立（$t$ 不溢出）。两次减法因 Sterbenz 型抵消而精确（$t - b$ 抵消 $t$ 的高位、留下拆分的低位；$b - b_H$ 为互补低位、可装入尾数）。
-
-**引理 2（数字分解）。** 拆 $k = d_1 2^{16} + d_2 2^{8} + d_3$，$0 \le d_j < 2^8$。提取过程 —— 乘 $2^{-16}$、取整、相减；再在 $2^{-8}$ 上重复 —— 全程精确：每个中间量都是 $< 2^{25}$ 的整数，而所有此类差都是 $< 2^{24}$ 的整数，故可精确表示。
-
-**引理 3（精确部分积）。** 六个乘积 $d_j \cdot b_H$ 与 $d_j \cdot b_L$（$j = 1,2,3$）各至多 $8 + 8 = 16$ 或 $8 + 16 = 24$ 位有效数字，`vmul` 精确算出；权重 $2^{16}$、$2^{8}$ 在乘后以精确 2 的幂缩放施加，且 $k\,b \le s \le \mathit{FLT\_MAX}$ 约束每个中间量不溢出。
-
-**引理 4（TwoSum）。** 对任意 `float32` $a, b$：$s = \mathrm{RN}(a+b)$，$z = \mathrm{RN}(s-a)$，$e = \mathrm{RN}(b - z)$，则残差 $e$ 精确且 $s + e = a + b$ 精确（Knuth 六步展开）。六个精确部分积经此链汇入一对 $(\mathit{hi}, \mathit{lo})$：
+一个精确梯级接收状态 $s$（f32 值，$|s| \le \mathit{FLT\_MAX}$）、除数 $d > 0$（f32 值）、该级的缩放 $2^{\sigma}$（记 $b = d\,2^{\sigma}$）以及数字 $k$（整数，$|k| \le 2^{24}$ 且 $|k b| \le |s|(1 + 2^{-24})$），计算 $s - k\,d\,2^{\sigma}$：
 
 $$
-\mathit{hi} + \mathit{lo} \;=\; k \cdot b \quad \text{精确}。
+\begin{aligned}
+p &= \mathrm{RN}(k d), \qquad p \leftarrow \min\bigl(p,\ \mathit{FLT\_MAX} \cdot 2^{-\sigma}\bigr) \\
+k_H &= \text{把 } k \text{ 的尾数低 12 位清零}, \qquad k_L = k - k_H \\
+d_H &= \text{把 } d \text{ 的尾数低 12 位清零}, \qquad d_L = d - d_H \\
+A &= k_H d_H, \quad B = k_H d_L, \quad C = k_L d_H, \quad D = k_L d_L \\
+e &= \bigl((A - p) + B + C\bigr) + D \\
+s' &= \bigl(s - p\,2^{\sigma}\bigr) - e\,2^{\sigma}
+\end{aligned}
 $$
 
-**引理 5（Sterbenz 减法）。** $r_1 = \mathrm{RN}(s - \mathit{hi})$ 精确：$k \ge 1$ 时 $\mathit{hi} \approx kb \in (s/2,\ s]$，即 $s/2 < \mathit{hi} \le s$ —— Sterbenz 区间 $y/2 \le x \le 2y$，减法精确；$k = 0$ 时 $\mathit{hi} = 0$，平凡精确。
-
-**结果。** $r = \mathrm{RN}(r_1 - \mathit{lo})$：精确值 $r_1 - \mathit{lo} = s - kb$ 是两个 `float32` 值的向下取整余数，由经典二进制 `fmod` 可表示性（余数是 $s$ 抵消高位后的残留，不需要超过 24 位尾数）知其可表示；可表示值的 $\mathrm{RN}$ 为恒等，故 $r$ 是**精确**余数。
-
-### A.4 有限性守卫与回退
-
-与 $r$ 并行计算普通两步值 $f_b = \mathrm{RN}(s - \mathrm{RN}(k\,b))$，通道结果为
+每个运算对应一条向量指令。把 $k$、$d$ 写成 $k = m_k\, U_k$、$d = m_d\, U_d$（$m_k, m_d$ 为 24 位整数，$U_k, U_d$ 为其 ulp），记 $u = U_k U_d$，则
 
 $$
-\text{result} \;=\; \begin{cases} r, & |r| \le \mathit{FLT\_MAX} \\ f_b, & \text{其余（含 } r = \mathrm{NaN}\text{）} \end{cases}
+A = a h\, 2^{24} u, \quad B = a\ell\, 2^{12} u, \quad C = b h\, 2^{12} u, \quad D = b\ell\, u, \qquad a, b, h, \ell < 2^{12},
 $$
 
-由一次打包比较选择（`|r| <= FLT_MAX`；NaN 比较为假）。这把两类通道引到 $f_b$：(i) $|b| > \mathit{FLT\_MAX}/257$，引理 1 的拆分不可用（部分积为 NaN/inf）；(ii) 极罕见的近 $\mathit{FLT\_MAX}$ 余数，其补偿形式溢出。因 $k\,b \le s \le \mathit{FLT\_MAX}$，$f_b$ 总是有限值，绝对误差 $\le \tfrac{1}{2}\operatorname{ulp}(k\,b) \le \tfrac{1}{2}\operatorname{ulp}(s)$。
+其中整数 $a, h$ 为 $m_k, m_d$ 的高 12 位，$b, \ell$ 为低 12 位。
+
+**引理 1（拆分）。** $k_H + k_L = k$ 且 $d_H + d_L = d$ 精确；$k_H$、$d_H$ 至多 12 位有效数字，$k_L$、$d_L$ 亦然。*证明。* 清掉尾数的第 11..0 位，保留的是前导 1 和尾数第 22..12 位。低位部分是被清掉各位的值，是 $\operatorname{ulp}(v)$ 的整数倍且小于 $2^{12}\operatorname{ulp}(v)$：是一个 f32 值，故形成它的减法精确。∎
+
+**引理 2（部分乘积）。** $A$、$B$、$C$、$D$ 被精确计算且有限。*证明。* 两个至多 12 位有效数字的数之积至多 24 位，是 f32 值。$|A| \le |k d| \le |s|(1 + 2^{-24})\,2^{-\sigma} \le \mathit{FLT\_MAX}\,2^{-\sigma}$，而 $B$、$C$、$D$ 更小。∎
+
+**引理 3（乘积的误差）。** $e = k d - p$ 精确，其中 $p$ 为钳制后的值。*证明。* $k d = (m_k m_d) u$，且 $k d - p$ 小于 $2^{24} u$（未钳制时 $p$ 与 $k d$ 相差不超过半 ulp；钳制时 $|k d - p| \le 2^{103-\sigma}$ 而 $u \le 2^{82-\sigma}$，见引理 4）。$A$ 与 $p$ 都是 $\operatorname{ulp}(p) = 2^{23} u$ 或 $2^{24} u$ 的整数倍，所以 $A - p$ 是 $\operatorname{ulp}(p)$ 的整数倍且幅值小于 $2^{15}\operatorname{ulp}(p)$：精确。三个部分和 $(A - p) + B$、$(A - p) + B + C$ 与 $e$ 分别等于 $k d - p - C - D$、$k d - p - D$ 与 $k d - p$；每个都是 $2^{12} u$ 的整数倍且幅值小于 $2^{36} u$，即至多 24 位有效数字的 f32 值，故每次加法都精确。∎
+
+**引理 4（钳制）。** 数字为负时 $p < 0$，钳制不改变它，且 $p$ 有限：负状态小于 $2^{127}$（符号引理），故 $|k d| \le |s|(1 + 2^{-24}) < 2^{128} - 2^{103}$。以下设 $k \ge 0$。只有当 $k b \ge 2^{128} - 2^{103} > \mathit{FLT\_MAX} \ge s$ 时 $p$ 才会超过 $\mathit{FLT\_MAX}\cdot 2^{-\sigma}$。此时 $k$ 比真实下取整大 1，$k d - p \in [2^{103-\sigma}, 2^{104-\sigma})$，$k d \in [2^{128-\sigma} - 2^{103-\sigma},\, 2^{128-\sigma} + 2^{103-\sigma})$，于是 $u \le 2^{82-\sigma}$，而 $p$（此时为 $\mathit{FLT\_MAX}\cdot 2^{-\sigma} = (2^{24}-1)\,2^{104-\sigma}$）是 $2^{12} u$ 的整数倍：引理 2 与引理 3 所用的界对钳制后的值同样成立。*第一断言的证明。* $p$ 是唯一大于 $\mathit{FLT\_MAX}\cdot 2^{-\sigma}$ 的 f32 值 $2^{128-\sigma}$，或为 $+\infty$；而 $\mathrm{RN}(k d) \ge 2^{128-\sigma}$ 当且仅当 $k d \ge 2^{128-\sigma} - 2^{103-\sigma}$。∎
+
+**引理 5（两次减法）。** $s \ominus p\,2^{\sigma} = s - p\,2^{\sigma}$，且 $s' = s - k\,b$ 精确。*证明。* $k = 0$ 时二者都显然。否则 $p\,2^{\sigma} = \mathrm{RN}(k b)$ 或 $\mathit{FLT\_MAX}$，$|k b| \le |s|(1 + 2^{-24})$，又由 $|s|/b < |k| + 1$ 得 $|k b| \ge |s|\,\frac{|k|}{|k|+1}(1 - 2^{-24}) \ge |s|/2$：两个操作数相差不超过 2 倍，由 Sterbenz 引理，第一次减法精确。对第二次减法，$k b$ 按构造是 $U_k U_d 2^{\sigma}$ 的整数倍，$s$ 亦然，因为 $|s| \ge |k b|(1 - 2^{-24})$ 使 $s$ 的指数至多比 $k d$ 的低 1，从而 $s$ 的 ulp 是 $U_k U_d$ 的整数倍。二者之差至多为舍入后商的半 ulp 乘以 $b$，故幅值小于 $2^{24} U_k U_d 2^{\sigma}$：是至多 24 位有效数字的 f32 值，减法精确地返回它。$e\,2^{\sigma}$ 是对小于 $2^{104}$ 的值做 2 的幂缩放，精确。∎
+
+**推论。** $s' = s - k\,b$ 精确，即使舍入后的商把 $k$ 推到了真实下取整之上、$k b$ 不可表示。
+
+**旧版末次迭代（issue #968 之前）。** 移植版本原先只让第 1 次迭代精确：用常数 $257$ 对 $b$ 做 Veltkamp 拆分加 TwoSum 级联，并带一个回退到普通两操作结果的有限性守卫。二者均已移除：第 6 至 1 次迭代使用上面的步骤，不再有回退。
+
+### A.4 开销
+
+每个批处理向量的 Dekker 精确步在第 1 阶为 17 条向量指令，第 6 至 2 阶为 19 条（多出两条用于缩放 $p$ 和 $e$，限幅各占一条），加上除法（1）和单指令下取整（`vconv_f322f32f`，1）。`HpExactSub` / `HpExactSubS` 内部将无依赖指令配对到 10 个 `pipe_barrier(PIPE_V)` 阶段（第 1 阶为 9 个）；TREMS 中 `HpExactSubS` 直接使用标量 `vmuls`，消除所有分块除数广播并将 `s.bTmp` 广播提升到每阶一次；TREM 分阶段路径将精确阶循环反转为 `row -> chunk -> rung 6..1`，使 `vabs(|src1|)` 每行仅执行一次、`HpSplit12` 每块仅执行一次。`s.addrBuf` 在 `HpScratchInitWindow` 中仅初始化一次，移除每次 `HpSelect` 的 V↔S 同步；范围自适应跳阶（`HpComputeStartRung`）跳过所有无效高阶。DEFAULT 算法保持不变。
 
 ### A.5 次正规除数区间
 
-当 $|y| \le \mathit{minNormal}$（TREMS 在宿主判定，TREM 用打包掩码比较+选择逐元素判定）时，第 1 次迭代先同乘 $2^{24}$ 再取 $b_1 = |y|\,2^{24}$：除数提升精确（次正规的 2 的幂缩放），状态提升在 $|x|\,2^{24} \le \mathit{FLT\_MAX}$ 时精确。后处理仅对这些通道乘回 $2^{-24}$；结果为正规数时该缩放精确。本区间在 A.1 的保证范围之外，沿用 A5 的迭代算术。
+当 $|y| \le \mathit{minNormal}$（TREMS 在宿主判定，TREM 用打包掩码比较+选择逐元素判定）时，第 1 次迭代先同乘 $2^{24}$ 再取 $b_1 = |y|\,2^{24}$：除数提升精确（次正规的 2 的幂缩放），状态提升在 $|x|\,2^{24} \le \mathit{FLT\_MAX}$ 时精确。后处理仅对这些通道乘回 $2^{-24}$；该缩放精确，因为它把提升后的余数映射回未提升操作数的余数，而后者是一个 f32 值。本区间在 A.1 的保证范围之外，沿用 A5 的迭代算术。
 
 ### A.6 后处理
 
@@ -374,8 +401,8 @@ $$
 2. **次正规缩回**：提升过的通道上 $\mathit{state} \leftarrow \mathit{state}\cdot 2^{-24}$（A.5）。
 3. **无穷除数**（$|y| = \pm\infty$）：A.1 的向下取整语义 —— 同号 $x$ 保持 $x$；异号 $x$ 取 $x + y = \operatorname{copysign}(\infty, y)$；$x = \pm\infty$ 变为 NaN（在同号选择之后重施加，否则该选择会把被除数留在那里）。符号探测要与除数相乘，而 $\pm 0 \cdot \pm\infty = \mathrm{NaN}$，故零通道保持 $x$。标量（TREMS）形式下无穷除数将整个迭代链短路（逐迭代除数广播与符号探测在 $\pm\infty$ 处均失效）；向量（TREM）形式下这些通道走完整条链，向下取整无穷选择在第 5 步之后执行，其后仅剩 NaN 重施加。
 4. **零被除数**：定义域内除数下 $x = \pm 0 \Rightarrow x$（保留 $x$ 的符号）。
-5. **余数符号修正**：$\mathit{state} \cdot y < 0 \Rightarrow \mathit{state} \leftarrow \mathit{state} + y$。标量形式对无穷 $y$ 跳过；向量形式照算（无穷除数通道上无害溢出），再被第 3 步的选择覆盖。
+5. **余数符号修正**：$\mathit{state} \ne 0$ 且 $\mathit{state}$ 与 $y$ 异号 $\Rightarrow \mathit{state} \leftarrow \mathit{state} + y$。探测值为 $\mathit{state} \cdot \operatorname{sign}(y)$：TREMS 乘以主机端的标量符号（指令数与之前相同），TREM 用一次比较和一次选择逐通道形成 $\operatorname{sign}(y) \cdot \mathit{state}$（$y < 0$ 时取 $-\mathit{state}$：后处理多出两条向量指令）。这次加法是对 numpy 所用的完全相同的操作数（`fmod(x, y)` 再 `+ y`）做的一次带舍入运算，因此无论精确值 $y - |\mathit{state}|$ 是否可表示，该通道都与 numpy 的 `\%` 相等。**为何不用乘积。** A5 以及本移植在 issue #968 之前探测带舍入的乘积 $\mathit{state} \cdot y$。一旦 $|\mathit{state} \cdot y| < 2^{-150}$ 它就下溢为零，这要求 $|y| < 1$，并且一旦 $|y| < 2^{-75}$ 对每个非零余数都成立；此时修正被跳过，该通道保留 $x$ 的符号，误差为 $|y|$。符号探测不会下溢或溢出。标量形式对无穷 $y$ 跳过；向量形式在第 3 步的选择覆盖无穷除数通道之前执行（零除数加上零）。
 
 ### A.7 执行组织
 
-两种调度求值同一张 A.2–A.6 的逐通道数据流图：**逐向量**路径（一个 64 元素向量跑完全部 11 次迭代 + 后处理；用于小 tile、重叠 tile 与行尾）与 **staged** 路径（每遍对一行全部满向量推进一次迭代，状态暂存于 `dst`，末遍按 $\min(C, 8)$ 个向量分批补偿调用）。分批只重排*跨通道*的操作；单通道内的 RN 数据流不变，故两种调度 —— 以及 staged 各遍的任意分块 —— 产出按位一致的逐通道结果。
+两种调度求值同一张 A.2–A.6 的逐通道数据流图：**逐向量**路径（一个 64 元素向量跑完全部 11 次迭代 + 后处理；用于小 tile、重叠 tile 与行尾）与 **staged** 路径（每遍对一行全部满向量推进一次迭代，状态暂存于 `dst`；第 11 至 7 次迭代的每条操作是一条 repeat 指令，第 6 至 1 次迭代每条操作按 $\min(C, 16)$ 个向量分批，即 `TREM_HP_FUSED_CHUNK_A2A3`）。分批只重排*跨通道*的操作；单通道内的 RN 数据流不变，故两种调度 —— 以及 staged 各遍的任意分块 —— 产出按位一致的逐通道结果。
