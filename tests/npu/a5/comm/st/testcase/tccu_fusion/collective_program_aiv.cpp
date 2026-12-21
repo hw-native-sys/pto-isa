@@ -16,8 +16,11 @@ using ProgramStride = pto::Stride<-1, -1, -1, -1, 1>;
 using Gm = GlobalTensor<half, ProgramShape, ProgramStride, Layout::ND>;
 
 __global__ __aicore__ void collective_program(
-    __gm__ const uint64_t* addresses, uint64_t resultVA, int words, int rank, bool publish)
+    __gm__ const uint64_t* addresses, uint64_t resultVA, int words, int rank, bool publish, uint32_t round)
 {
+    if (get_block_idx() != round) {
+        return;
+    }
     dcci(reinterpret_cast<__gm__ void*>(const_cast<__gm__ uint64_t*>(addresses)), cache_line_t::SINGLE_CACHE_LINE);
     Gm views[3][2];
     for (int i = 0; i < 3; ++i) {
@@ -50,9 +53,10 @@ __global__ __aicore__ void collective_program(
 }
 
 extern "C" __attribute__((visibility("default"))) void launch_collective_program(
-    void* stream, uint64_t addressesVA, uint64_t resultVA, int words, int rank, bool publish, CcuExecContext ctx)
+    void* stream, uint64_t addressesVA, uint64_t resultVA, int words, int rank, bool publish, uint32_t round,
+    CcuExecContext ctx)
 {
-    collective_program<<<1, nullptr, stream>>>(
-        reinterpret_cast<__gm__ const uint64_t*>(addressesVA), resultVA, words, rank, publish,
+    collective_program<<<2, nullptr, stream>>>(
+        reinterpret_cast<__gm__ const uint64_t*>(addressesVA), resultVA, words, rank, publish, round,
         publish ? CcuExecContext{} : ctx, publish ? ctx : CcuExecContext{});
 }

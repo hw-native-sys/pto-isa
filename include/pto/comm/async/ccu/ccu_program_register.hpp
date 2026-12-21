@@ -41,7 +41,6 @@ struct CcuLaunchArgs {
     uint64_t outputBytes;
     uint64_t scratchBytes;
     uint32_t workItemCount;
-    uint32_t submitterBlockId;
 };
 
 struct CcuProgramStage {
@@ -65,7 +64,6 @@ struct CcuProgramLaunchArgs {
     std::array<CcuProgramBuffer, BufferCount> buffers;
     const uint64_t* tokens;
     uint32_t workItemCount;
-    uint32_t submitterBlockId;
     const CcuP2pPeerWindows* peerWindows{nullptr};
 };
 
@@ -362,7 +360,6 @@ private:
         CcuProgramLaunchState launch{};
         launch.issued = trigger == nullptr ? 0 : args.workItemCount;
         launch.workItemCount = args.workItemCount;
-        launch.submitterBlockId = args.submitterBlockId;
         if constexpr (Program::kCompact) {
             launch.inputBytes = buffers[0].bytes;
             launch.outputBytes = buffers[1].bytes;

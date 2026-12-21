@@ -10,7 +10,7 @@
 
 DN 量化后，FP8 数据通过标准 `TMOV(ND→NZ)` 转换为 NZ 格式，E8M0 指数通过新的 `TMOV<grp_axis=0>(DN→ZZ)` 转换为 ZZ 格式。
 
-## C++ 内建接口
+## C++内建接口
 
 主接口为 `<grp_axis, mx_alg>` 模板形式：
 

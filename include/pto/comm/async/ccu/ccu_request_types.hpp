@@ -93,7 +93,6 @@ struct alignas(kCcuRequestAlignment) CcuP2pState {
     uint64_t publishedVA{0};
     uint32_t issued{0};
     uint32_t maxRequests{0};
-    uint32_t submitterBlockId{0};
     uint32_t self{0};
     bool closed{false};
     uint8_t queueDepth{1};
@@ -152,7 +151,6 @@ struct alignas(kCcuRequestAlignment) CcuProgramLaunchState {
     uint64_t inputBytes{0};
     uint64_t outputBytes{0};
     uint32_t workItemCount{0};
-    uint32_t submitterBlockId{0};
     alignas(kCcuRequestAlignment) CcuProgramPeerBase bases[kCcuProgramMaxRanks]{};
     CcuCompletionState completion{};
 };

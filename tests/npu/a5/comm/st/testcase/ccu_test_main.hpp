@@ -65,7 +65,15 @@ inline std::optional<int> DeviceForRank(int rank)
 inline int RunCcuStMain(int argc, char** argv, void (*cleanup)())
 {
     setvbuf(stderr, nullptr, _IONBF, 0);
-    CommMpiInit(&argc, &argv);
+    if (!CommMpiInit(&argc, &argv)) {
+        return 2;
+    }
+    const char* worldSize = std::getenv("PMI_SIZE");
+    if (worldSize != nullptr && std::strtol(worldSize, nullptr, 10) > 1 && CommMpiSize() == 1) {
+        std::fprintf(stderr, "CCU ST: PMI_SIZE=%s but MPI reports one rank. Check MPI_LIB_PATH.\n", worldSize);
+        CommMpiFinalize();
+        return 2;
+    }
     aclError ar = aclInit(nullptr);
     if (ar != ACL_SUCCESS && static_cast<int>(ar) != 100002) {
         CommMpiFinalize();

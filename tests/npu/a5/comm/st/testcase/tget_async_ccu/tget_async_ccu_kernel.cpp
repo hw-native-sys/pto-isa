@@ -51,6 +51,9 @@ extern "C" __attribute__((visibility("default"))) void launch_tget_async_ccu(
 extern "C" __global__ AICORE void submit_one_get(
     uint64_t state, uint64_t dst, uint64_t src, uint64_t result, uint32_t peer)
 {
+    if (get_block_idx() != 1) {
+        return;
+    }
     CcuExecContext ctx{state};
     auto destination = MakePayload(dst, 8);
     auto source = MakePayload(src, 8);
@@ -61,7 +64,7 @@ extern "C" __global__ AICORE void submit_one_get(
 extern "C" __attribute__((visibility("default"))) void launch_submit_one_get(
     void* stream, uint64_t state, uint64_t dst, uint64_t src, uint64_t result, uint32_t peer)
 {
-    submit_one_get<<<1, nullptr, stream>>>(state, dst, src, result, peer);
+    submit_one_get<<<2, nullptr, stream>>>(state, dst, src, result, peer);
 }
 
 extern "C" __global__ AICORE void stop_tget_async_ccu(uint64_t state)

@@ -23,7 +23,7 @@ Prefetch data from Global Memory (GM/HBM) into the NPU's L2 Cache via SDMA CMO (
 
 `TPREFETCH_ASYNC` is logically a memory-access/cache-hint instruction. It uses the SDMA CMO path internally, but the public API lives in namespace `pto`, next to `pto::TPREFETCH`.
 
-## Data Flow
+## Operation Semantics
 
 ```
 GM / HBM  ──(SDMA CMO prefetch)──>  L2 Cache
@@ -39,7 +39,7 @@ Declared in `include/pto/common/pto_instr.hpp`, namespace `pto`:
 namespace pto {
 
 template <typename GlobalData, typename... WaitEvents>
-PTO_INST comm::AsyncEvent TPREFETCH_ASYNC(GlobalData &src, PrefetchAsyncContext &ctx,
+PTO_INST comm::AsyncEvent TPREFETCH_ASYNC(GlobalData &srcGlobalData, PrefetchAsyncContext &ctx,
                                           WaitEvents &... events);
 
 } // namespace pto

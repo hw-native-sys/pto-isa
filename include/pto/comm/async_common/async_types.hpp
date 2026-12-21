@@ -148,6 +148,7 @@ struct UrmaSessionConfig {
     uint32_t qpCount;
     UrmaCqePolicy cqePolicy;
     bool gatherUseSimt;
+    uint8_t shareCq; // Workspace mode, cached once when the session is built.
 };
 
 namespace detail {

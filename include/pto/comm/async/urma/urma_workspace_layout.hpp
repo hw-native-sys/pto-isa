@@ -152,16 +152,49 @@ inline bool ResolveLayoutConfig(
 
 inline uint64_t AlignUp(uint64_t value, uint64_t alignment) { return (value + alignment - 1U) / alignment * alignment; }
 
+inline uint64_t GetSharedJfcStateOffset(const WorkspaceLayout& workspace)
+{
+    return workspace.notifyOffset + workspace.notifyBytes;
+}
+
 inline uint64_t GatherRuntimeStride(uint64_t queueCapacity)
 {
     return AlignUp(sizeof(UrmaAivRuntimeHeader) + queueCapacity * kUrmaGatherQueueRuntimeBytes, kCacheLineSize);
 }
 
+inline bool ResolveSharedJfcLayout(
+    uint32_t rankCount, UrmaLayout layout, uint32_t& aivCount, uint32_t& jettiesPerCore, uint32_t autoSharedJetties)
+{
+    if (rankCount < 2U || rankCount > 256U || (layout != UrmaLayout::PER_PEER && layout != UrmaLayout::SHARED_POOL)) {
+        return false;
+    }
+    const uint32_t resolvedJettiesPerCore = jettiesPerCore == kUrmaAutoJettiesPerCore ?
+                                                (layout == UrmaLayout::PER_PEER ? 1U : autoSharedJetties) :
+                                                jettiesPerCore;
+    if (resolvedJettiesPerCore == 0U || resolvedJettiesPerCore > kUrmaMaxJettiesPerCore) {
+        return false;
+    }
+    const uint32_t sqGroupCount = layout == UrmaLayout::PER_PEER ? rankCount - 1U : 1U;
+    const uint32_t maximumAivs = kUrmaSharedJfcMaxMembers / sqGroupCount / resolvedJettiesPerCore;
+    if (aivCount == kUrmaAutoAivCount) {
+        const uint32_t deviceAivs = QueryDeviceAivCount();
+        aivCount = deviceAivs < maximumAivs ? deviceAivs : maximumAivs;
+    }
+    if (aivCount == 0U || aivCount > maximumAivs) {
+        return false;
+    }
+    jettiesPerCore = resolvedJettiesPerCore;
+    return true;
+}
+
 inline aclError ComputeLayout(
     uint32_t rankCount, UrmaLayout layout, uint32_t aivCount, uint32_t jettiesPerCore, uint32_t autoSharedJetties,
-    WorkspaceLayout& out)
+    WorkspaceLayout& out, bool shareCq = false)
 {
     WorkspaceLayout result{};
+    if (shareCq && !ResolveSharedJfcLayout(rankCount, layout, aivCount, jettiesPerCore, autoSharedJetties)) {
+        return ACL_ERROR_INVALID_PARAM;
+    }
     if (rankCount < kUrmaMinCommunicatorRanks || !ResolveLayoutConfig(
                                                      layout, aivCount, jettiesPerCore, result.aivCount,
                                                      result.jettiesPerCore, result.rowsPerPeer, autoSharedJetties)) {
@@ -191,17 +224,48 @@ inline aclError ComputeLayout(
         (result.eidOffset + targetRows * kUrmaEidBytes + notifyAlignment - 1) & ~(notifyAlignment - 1);
     result.notifyBytes = targetRows * sizeof(UrmaNotifyResourceRegion);
     result.totalBytes = result.notifyOffset + result.notifyBytes;
+    if (shareCq) {
+        result.totalBytes = GetSharedJfcStateOffset(result) + sizeof(UrmaSharedJfcState);
+    }
     out = result;
     return ACL_SUCCESS;
 }
 
 inline aclError QueryWorkspaceSize(
-    uint32_t rankCount, uint64_t* bytes, UrmaLayout layout, uint32_t aivCount, uint32_t jettiesPerCore)
+    uint32_t rankCount, uint64_t* bytes, UrmaLayout layout, uint32_t aivCount, uint32_t jettiesPerCore,
+    bool shareCq = false)
 {
     if (bytes == nullptr) {
         return ACL_ERROR_INVALID_PARAM;
     }
     *bytes = 0;
+    if (shareCq) {
+        if (rankCount < 2U || rankCount > 256U ||
+            (layout != UrmaLayout::PER_PEER && layout != UrmaLayout::SHARED_POOL) ||
+            jettiesPerCore > kUrmaMaxJettiesPerCore) {
+            return ACL_ERROR_INVALID_PARAM;
+        }
+        const uint32_t sqGroupCount = layout == UrmaLayout::PER_PEER ? rankCount - 1U : 1U;
+        const bool autoPool = layout == UrmaLayout::SHARED_POOL && jettiesPerCore == kUrmaAutoJettiesPerCore;
+        const uint32_t minJettiesPerCore = jettiesPerCore == kUrmaAutoJettiesPerCore ? 1U : jettiesPerCore;
+        const uint32_t maxJettiesPerCore = autoPool ? kUrmaMaxJettiesPerCore : minJettiesPerCore;
+        // A smaller queue count can admit more AIVs and therefore more fixed
+        // gather headers. Reserve the maximum complete layout over all shapes.
+        for (uint32_t candidateJettiesPerCore = minJettiesPerCore; candidateJettiesPerCore <= maxJettiesPerCore;
+             candidateJettiesPerCore = candidateJettiesPerCore + 1U) {
+            const uint32_t maximumAivs = kUrmaSharedJfcMaxMembers / sqGroupCount / candidateJettiesPerCore;
+            const uint32_t candidateAivCount = aivCount == kUrmaAutoAivCount ? maximumAivs : aivCount;
+            WorkspaceLayout candidateLayout{};
+            if (candidateAivCount != 0U && candidateAivCount <= maximumAivs &&
+                ComputeLayout(
+                    rankCount, layout, candidateAivCount, candidateJettiesPerCore, candidateJettiesPerCore,
+                    candidateLayout, true) == ACL_SUCCESS &&
+                candidateLayout.totalBytes > *bytes) {
+                *bytes = candidateLayout.totalBytes;
+            }
+        }
+        return *bytes != 0U ? ACL_SUCCESS : ACL_ERROR_INVALID_PARAM;
+    }
     detail::WorkspaceLayout workspace{};
     // Without a communicator, reserve the accepted SharedPool rail-count upper bound.
     const auto status =

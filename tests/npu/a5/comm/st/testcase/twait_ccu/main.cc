@@ -52,7 +52,6 @@ TEST_F(TWaitCcu, DelayedWaitAcrossMissions)
     auto& waiter = registeredWaiter->Mission();
     auto& notifier = registeredNotifier->Mission();
     ASSERT_EQ(LaunchCcu(waiter, launch), CcuResult::CCU_SUCCESS);
-    launch.submitterBlockId = 1;
     ASSERT_EQ(LaunchCcu(notifier, launch), CcuResult::CCU_SUCCESS);
     launch_p2p_delayed_wait(stream, waiter.Context().stateVA, notifier.Context().stateVA, local, resultVA, rank);
     ASSERT_NO_FATAL_FAILURE(Synchronize(waiter));

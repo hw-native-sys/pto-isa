@@ -60,45 +60,30 @@ enum class GatherOOB : uint8_t {
 
 ## C++内建接口
 
-声明于 `include/pto/common/pto_instr.hpp`：
+声明于 `include/pto/common/pto_instr.hpp`（公共分发层）：
 > 公共包含头为 `<pto/pto-inst.hpp>`，内部声明位于 `pto/common/pto_instr.hpp`。
 
-### CPU参考形式
-
+<!-- public-api -->
 ```cpp
 template <typename TileDst, typename GlobalData, typename TileInd, typename... WaitEvents>
 PTO_INST RecordEvent MGATHER(TileDst &dst, GlobalData &src, TileInd &indexes, WaitEvents &... events);
 ```
+<!-- end-public-api -->
 
-### Atlas A2/A3 训练系列产品/Atlas A2/A3 推理系列产品形式
+Kernel 中请调用这个分发接口；上面的 `src` / `indexes` 是公共 API 的形参拼写，不要依赖后端实现层的命名。后端 `PTO_INTERNAL` 入口单独列在 [后端实现签名](#后端实现签名)。
 
-```cpp
-template <Coalesce  CMode = Coalesce::Row,
-          GatherOOB Oob   = GatherOOB::Undefined,
-          typename TileDst, typename GlobalTable, typename TileIdx,
-          typename... WaitEvents>
-PTO_INST RecordEvent MGATHER(TileDst& dst, GlobalTable& table, TileIdx& idx,
-                             WaitEvents&... events);
-```
+模板形式（形参列表与上面的基础形式相同）：
 
-### Ascend 950PR/Ascend 950DT形式
+- GM → UB：`MGATHER<CMode>`、`MGATHER<CMode, Mode>`；Atlas A2/A3 另外支持 `MGATHER<CMode, Mode, Sync>`
+- GM → L1（4 操作数）：`MGATHER<CMode>`、`MGATHER<CMode, Mode>`；Ascend 950PR/Ascend 950DT 另外支持 `MGATHER<CMode, Mode, Exec>`
 
-```cpp
-template <Coalesce  CMode = Coalesce::Row,
-          GatherOOB Mode  = GatherOOB::Undefined,
-          typename TileDst, typename GlobalData, typename TileInd,
-          typename... WaitEvents>
-PTO_INST RecordEvent MGATHER(TileDst& dst, GlobalData& table, TileInd& idx,
-                             WaitEvents&... events);
-```
+### 参数（公共分发层）
 
-### 参数（NPU形式）
-
-- `dst` —UB目标tile（`TileType::Vec`）；形状 `[R, C]`。
-- `table` —源GM `GlobalTensor`。`GlobalTensor::DType` 必须是 `__gm__ T`，与目标元素类型匹配。
-- `idx` —UB索引tile（`TileType::Vec`）。
-- `CMode` — `Coalesce` 值（`Row` 或 `Elem`）。作为第一个模板参数，操作模式在调用点始终显式指定。
-- `Oob` / `Mode` — `GatherOOB` 值，用于越界处理。
+- `dst` — 目标 tile：GM → UB 时为 UB `Tile`（`TileType::Vec`），GM → L1 时为 L1 `Mat` tile。
+- `src` — 源 GM `GlobalTensor`。`GlobalTensor::DType` 必须是 `__gm__ T`，与目标元素类型匹配。
+- `indexes` — 索引操作数：GM → UB 时为 UB `Tile`，GM → L1 时为 GM `GlobalTensor`。
+- `scratch` — GM `GlobalTensor` workspace，仅 4 操作数 Elem GM → L1 重载使用。
+- `events`（`WaitEvents&...`）— 可选的尾部事件包。每个事件都是 gather 读取源之前必须满足的生产者依赖：传入产生 `src`（GM 写）或 `indexes`（UB 写）的指令返回的 `RecordEvent`。分发器在目标后端发出对应的 `wait_flag`/`set_flag`（或等价操作），并返回代表本次 `MGATHER` 完成的新 `RecordEvent`。源已由更早的 barrier 排序时可省略；GM → L1 形式不接受该包（cube 核心不参与 AIV 事件流水）。
 
 ### 枚举
 
@@ -115,6 +100,59 @@ enum class GatherOOB : uint8_t {
     Zero      = 3
 };
 ```
+
+## 后端实现签名
+
+以下是各后端头文件中的 `PTO_INTERNAL` 入口。它们**不属于公共 API**，可能随实现变化；列出来是为了让上面的行为能追溯到代码。形参使用后端拼写（`table`、`indices`）。
+
+### Atlas A2/A3 形式（`include/pto/npu/a2a3/MGather.hpp`）
+
+```cpp
+template <Coalesce Mode = Coalesce::Row, GatherOOB Oob = GatherOOB::Undefined,
+          GatherSync Sync = GatherSync::Default,
+          typename DstTile, typename GlobalTable, typename IdxTile>
+PTO_INTERNAL void MGATHER_IMPL(DstTile& dst, GlobalTable& table, IdxTile& indices);
+```
+
+4 操作数重载（Elem 模式、GM → L1）：
+
+```cpp
+template <Coalesce Mode = Coalesce::Elem, GatherOOB Oob = GatherOOB::Undefined,
+          typename DstTile, typename GlobalTable, typename IdxSrc, typename GlobalScratch>
+PTO_INTERNAL void MGATHER_IMPL(DstTile& dst, GlobalTable& table, IdxSrc& indices,
+                               GlobalScratch& scratch);
+```
+
+### Ascend 950PR/Ascend 950DT形式（`include/pto/npu/a5/MGather.hpp`）
+
+```cpp
+template <Coalesce Mode = Coalesce::Row, GatherOOB Oob = GatherOOB::Undefined,
+          typename TileDst, typename GlobalTable, typename TileIdx>
+PTO_INTERNAL void MGATHER_IMPL(TileDst& dst, GlobalTable& table, TileIdx& indices);
+```
+
+4 操作数重载（Elem 模式、GM → L1）：
+
+```cpp
+template <Coalesce Mode = Coalesce::Elem, GatherOOB Oob = GatherOOB::Undefined,
+          typename TileDst, typename GlobalTable, typename IdxSrc, typename GlobalScratch>
+PTO_INTERNAL void MGATHER_IMPL(TileDst& dst, GlobalTable& table, IdxSrc& indices,
+                               GlobalScratch& scratch);
+
+template <Coalesce Mode, GatherOOB Oob, GatherExec Exec,
+          typename TileDst, typename GlobalTable, typename IdxSrc, typename GlobalScratch>
+PTO_INTERNAL void MGATHER_IMPL(TileDst& dst, GlobalTable& table, IdxSrc& indices,
+                               GlobalScratch& scratch);
+```
+
+### 参数（后端形式）
+
+- `dst` —UB目标tile（`TileType::Vec`）；形状 `[R, C]`。
+- `table` —源GM `GlobalTensor`。`GlobalTensor::DType` 必须是 `__gm__ T`，与目标元素类型匹配。
+- `indices` —UB索引tile（`TileType::Vec`）。
+- `Mode` — `Coalesce` 值（`Row` 或 `Elem`）。作为第一个模板参数，操作模式在调用点始终显式指定。
+- `Oob` — `GatherOOB` 值，用于越界处理。
+- `Sync`（仅 Atlas A2/A3）— `GatherSync` 值，指定 pipe 握手模式。
 
 ## 约束
 
@@ -438,20 +476,16 @@ AICORE void example_scalar(__gm__ float* tablePtr, __gm__ int32_t* idxPtr)
 
 ### 索引来源—GM
 
-GM → L1变体将索引作为GM `GlobalTensor`（`int32_t` / `uint32_t`）提供。Row模式复用三参数形式；Elem模式需要第四个参数 `scratch`（GM workspace）：
+GM → L1变体沿用同一个公共分发器和同名形参（`dst`、`src`、`indexes`）；索引以 GM `GlobalTensor` 提供，目标为 `Mat` tile 时路由到 L1 DMA 路径。该形式不接受尾部 `WaitEvents&...` 包（发起 L1 DMA 的 cube 核心不参与 AIV 事件流水）。GM 上 `src` / `indexes` 的生产者必须用显式 barrier 或 `dcci`/`dsb` 排序。Elem 模式还需要第四个参数 `scratch`（GM workspace），因此使用 4 操作数重载：
 
+<!-- public-api -->
 ```cpp
-// Row — 三参数形式
-template <Coalesce CMode = Coalesce::Row, GatherOOB Oob = GatherOOB::Undefined,
-          typename MatTileDst, typename GlobalTable, typename GlobalIdx>
-PTO_INST RecordEvent MGATHER(MatTileDst& dst, GlobalTable& table, GlobalIdx& idx);
-
-// Elem — 四参数形式（含 GM scratch）
-template <Coalesce CMode = Coalesce::Elem, GatherOOB Oob = GatherOOB::Undefined,
-          typename MatTileDst, typename GlobalTable, typename GlobalIdx, typename GlobalScratch>
-PTO_INST RecordEvent MGATHER(MatTileDst& dst, GlobalTable& table, GlobalIdx& idx,
-                             GlobalScratch& scratch);
+template <Coalesce CMode, typename TileDst, typename GlobalData, typename GlobalIdx, typename GlobalScratch>
+PTO_INST RecordEvent MGATHER(TileDst& dst, GlobalData& src, GlobalIdx& indexes, GlobalScratch& scratch);
 ```
+<!-- end-public-api -->
+
+其它 `CMode` / `GatherOOB` 组合的形参列表相同，见 `include/pto/common/pto_instr.hpp`。
 
 ### 约束（`MGatherCheckGm2L1`，Atlas A2/A3 训练系列产品/Atlas A2/A3 推理系列产品和Ascend 950PR/Ascend 950DT）
 
@@ -515,12 +549,14 @@ enum class GatherExec : uint8_t { Scalar = 0, Simt = 1 };
 - **`GatherExec::Scalar`**（四参数形式的默认值）——cube核心通过标量加载遍历索引。
 - **`GatherExec::Simt`** —— **AIV向量核心**通过SIMT内核并行化gather。
 
+<!-- public-api -->
 ```cpp
-template <Coalesce CMode, GatherOOB Oob, GatherExec Exec, typename MatTileDst,
-          typename GlobalTable, typename GlobalIdx, typename GlobalScratch>
-PTO_INST RecordEvent MGATHER(MatTileDst& dst, GlobalTable& table, GlobalIdx& idx,
+template <Coalesce CMode, GatherOOB Mode, GatherExec Exec, typename TileDst,
+          typename GlobalData, typename GlobalIdx, typename GlobalScratch>
+PTO_INST RecordEvent MGATHER(TileDst& dst, GlobalData& src, GlobalIdx& indexes,
                              GlobalScratch& scratch);
 ```
+<!-- end-public-api -->
 
 ```cpp
 template <typename T, int R, int C, int TableSize>

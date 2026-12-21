@@ -52,7 +52,7 @@
 
 生产者通过多次搬运组装槽位，或为每次 FIXP 写入分别指定阶段时，可使用本地槽位预留与提交接口。普通的本地 C2V 累加器 `TPUSH` 自行完成预留、搬运和提交。参见 [本地 C2V 累加器的 unit flag](TPUSH.md#本地-c2v-累加器的-unit-flag)。
 
-## C++ Intrinsic
+## C++内建接口
 
 声明位置：`include/pto/common/pto_instr.hpp`：
 

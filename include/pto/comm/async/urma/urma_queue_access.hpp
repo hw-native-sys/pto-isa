@@ -23,6 +23,7 @@ See LICENSE in the root of the software repository for the full text of the Lice
 #include "pto/comm/async_common/async_types.hpp"
 #include "pto/comm/async/urma/urma_types.hpp"
 #include "pto/comm/async/urma/urma_sqe_words.hpp"
+#include "pto/comm/async/urma/urma_shared_jfc_state.hpp"
 
 namespace pto {
 namespace comm {
@@ -45,6 +46,19 @@ AICORE inline void DcciCachelines(__gm__ uint8_t* addr, uint64_t length)
 }
 
 namespace detail {
+
+// Same SYS_CNT read as AscendC::GetSystemCycle. This header is included from every
+// A5 kernel, and that declaration's header is only on the comm ST include path.
+AICORE inline uint64_t UrmaReadSystemCycle()
+{
+#if defined(__CCE_AICORE__)
+    uint64_t sysCnt = 0;
+    asm volatile("MOV %0, SYS_CNT\n" : "+l"(sysCnt));
+    return sysCnt;
+#else
+    return 0U;
+#endif
+}
 
 struct UrmaPostResult {
     uint64_t handle;
@@ -188,7 +202,8 @@ AICORE PTO_INLINE const UrmaSqeTemplate& ResolveUrmaSqeTemplate(
     return ResolveUrmaSqeTemplate(session, GetRemoteMemInfo(info, peer, jettyIdx), peer, jettyIdx);
 }
 
-AICORE inline bool ValidateUrmaSessionAt(const AsyncSession& session, uint32_t peer, uint32_t jettyIdx)
+AICORE inline bool ValidateUrmaSessionAt(
+    const AsyncSession& session, uint32_t peer, uint32_t jettyIdx, UrmaSharedJfcView* sharedView = nullptr)
 {
     if (!session.valid || session.engine != DmaEngine::URMA || session.contextGm == nullptr) {
         return false;
@@ -199,6 +214,23 @@ AICORE inline bool ValidateUrmaSessionAt(const AsyncSession& session, uint32_t p
     }
     __gm__ UrmaWQCtx* wq = GetWqContextAt(session, peer, jettyIdx);
     __gm__ UrmaCqCtx* cq = GetCqContextAt(session, peer, jettyIdx);
+    if (UsesUrmaSharedJfc(session)) {
+        if (info->memPtr == 0U || cq->cqConsumer != UrmaCqConsumer::AivSelf) {
+            return false;
+        }
+        __gm__ UrmaMemInfo* remoteMemInfo = GetRemoteMemInfo(info, peer, jettyIdx);
+        if (remoteMemInfo->eidAddr == 0U || remoteMemInfo->addr == 0U || remoteMemInfo->len == 0U ||
+            remoteMemInfo->addr + remoteMemInfo->len < remoteMemInfo->addr) {
+            return false;
+        }
+        UrmaSharedJfcView localView{};
+        UrmaSharedJfcView& view = sharedView == nullptr ? localView : *sharedView;
+        __gm__ UrmaSharedJfcState* sharedJfcState = GetUrmaSharedJfcState(info);
+        if (view.state == nullptr && !BuildUrmaSharedJfcView(sharedJfcState, view)) {
+            return false;
+        }
+        return view.state == sharedJfcState && ValidateUrmaSharedJfcProducer(wq, cq, view);
+    }
 
     const uint32_t sqDepth = wq->depth;
     const uint32_t cqDepth = cq->depth;
@@ -245,7 +277,7 @@ AICORE inline uint32_t AdvanceUrmaCompletedBbSequence(
 AICORE inline bool GetUrmaCompletionRecordAt(
     const AsyncSession& session, uint32_t peer, uint32_t jettyIdx, uint32_t targetCqe, AsyncCompletionRecord& record)
 {
-    if (!ValidateUrmaSessionAt(session, peer, jettyIdx)) {
+    if (!ValidateUrmaSessionAt(session, peer, jettyIdx) || UsesUrmaSharedJfc(session)) {
         return false;
     }
 

@@ -20,6 +20,10 @@ A5 NPU 的 `TPipe` 控制通路支持 V2C 的 OR/AND 谓词归约与 C2V 标量�
 - Atlas A2系列产品：支持
 <!-- end id3 -->
 
+## 指令示意图
+
+![TPOP tile operation](../../figures/isa/TPOP.svg)
+
 ## 简介
 
 从 `TPipe` FIFO中弹出消费者tile，用于Cube-Vector通信。
@@ -53,7 +57,7 @@ A5 NPU 的 `TPipe` 控制通路支持 V2C 的 OR/AND 谓词归约与 C2V 标量�
 
 上述重载仅在定义了 `PTO_NPU_ARCH_A6R2` 时编译。实现位于 `include/pto/npu/a6r2/TPop.hpp`。
 
-## C++ Intrinsic
+## C++内建接口
 
 声明位置：`include/pto/common/pto_instr.hpp`：
 

@@ -253,7 +253,7 @@ source /usr/local/Ascend/cann-<version>/set_env.sh
 | --- | --- |
 | `RegisterCcu` fails or logs `failed to plan kernel ... on die` | Peer channels cannot bind to a single CCU die on every rank, or MS/XN/CKE resources are unavailable. Check card topology, `HCCL_OP_EXPANSION_MODE=CCU_MS`, and `HCCL_PTO_GATE_DIE_ID`. |
 | `missing .../input/M5416_K6144_N1408_R<N>_A.bin` | Rank count does not match prepared fixtures. Run without `--run-only` or execute `python3 gen_data.py --ranks <N>`. |
-| AIV hits `trap()` (`!event.valid()`) | Device-side submission check failed: verify single-block submission, prior event completion (`TWAIT`), exact `workItemCount` submissions, matching relative offsets across ranks, and full `MemToken` coverage. |
+| AIV hits `trap()` (`!event.valid()`) | Device-side submission check failed: verify that the caller serializes submissions per context, prior event completion (`TWAIT`), exact `workItemCount` submissions, matching relative offsets across ranks, and full `MemToken` coverage. |
 | Hang or counter mismatch on relaunch | Ensure `mission.Synchronize()` finished before calling `LaunchCcu` again, and ensure `PTO_CCU_FUSION_FORCE_GM` matches across all ranks. |
 
 ## Appendix: General Explicit `__ccu__` Capabilities

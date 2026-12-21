@@ -56,12 +56,12 @@ extern "C" __global__ AICORE void p2p_queue_bench(
     uint32_t depth, bool put)
 {
     CcuExecContext ctx{stateVA};
-    constexpr uint32_t maxDepth = 8;
+    constexpr uint32_t maxDepth = 16;
     CcuEvent pending[maxDepth];
     uint32_t submitted = 0;
-    bool ok = true;
+    bool ok = depth != 0 && depth <= maxDepth;
     const uint64_t start = get_sys_cnt();
-    for (; submitted < requests; ++submitted) {
+    for (; ok && submitted < requests; ++submitted) {
         const uint32_t slot = submitted % depth;
         if (submitted >= depth && !pending[slot].Wait()) {
             ok = false;
@@ -78,7 +78,7 @@ extern "C" __global__ AICORE void p2p_queue_bench(
         }
     }
     if (ok) {
-        for (uint32_t i = requests - depth; i < requests; ++i) {
+        for (uint32_t i = requests > depth ? requests - depth : 0; i < requests; ++i) {
             ok = pending[i % depth].Wait() && ok;
         }
     }

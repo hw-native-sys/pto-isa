@@ -442,6 +442,7 @@ struct UrmaTestContext {
     int rankId{-1};
     int nRanks{0};
     int rootRank{0};
+    uint32_t sharedCqMode{0U};
     rtStream_t stream{nullptr};
     HcclComm comm{nullptr};
     void* devBuf{nullptr};
@@ -553,13 +554,18 @@ struct UrmaTestContext {
 
     void CleanupSetupFailure()
     {
+        if (sharedCqMode != 0U) {
+            urmaMgr.Finalize();
+        }
         if (comm) {
             HcclCommDestroy(comm);
             comm = nullptr;
         }
         notifyDeviceCtx = nullptr;
         notifyHostCtx = {};
-        urmaMgr.Finalize();
+        if (sharedCqMode == 0U) {
+            urmaMgr.Finalize();
+        }
         if (workspaceAddr != nullptr) {
             aclrtFree(workspaceAddr);
             workspaceAddr = nullptr;
@@ -581,7 +587,7 @@ struct UrmaTestContext {
     bool Setup(
         int rank_id, int n_ranks, int n_devices, int first_device_id, int root_rank, size_t commBytesNeeded,
         UrmaLayout layout = UrmaLayout::PER_PEER, uint32_t aivCount = pto::comm::urma::kUrmaAutoAivCount,
-        uint32_t jettiesPerCore = 1, uint32_t sqDepth = 0, bool enableNotifyWindow = false)
+        uint32_t jettiesPerCore = 1, uint32_t sqDepth = 0, bool enableNotifyWindow = false, uint8_t shareCq = 0U)
     {
         if (n_devices <= 0 || n_ranks <= 0) {
             std::cerr << "[ERROR] n_devices and n_ranks must be > 0" << std::endl;
@@ -590,6 +596,7 @@ struct UrmaTestContext {
         rankId = rank_id;
         nRanks = n_ranks;
         rootRank = root_rank;
+        sharedCqMode = shareCq != 0U ? 1U : 0U;
         // SetupDeviceRuntime is purely rank-local and runs ahead of the first collective, so its
         // result must be agreed on before anyone enters SetupCommunicator.
         const bool deviceReady = SetupDeviceRuntime(rank_id, n_devices, first_device_id, commBytesNeeded);
@@ -608,7 +615,7 @@ struct UrmaTestContext {
             }
         }
         UrmaWorkspaceManager::GetWorkspaceSize(
-            static_cast<uint32_t>(n_ranks), &workspaceSize, layout, aivCount, jettiesPerCore);
+            static_cast<uint32_t>(n_ranks), &workspaceSize, layout, aivCount, jettiesPerCore, shareCq != 0U);
         const bool workspaceReady =
             workspaceSize == 0 || aclrtMalloc(&workspaceAddr, workspaceSize, ACL_MEM_MALLOC_HUGE_FIRST) == ACL_SUCCESS;
         if (!workspaceReady) {
@@ -622,7 +629,8 @@ struct UrmaTestContext {
         }
         const bool initReady = urmaMgr.Init(
             comm, static_cast<uint32_t>(rank_id), static_cast<uint32_t>(n_ranks), devBuf, allocSize, workspaceAddr,
-            workspaceSize, layout, aivCount, jettiesPerCore, sqDepth);
+            workspaceSize, layout, aivCount, jettiesPerCore, sqDepth, UrmaWorkspaceManager::kDefaultSharedTagPrefix,
+            shareCq != 0U);
         if (!initReady) {
             std::cerr << "[ERROR] UrmaWorkspaceManager Init failed!" << std::endl;
         }
@@ -636,6 +644,9 @@ struct UrmaTestContext {
     void Cleanup()
     {
         CommMpiBarrier();
+        if (sharedCqMode != 0U) {
+            urmaMgr.Finalize();
+        }
         if (comm) {
             const HcclResult destroyed = HcclCommDestroy(comm);
             if (destroyed != HCCL_SUCCESS) {
@@ -647,7 +658,9 @@ struct UrmaTestContext {
         }
         notifyDeviceCtx = nullptr;
         notifyHostCtx = {};
-        urmaMgr.Finalize();
+        if (sharedCqMode == 0U) {
+            urmaMgr.Finalize();
+        }
         if (workspaceAddr != nullptr) {
             aclrtFree(workspaceAddr);
             workspaceAddr = nullptr;

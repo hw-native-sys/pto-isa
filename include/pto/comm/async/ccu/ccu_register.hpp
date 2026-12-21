@@ -42,7 +42,6 @@ namespace pto::comm::ccu {
 
 struct CcuP2pLaunchArgs {
     std::vector<CcuP2pPeerWindows> peerWindows{};
-    uint32_t submitterBlockId{0};
 };
 
 namespace detail {
@@ -113,7 +112,6 @@ public:
         state.gateVA = gateVA_;
         state.publishedVA = slot.publishedVA;
         state.maxRequests = maxRequests_;
-        state.submitterBlockId = args.submitterBlockId;
         state.self = self_;
         state.queueDepth = queueDepth_;
         state.peersVA = slot.peersVA;

@@ -41,12 +41,10 @@ PTO_INTERNAL __gm__ CcuP2pState* GetCcuP2pState(const CcuExecContext& ctx)
     }
     auto* state = reinterpret_cast<__gm__ CcuP2pState*>(address);
     dcci(reinterpret_cast<__gm__ void*>(address), cache_line_t::SINGLE_CACHE_LINE);
-    if (state->closed || state->submitterBlockId != static_cast<uint32_t>(get_block_idx())) {
+    if (state->closed) {
         return nullptr;
     }
-    if (state->issued == 0) {
-        dcci(reinterpret_cast<__gm__ void*>(&state->peersVA), cache_line_t::SINGLE_CACHE_LINE);
-    }
+    dcci(reinterpret_cast<__gm__ void*>(&state->peersVA), cache_line_t::SINGLE_CACHE_LINE);
     return state;
 }
 
@@ -148,7 +146,10 @@ PTO_INTERNAL void PublishCcuP2pRouted(__gm__ CcuP2pState& state, const CcuP2pRou
     *reinterpret_cast<volatile __gm__ uint64_t*>(state.publishedVA) = uint64_t{0} - seq;
     dcci(reinterpret_cast<__gm__ void*>(state.publishedVA), cache_line_t::SINGLE_CACHE_LINE);
     dsb(DSB_DDR);
-    CkeTrigger(state.gateVA, CCU_GATE_MASK, nullptr);
+    if (seq == 1 || state.queueDepth == 1 || request.request.op == CcuP2pOp::Stop ||
+        ::pto::comm::detail::ReadCcuCompletion(CcuP2pEvent(state, seq - 1)) != 0) {
+        CkeTrigger(state.gateVA, CCU_GATE_MASK, nullptr);
+    }
 }
 
 template <typename... Events>

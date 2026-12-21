@@ -512,4 +512,139 @@ bool RunGetAsyncUrmaPolicy(TGetUrmaPolicyCase testCase, int nRanks, int nDevices
         });
 }
 
+namespace {
+constexpr uint32_t SHARED_CQ_WORDS_PER_JETTY = 32U;
+constexpr uint32_t SHARED_CQ_STATUS_STRIDE = 64U / sizeof(uint32_t);
+constexpr uint32_t SHARED_CQ_MAX_JETTIES = 4U;
+constexpr uint32_t SHARED_CQ_SENTINEL = 0xFFFFFFFFU;
+
+__global__ AICORE void TGetAsyncUrmaSharedCqKernel(
+    __gm__ uint32_t* buffer, __gm__ uint8_t* workspace, uint32_t peer, uint32_t aivCount, uint32_t jettiesPerCore)
+{
+    const uint32_t aiv = static_cast<uint32_t>(get_block_idx());
+    if (aiv >= aivCount) {
+        return;
+    }
+    uint32_t status = 1U;
+#ifdef PTO_URMA_SUPPORTED
+    if (peer == 0U) {
+        pto::comm::AsyncSession session;
+        if (!pto::comm::BuildAsyncSession<pto::comm::DmaEngine::URMA>(workspace, session) ||
+            session.cfg.urma.shareCq != 1U || session.qpIdxBase != aiv * jettiesPerCore ||
+            session.cfg.urma.qpCount != jettiesPerCore) {
+            status = 2U;
+        } else {
+            const uint32_t statusWords = aivCount * SHARED_CQ_STATUS_STRIDE;
+            const uint32_t dataWords = aivCount * jettiesPerCore * SHARED_CQ_WORDS_PER_JETTY;
+            const uint64_t remoteBase = pto::comm::urma::UrmaPeerMrBaseAddr(workspace, 1U);
+            pto::comm::AsyncEvent events[SHARED_CQ_MAX_JETTIES];
+            uint32_t postedEventCount = 0U;
+            for (uint32_t jetty = 0U; jetty < jettiesPerCore; ++jetty) {
+                const uint32_t wordOffset = (aiv * jettiesPerCore + jetty) * SHARED_CQ_WORDS_PER_JETTY;
+                auto local = pto::comm::st::MakePayload<uint32_t>(
+                    reinterpret_cast<uint64_t>(buffer + statusWords + dataWords + wordOffset),
+                    SHARED_CQ_WORDS_PER_JETTY);
+                auto remote = pto::comm::st::MakePayload<uint32_t>(
+                    remoteBase + (statusWords + wordOffset) * sizeof(uint32_t), SHARED_CQ_WORDS_PER_JETTY);
+                events[jetty] = pto::comm::TGET_ASYNC<pto::comm::DmaEngine::URMA>(local, remote, session, 1U);
+                postedEventCount = jetty + 1U;
+                if (!events[jetty].valid() || events[jetty].postFailed ||
+                    events[jetty].urmaActiveSlotMask != (1U << jetty)) {
+                    status = 3U;
+                    break;
+                }
+            }
+            for (uint32_t jetty = 0U; jetty < postedEventCount; ++jetty) {
+                if (!events[jetty].Wait(session)) {
+                    if (status == 1U) {
+                        status = 4U;
+                    }
+                } else if (!events[jetty].Test(session)) {
+                    if (status == 1U) {
+                        status = 5U;
+                    }
+                }
+            }
+        }
+    }
+#else
+    status = 2U;
+#endif
+    st_dev(status, buffer + aiv * SHARED_CQ_STATUS_STRIDE, 0);
+    dsb(DSB_DDR);
+}
+
+bool CheckGetSharedCqData(const std::vector<uint32_t>& data, uint32_t peer, uint32_t aivCount, uint32_t jettiesPerCore)
+{
+    const uint32_t statusWords = aivCount * SHARED_CQ_STATUS_STRIDE;
+    const uint32_t dataWords = aivCount * jettiesPerCore * SHARED_CQ_WORDS_PER_JETTY;
+    bool success = true;
+    for (uint32_t aiv = 0U; aiv < aivCount; ++aiv) {
+        const uint32_t status = data[aiv * SHARED_CQ_STATUS_STRIDE];
+        if (status != 1U) {
+            std::cerr << "TGET shared CQ peer=" << peer << " aiv=" << aiv << " status=" << status
+                      << " (0=pending, 2=session, 3=post/jetty, 4=Wait, 5=Test)" << std::endl;
+            success = false;
+        }
+    }
+    for (uint32_t word = 0U; word < dataWords; ++word) {
+        const uint32_t expectedSource = (peer + 1U) * 10000U + word;
+        const uint32_t expectedTarget = peer == 0U ? 20000U + word : SHARED_CQ_SENTINEL;
+        if (data[statusWords + word] != expectedSource || data[statusWords + dataWords + word] != expectedTarget) {
+            std::cerr << "TGET shared CQ data peer=" << peer
+                      << " aiv=" << word / (jettiesPerCore * SHARED_CQ_WORDS_PER_JETTY)
+                      << " jetty=" << (word / SHARED_CQ_WORDS_PER_JETTY) % jettiesPerCore << " word=" << word
+                      << std::endl;
+            success = false;
+            break;
+        }
+    }
+    return success;
+}
+} // namespace
+
+bool RunGetAsyncUrmaSharedCq(uint32_t aivCount, uint32_t jettiesPerCore)
+{
+    if (aivCount == 0U || aivCount > 2U || jettiesPerCore == 0U || jettiesPerCore > SHARED_CQ_MAX_JETTIES) {
+        return false;
+    }
+    return RunUrmaTestMpiLaunch(
+        2, 2, 0, 0, [=](int rank, int ranks, int devices, int firstDevice, int firstRank, int root) {
+            const uint32_t peer = static_cast<uint32_t>(rank - firstRank);
+            const uint32_t statusWords = aivCount * SHARED_CQ_STATUS_STRIDE;
+            const uint32_t dataWords = aivCount * jettiesPerCore * SHARED_CQ_WORDS_PER_JETTY;
+            const size_t bytes = (statusWords + 2U * dataWords) * sizeof(uint32_t);
+            UrmaTestContext context;
+            if (!context.Setup(
+                    rank, ranks, devices, firstDevice, root, bytes, UrmaLayout::PER_PEER, aivCount, jettiesPerCore, 0U,
+                    false, 1U)) {
+                return false;
+            }
+            std::vector<uint32_t> data(statusWords + 2U * dataWords, SHARED_CQ_SENTINEL);
+            for (uint32_t aiv = 0U; aiv < aivCount; ++aiv) {
+                data[aiv * SHARED_CQ_STATUS_STRIDE] = 0U;
+            }
+            for (uint32_t word = 0U; word < dataWords; ++word) {
+                data[statusWords + word] = (peer + 1U) * 10000U + word;
+            }
+            const bool copied =
+                aclrtMemcpy(context.devBuf, bytes, data.data(), bytes, ACL_MEMCPY_HOST_TO_DEVICE) == ACL_SUCCESS;
+            if (!ValidateAllRanks(copied, ranks)) {
+                context.Cleanup();
+                return false;
+            }
+            CommMpiBarrier();
+            TGetAsyncUrmaSharedCqKernel<<<aivCount, nullptr, context.stream>>>(
+                reinterpret_cast<uint32_t*>(context.devBuf),
+                reinterpret_cast<uint8_t*>(context.urmaMgr.GetWorkspaceAddr()), peer, aivCount, jettiesPerCore);
+            const int syncRet = aclrtSynchronizeStream(context.stream);
+            CommMpiBarrier();
+            const int copyRet = aclrtMemcpy(data.data(), bytes, context.devBuf, bytes, ACL_MEMCPY_DEVICE_TO_HOST);
+            const bool success = syncRet == ACL_SUCCESS && copyRet == ACL_SUCCESS &&
+                                 CheckGetSharedCqData(data, peer, aivCount, jettiesPerCore);
+            context.Cleanup();
+            return success;
+        });
+}
+
 #endif // PTO_COMM_MIX_TEST

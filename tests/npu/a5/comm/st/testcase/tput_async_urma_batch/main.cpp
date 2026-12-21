@@ -45,6 +45,22 @@ TEST(TPutAsyncUrmaBatch, SharedPoolRoundRobinAcrossTwoJetties)
     ASSERT_TRUE(RunTPutAsyncUrmaBatchMultiJetty(2, 2, 0, 0));
 }
 
+TEST(TPutAsyncUrmaBatch, SharedCq_OneAivTwoJetties)
+{
+    if (CommMpiSize() != 2) {
+        GTEST_SKIP() << "Requires exactly 2 MPI ranks";
+    }
+    ASSERT_TRUE(RunTPutAsyncUrmaBatchSharedCq(2, 2, 0, 0, 1U, 2U));
+}
+
+TEST(TPutAsyncUrmaBatch, SharedCq_TwoAivFourJettiesPerAiv)
+{
+    if (CommMpiSize() != 2) {
+        GTEST_SKIP() << "Requires exactly 2 MPI ranks";
+    }
+    ASSERT_TRUE(RunTPutAsyncUrmaBatchSharedCq(2, 2, 0, 0, 2U, 4U));
+}
+
 TEST(TPutAsyncUrmaBatch, SessionPolicyAndImplicitFlushBoundaries)
 {
     if (CommMpiSize() != 2) {

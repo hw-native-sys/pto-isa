@@ -48,7 +48,7 @@ AICORE PTO_INLINE UrmaEmptyFinalCheck CheckEmptyFinalSinglePassRoom(
         const uint32_t jettyIdx = singleJetty ? baseJetty : (baseJetty + slotIdx);
         auto* wq = (singleJetty && stagePeer == peer) ? singleWq : GetWqContextAt(session, stagePeer, jettyIdx);
         auto* cq = (singleJetty && stagePeer == peer) ? singleCq : GetCqContextAt(session, stagePeer, jettyIdx);
-        if (!HasUrmaQueueCapacity(wq, cq, {stage->nextBbSequence, stage->nextCqeSequence, 1U, 1U})) {
+        if (!HasUrmaQueueCapacity(wq, cq, {stage->nextBbSequence, stage->nextCqeSequence, 1U, 1U}, session)) {
             return UrmaEmptyFinalCheck::NeedBackpressure;
         }
     }
@@ -125,14 +125,14 @@ AICORE PTO_INLINE void EnsureSinglePassSlotInitialized(
         const auto* stage = runtime->queueStages + firstStageIdx + slotIdx;
         const bool useProducer = stage->initialized == 0U || (stage->state == UrmaQueueState::Clean &&
                                                               stage->nextBbSequence == stage->publishedBbSequence);
-        slotState.pendingHead = useProducer ? wq->bbProducer : stage->nextBbSequence;
-        slotState.beginCqe = useProducer ? wq->submittedWqeCount : stage->publishedCqeSequence;
+        slotState.pendingHead = useProducer ? GetUrmaPostedBb(wq, session) : stage->nextBbSequence;
+        slotState.beginCqe = useProducer ? GetUrmaSubmittedCqeSequence(wq, session) : stage->publishedCqeSequence;
         slotState.submittedWqeCount = useProducer ? slotState.beginCqe : stage->nextCqeSequence;
         slotState.peer = peer;
     } else {
-        slotState.pendingHead = wq->bbProducer;
+        slotState.pendingHead = GetUrmaPostedBb(wq, session);
         slotState.announcedHead = slotState.pendingHead;
-        slotState.beginCqe = wq->submittedWqeCount;
+        slotState.beginCqe = GetUrmaSubmittedCqeSequence(wq, session);
         slotState.submittedWqeCount = slotState.beginCqe;
     }
     slotState.used = 1U;
@@ -212,7 +212,7 @@ AICORE PTO_INLINE UrmaSinglePassFillStatus CheckAndEmitSinglePassGroup(
     }
     if (__builtin_expect(
             !HasUrmaQueueCapacity(
-                wq, cq, {slotState.pendingHead, slotState.submittedWqeCount, requiredBb, requiredCqe}),
+                wq, cq, {slotState.pendingHead, slotState.submittedWqeCount, requiredBb, requiredCqe}, session),
             0)) {
         DiscardPeerUbStaging(session, peer);
         return UrmaSinglePassFillStatus::Backpressure;
@@ -286,8 +286,8 @@ AICORE PTO_INLINE bool FinishSinglePassSubmission(
         }
         return ok;
     }
-    CommitGatherOneAddressDirect<singleJetty>(session, peer, ctx.singleWq, ctx.slots, sqeOrdinal, event, ctx.slotWq);
-    return true;
+    return CommitGatherOneAddressDirect<singleJetty>(
+        session, peer, ctx.singleWq, ctx.slots, sqeOrdinal, event, ctx.slotWq);
 }
 
 // Single-pass Gather WRITE fast path when no active UB contiguous batch needs to be flushed or spilled.

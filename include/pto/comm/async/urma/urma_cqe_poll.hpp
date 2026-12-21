@@ -14,6 +14,7 @@ See LICENSE in the root of the software repository for the full text of the Lice
 #ifdef PTO_URMA_SUPPORTED
 
 #include "pto/comm/async/urma/urma_queue_access.hpp"
+#include "pto/comm/async/urma/urma_shared_jfc_poll.hpp"
 
 namespace pto {
 namespace comm {
@@ -85,19 +86,6 @@ AICORE inline bool CheckUrmaCqeLayout()
            ((dw0 >> kUrmaCqeStatusShift) & kUrmaCqeStatusMask) == kSampleStatus &&
            ((dw0 >> kUrmaCqeSubstatusShift) & kUrmaCqeStatusMask) == kSampleSubstatus &&
            (static_cast<uint32_t>(words >> kUrmaCqeDw1Shift) & kUrmaCqeEntryIdxMask) == kSampleEntryIdx;
-}
-
-// Same SYS_CNT read as AscendC::GetSystemCycle. This header is included from every
-// A5 kernel, and that declaration's header is only on the comm ST include path.
-AICORE inline uint64_t UrmaReadSystemCycle()
-{
-#if defined(__CCE_AICORE__)
-    uint64_t sysCnt = 0;
-    asm volatile("MOV %0, SYS_CNT\n" : "+l"(sysCnt));
-    return sysCnt;
-#else
-    return 0U;
-#endif
 }
 
 AICORE inline bool UrmaPollTimedOut(uint64_t start, uint32_t polls)
@@ -275,11 +263,15 @@ AICORE inline bool UrmaPollCqAt(
     bool& completed)
 {
     completed = false;
-    if (!ValidateUrmaSessionAt(session, peer, jettyIdx)) {
+    UrmaSharedJfcView view{};
+    if (!ValidateUrmaSessionAt(session, peer, jettyIdx, &view)) {
         return false;
     }
     __gm__ UrmaCqCtx* cq = GetCqContextAt(session, peer, jettyIdx);
     __gm__ UrmaWQCtx* wq = GetWqContextAt(session, peer, jettyIdx);
+    if (UsesUrmaSharedJfc(session)) {
+        return PollUrmaSharedJfc(wq, targetBb, targetCqe, !blocking, completed, view);
+    }
     if (cq->cqConsumer == UrmaCqConsumer::ExternalPoller) {
         return ObserveUrmaExternalCompletion(wq, cq, targetBb, targetCqe, blocking, completed);
     }
@@ -306,6 +298,18 @@ AICORE inline bool UrmaPollCqAt(
 AICORE inline bool WaitForUrmaPostedQueue(
     const AsyncSession& session, uint32_t peer, uint32_t jetty, __gm__ UrmaWQCtx* wq, __gm__ UrmaCqCtx* cq)
 {
+    if (UsesUrmaSharedJfc(session)) {
+        UrmaSharedJfcView view{};
+        if (!ValidateUrmaSessionAt(session, peer, jetty, &view)) {
+            return false;
+        }
+        bool completed = false;
+        return PollUrmaSharedJfc(
+                   GetWqContextAt(session, peer, jetty), GetUrmaPostedBb(wq, session),
+                   GetUrmaSubmittedCqeSequence(wq, session), false, completed, view,
+                   UrmaSharedJfcWaitMode::SubmissionResources) &&
+               completed;
+    }
     if (SequenceReached(cq->completedCqe, wq->submittedWqeCount)) {
         return true;
     }
@@ -343,12 +347,24 @@ AICORE inline bool UrmaWaitEventMultiJetty(
     if (jettyCount > kUrmaMaxJettiesPerCore || (activeSlotMask >> jettyCount) != 0U) {
         return false;
     }
+    const bool useSharedJfc = session.valid && session.engine == DmaEngine::URMA && session.contextGm != nullptr &&
+                              UsesUrmaSharedJfc(session);
+    UrmaSharedJfcView view{};
     for (uint32_t slotIdx = 0U; slotIdx < jettyCount; ++slotIdx) {
         if (activeSlotMask != 0U && (activeSlotMask & (1U << slotIdx)) == 0U) {
             continue;
         }
         bool completed = false;
-        if (!UrmaPollCqAt(
+        if (useSharedJfc) {
+            if (!ValidateUrmaSessionAt(session, peer, jettyBase + slotIdx, &view) ||
+                !PollUrmaSharedJfc(
+                    GetWqContextAt(session, peer, jettyBase + slotIdx), targetBb[slotIdx], targetCqe[slotIdx],
+                    !blocking, completed, view) ||
+                !completed) {
+                return false;
+            }
+        } else if (
+            !UrmaPollCqAt(
                 session, peer, jettyBase + slotIdx, targetBb[slotIdx], targetCqe[slotIdx], blocking, completed) ||
             !completed) {
             return false;
@@ -393,6 +409,9 @@ AICORE inline uint32_t UrmaEventCqeCountAtSlot(const AsyncEvent& event, uint32_t
 
 AICORE inline uint32_t UrmaEventCompletionRecordCount(const AsyncEvent& event, const AsyncSession& session)
 {
+    if (UsesUrmaSharedJfc(session)) {
+        return kCompletionRecordCountError;
+    }
     uint32_t peer = 0U;
     uint32_t targetBb = 0U;
     DecodeHandle(event.handle, peer, targetBb);
@@ -428,6 +447,9 @@ AICORE inline AsyncCompletionRecord UrmaEventCompletionRecordAt(
     const AsyncEvent& event, const AsyncSession& session, uint32_t idx)
 {
     AsyncCompletionRecord record{};
+    if (UsesUrmaSharedJfc(session)) {
+        return record;
+    }
     uint32_t peer = 0U;
     uint32_t targetBb = 0U;
     DecodeHandle(event.handle, peer, targetBb);
@@ -492,7 +514,8 @@ AICORE __attribute__((noinline)) inline AsyncEvent MergeUrmaEventsSlow(
         uint32_t beginCqe = inEarlier ? earlier.urmaBeginCqePerJetty[slot] : later.urmaBeginCqePerJetty[slot];
         if (inEarlier && inLater) {
             __gm__ const UrmaCqCtx* cq = GetCqContextAt(session, peer, session.qpIdxBase + slot);
-            uint32_t retiredCqe = cq->completedCqe;
+            uint32_t retiredCqe =
+                GetUrmaCompletedCqeSequence(GetWqContextAt(session, peer, session.qpIdxBase + slot), cq, session);
             if (static_cast<int32_t>(retiredCqe - later.urmaBeginCqePerJetty[slot]) > 0) {
                 retiredCqe = later.urmaBeginCqePerJetty[slot];
             }

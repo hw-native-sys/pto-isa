@@ -13,7 +13,7 @@ See LICENSE in the root of the software repository for the full text of the Lice
 
 #ifdef PTO_URMA_SUPPORTED
 
-#include "pto/comm/async/urma/urma_queue_access.hpp"
+#include "pto/comm/async/urma/urma_shared_jfc_post.hpp"
 #include "pto/common/arch_cce_intrinsic.hpp"
 
 namespace pto {
@@ -92,7 +92,13 @@ AICORE __attribute__((noinline)) inline void SaveUrmaPublishedNoCqePeer(
 {
     const auto* info = reinterpret_cast<__gm__ const UrmaInfo*>(session.contextGm);
     if (info->layout == UrmaLayout::SHARED_POOL) {
-        GetUrmaSharedStageWq(session, header, stage)->publishedNoCqePeer = stage->lastPeer;
+        __gm__ UrmaWQCtx* wq = GetUrmaSharedStageWq(session, header, stage);
+        if (UsesUrmaSharedJfc(session)) {
+            st_dev(stage->lastPeer, &wq->publishedNoCqePeer, 0);
+            dsb(DSB_DDR);
+        } else {
+            wq->publishedNoCqePeer = stage->lastPeer;
+        }
     }
 }
 
@@ -103,8 +109,9 @@ AICORE __attribute__((noinline)) inline void AdoptUrmaQueueStageSlow(
     __gm__ UrmaInfo* info = reinterpret_cast<__gm__ UrmaInfo*>(session.contextGm);
     const bool wasPending = UrmaHasPublishedNoCqe(stage);
     const bool hadUnpublished = stage->nextBbSequence != stage->publishedBbSequence;
-    const uint32_t publishedBbSeq = wq != nullptr ? wq->bbProducer : stage->publishedBbSequence;
-    const uint32_t publishedCqeSeq = wq != nullptr ? wq->submittedWqeCount : stage->publishedCqeSequence;
+    const uint32_t publishedBbSeq = wq != nullptr ? GetUrmaPostedBb(wq, session) : stage->publishedBbSequence;
+    const uint32_t publishedCqeSeq =
+        wq != nullptr ? GetUrmaSubmittedCqeSequence(wq, session) : stage->publishedCqeSequence;
     stage->publishedBbSequence = publishedBbSeq;
     stage->nextBbSequence = publishedBbSeq;
     stage->publishedCqeSequence = publishedCqeSeq;
@@ -119,7 +126,9 @@ AICORE __attribute__((noinline)) inline void AdoptUrmaQueueStageSlow(
         auto* header = GetUrmaOwnerHeader(session, info);
         if (header != nullptr) {
             const auto* sharedWq = wq == nullptr ? GetUrmaSharedStageWq(session, header, stage) : wq;
-            stage->lastPeer = sharedWq->publishedNoCqePeer;
+            stage->lastPeer = UsesUrmaSharedJfc(session) ?
+                                  ld_dev(const_cast<__gm__ uint32_t*>(&sharedWq->publishedNoCqePeer), 0) :
+                                  sharedWq->publishedNoCqePeer;
         }
     }
     stage->unpublishedEpoch = session.rt.urma.sessionEpoch;
@@ -272,17 +281,25 @@ AICORE inline void ForgetReleasedUrmaStagingHeaders(const AsyncSession& session)
 // first: flushing here is what keeps every caller correct without each of them
 // having to remember. FlushUrmaStagedWqes already waits MTE3 -> S, so the
 // doorbell cannot race the copy.
-AICORE inline void CommitPostedWqes(
-    __gm__ UrmaWQCtx* wq, uint32_t head, uint32_t submittedWqeCount, const AsyncSession& session)
+AICORE inline bool CommitPostedWqes(
+    __gm__ UrmaWQCtx* wq, uint32_t head, uint32_t submittedWqeCount, const AsyncSession& session,
+    bool hasPublishedNoCqe = false, bool hadPublishedNoCqe = false)
 {
     FlushUrmaStagedWqes(session);
     DrainUrmaScalarSqWrites(session);
+    if (UsesUrmaSharedJfc(session)) {
+        __gm__ UrmaInfo* info = reinterpret_cast<__gm__ UrmaInfo*>(session.contextGm);
+        return PublishUrmaSharedWqePrefix(
+            wq, reinterpret_cast<__gm__ UrmaCqCtx*>(info->scqPtr), head, submittedWqeCount, session, hasPublishedNoCqe,
+            hadPublishedNoCqe);
+    }
     wq->submittedWqeCount = submittedWqeCount;
     wq->bbProducer = head;
     UrmaPostSendUpdateInfo(head, wq);
+    return true;
 }
 
-AICORE inline void PublishUrmaQueueStageOnWq(
+AICORE inline bool PublishUrmaQueueStageOnWq(
     const AsyncSession& session, __gm__ UrmaAivRuntimeHeader* header, __gm__ UrmaWQCtx* wq,
     __gm__ UrmaQueueStage* stage, bool wasPending, bool wasUnpublished)
 {
@@ -292,7 +309,11 @@ AICORE inline void PublishUrmaQueueStageOnWq(
         stage->nextBbSequence == stage->publishedBbSequence || stage->unpublishedEpoch == session.rt.urma.sessionEpoch);
 #endif
     if (stage->nextBbSequence != stage->publishedBbSequence) {
-        CommitPostedWqes(wq, stage->nextBbSequence, stage->nextCqeSequence, session);
+        if (!CommitPostedWqes(
+                wq, stage->nextBbSequence, stage->nextCqeSequence, session, stage->unpublishedTailNoCqe != 0U,
+                wasPending)) {
+            return false;
+        }
         if (stage->unpublishedTailNoCqe != 0U) {
             stage->state = UrmaQueueState::OpenNoCqePrefix;
         } else if (
@@ -306,6 +327,7 @@ AICORE inline void PublishUrmaQueueStageOnWq(
         NoteUrmaSessionUnpublished(session, wasUnpublished, false);
     }
     UpdateUrmaPublishedNoCqe(session, header, stage, wasPending);
+    return true;
 }
 
 AICORE inline bool PublishUrmaQueueStage(
@@ -322,8 +344,7 @@ AICORE inline bool PublishUrmaQueueStage(
         wq = GetWqContextAt(session, peer, jettyIdx);
     }
     const bool wasUnpublished = UrmaStageUnpublishedForSession(stage, session.rt.urma.sessionEpoch);
-    PublishUrmaQueueStageOnWq(session, GetUrmaOwnerHeader(session, info), wq, stage, wasPending, wasUnpublished);
-    return true;
+    return PublishUrmaQueueStageOnWq(session, GetUrmaOwnerHeader(session, info), wq, stage, wasPending, wasUnpublished);
 }
 
 AICORE inline bool ValidateUrmaQueueTransition(

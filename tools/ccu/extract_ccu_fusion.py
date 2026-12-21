@@ -29,12 +29,12 @@ CCU_TEMPLATE = re.compile(rf"<\s*{CCU_ENGINE}\s*[,>]")
 NO_UPSTREAM = "pto::comm::kCcuNoUpstreamEvent"
 WRAPPERS = {"CcuFusionEdge"}
 CCU_ANNOTATE = re.compile(r'\[\[\s*clang\s*::\s*annotate\s*\(\s*"pto_ccu"\s*\)\s*\]\]')
-CCU_QUALIFIER = r"(?:__aicore__|__attribute__\s*\(\s*\(\s*cce_aicore\s*\)\s*\)|\[\s*aicore\s*\])"
+AICORE_QUALIFIER = r"(?:__aicore__|AICORE|__attribute__\s*\(\s*\(\s*cce_aicore\s*\)\s*\)|\[\s*aicore\s*\])"
 CCU_DECLARATION = re.compile(
-    rf"(?:\b__ccu__|{CCU_ANNOTATE.pattern})(?:\s+{CCU_QUALIFIER})*\s+"
+    rf"(?:\b__ccu__|{CCU_ANNOTATE.pattern})(?:\s+{AICORE_QUALIFIER})*\s+"
     rf"(?:(?:::)?pto::(?:comm::)?)?(CcuEvent|RecordEvent|bool|void)\s+(?P<name>[A-Za-z_]\w*)\s*\("
 )
-AIV_DECLARATION = re.compile(r"\b__global__\s+__aicore__\s+void\s+(?P<name>[A-Za-z_]\w*)\s*\(")
+AIV_DECLARATION = re.compile(rf"\b__global__\s+{AICORE_QUALIFIER}\s+void\s+(?P<name>[A-Za-z_]\w*)\s*\(")
 LINE_MARKER = re.compile(r'^#\s*(?:line\s+)?(\d+)\s+"((?:\\.|[^"\\])*)"')
 GET_CONTEXT = r"(?<![\w:])(?:(?:::)?pto\s*::\s*comm\s*::\s*)?ccu\s*::\s*GetContext\s*\(\s*\)"
 
@@ -1194,19 +1194,26 @@ def extract_explicit_schedule(preprocessed, function):
     return program
 
 
-def mask_cpp_source(source):
+def mask_cpp_source(source, active_lines=None):
     # Preserve offsets while ignoring braces and call-like text in comments and literals.
     quoted_or_comment = r'/\*[\s\S]*?\*/|//[^\n]*|"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\''
-    return re.sub(quoted_or_comment, lambda m: re.sub(r"[^\n]", " ", m.group()), source)
+    scan = re.sub(quoted_or_comment, lambda m: re.sub(r"[^\n]", " ", m.group()), source)
+    if active_lines is None:
+        return scan
+    lines = scan.split("\n")
+    open_parens = 0
+    for i, line in enumerate(lines):
+        if line.lstrip().startswith("#"):
+            open_parens = 0
+        if i + 1 in active_lines or open_parens:
+            open_parens = max(0, open_parens + line.count("(") - line.count(")"))
+        else:
+            lines[i] = " " * len(line)
+    return "\n".join(lines)
 
 
-def function_definitions(scan, declaration, active_lines=None):
+def function_definitions(scan, declaration):
     for entry in declaration.finditer(scan):
-        if active_lines is not None:
-            start_line = scan.count("\n", 0, entry.start()) + 1
-            name_line = scan.count("\n", 0, entry.start("name")) + 1
-            if start_line not in active_lines and name_line not in active_lines:
-                continue
         args_begin = entry.end() - 1
         args_end = _match_span(scan, args_begin, "(", ")")
         body_begin = args_end + 1
@@ -1216,11 +1223,14 @@ def function_definitions(scan, declaration, active_lines=None):
             yield entry["name"], args_begin, args_end, body_begin, _match_span(scan, body_begin, "{", "}")
 
 
-def ccu_definitions(source):
-    cleaned = strip_line_markers(source)
+def ccu_source_scan(source):
     # Replace [[clang::annotate("pto_ccu")]] with an equal-length __ccu__ before masking string literals.
-    cleaned = CCU_ANNOTATE.sub(lambda m: "__ccu__" + " " * (len(m.group()) - len("__ccu__")), cleaned)
-    return function_definitions(mask_cpp_source(cleaned), CCU_DECLARATION)
+    cleaned = CCU_ANNOTATE.sub(lambda m: "__ccu__" + " " * (len(m.group()) - len("__ccu__")), source)
+    return mask_cpp_source(cleaned)
+
+
+def ccu_definitions(source):
+    return function_definitions(ccu_source_scan(strip_line_markers(source)), CCU_DECLARATION)
 
 
 def ccu_call_pattern(functions):
@@ -1228,31 +1238,66 @@ def ccu_call_pattern(functions):
     return rf"(?<![\w:.])(?P<function>{names})\s*\("
 
 
-def discover_explicit_entry(preprocessed, source, functions, caller, active_lines=None):
-    if not functions:
-        # Bisheng can emit each definition more than once. Keep declaration order for the context ABI.
-        functions = list(dict.fromkeys(name for name, *_ in ccu_definitions(preprocessed)))
+def explicit_entries(scan, functions, caller=None):
     call = re.compile(ccu_call_pattern(functions)) if functions else None
-    scan = mask_cpp_source(source)
-    entries = []
-    for name, _, _, begin, end in function_definitions(scan, AIV_DECLARATION, active_lines):
+    for name, _, _, begin, end in function_definitions(scan, AIV_DECLARATION):
         if caller and name != caller:
             continue
         body = scan[begin + 1 : end]
         called = {match["function"] for match in call.finditer(body)} if call else set()
         if called or re.search(GET_CONTEXT, body):
-            entries.append((name, [function for function in functions if function in called]))
+            yield name, [function for function in functions if function in called]
+
+
+def classify_ccu_source(source, companion=None):
+    scan = ccu_source_scan(source)
+    functions = [name for name, *_ in function_definitions(scan, CCU_DECLARATION)]
+    if not functions:
+        return None
+    if companion is not None and any(explicit_entries(mask_cpp_source(companion), functions)):
+        return "SPLIT"
+    return "SINGLE" if any(explicit_entries(scan, functions)) else "SPLIT"
+
+
+def classify_ccu_sources(candidates, target_sources):
+    definitions = {}
+    for path in candidates:
+        text = Path(path).read_text()
+        if next(ccu_definitions(text), None):
+            definitions[path] = text
+    others = {Path(os.path.abspath(path)) for path in target_sources or candidates if path not in definitions}
+    for path, text in definitions.items():
+        stem = Path(os.path.abspath(path)).with_suffix("")
+        companion = stem.with_name(stem.name + "_aiv.cpp")
+        if len(definitions) == len(others) == 1:
+            companion = next(iter(others))
+        peer = companion.read_text() if companion in others else None
+        print(f"{classify_ccu_source(text, peer)}:{path}")
+
+
+def select_explicit_entry(preprocessed, candidates, functions, caller):
+    if not functions:
+        # Bisheng can emit each definition more than once. Keep declaration order for the context ABI.
+        functions = list(dict.fromkeys(name for name, *_ in ccu_definitions(preprocessed)))
+    entries = []
+    for index, (source, active_lines) in enumerate(candidates):
+        scan = mask_cpp_source(source, active_lines)
+        for name, called in explicit_entries(scan, functions, caller):
+            entries.append((name, called, index))
     if not entries:
         raise ExtractError("no AIV entry calls a marked __ccu__ function or binds a P2P context")
     if len(entries) != 1:
-        candidates = ", ".join(name for name, _ in entries)
-        raise ExtractError(f"multiple AIV entries use CCU in one source pair: {candidates}")
+        names = ", ".join(entry[0] for entry in entries)
+        raise ExtractError(f"multiple AIV entries use CCU in one source pair: {names}")
     return entries[0]
 
 
+def discover_explicit_entry(preprocessed, source, functions, caller, active_lines=None):
+    return select_explicit_entry(preprocessed, [(source, active_lines)], functions, caller)[:2]
+
+
 def strip_ccu_definitions(source):
-    cleaned = CCU_ANNOTATE.sub(lambda m: "__ccu__" + " " * (len(m.group()) - len("__ccu__")), source)
-    scan = mask_cpp_source(cleaned)
+    scan = ccu_source_scan(source)
     spans = []
     for entry in CCU_DECLARATION.finditer(scan):
         args_begin = entry.end() - 1
@@ -1275,10 +1320,17 @@ def strip_ccu_definitions(source):
     return "".join(pieces)
 
 
+def paired_outputs(candidates, selected, lowered):
+    (aiv_source, _), (ccu_source, _) = candidates
+    if selected == 0:
+        return lowered, strip_ccu_definitions(ccu_source)
+    return aiv_source, lowered
+
+
 def lower_explicit_calls(source, caller, programs, active_lines=None):
     source = strip_ccu_definitions(source)
-    scan = mask_cpp_source(source)
-    declarations = [entry for entry in function_definitions(scan, AIV_DECLARATION, active_lines) if entry[0] == caller]
+    scan = mask_cpp_source(source, active_lines)
+    declarations = [entry for entry in function_definitions(scan, AIV_DECLARATION) if entry[0] == caller]
     if len(declarations) != 1:
         raise ExtractError(f"expected one AIV definition of {caller}")
     _, args_begin, args_end, body_begin, body_end = declarations[0]
@@ -1647,6 +1699,55 @@ def self_test():
     combined_lowered, _ = lower_explicit_calls(combined, "Combined", [annotated_program])
     if "__ccu__" in combined_lowered or "SubmitCcuProgram(in, out, ptoCcuContext_AllReduce)" not in combined_lowered:
         raise ExtractError("single-file lowering failed to strip __ccu__ or lower call")
+    for qualifier in ("__aicore__", "AICORE", "[aicore]", "__attribute__((cce_aicore))"):
+        variant = combined.replace("__global__ __aicore__", f"__global__ {qualifier}")
+        unrelated = f"__global__ {qualifier} void Unused() {{ /* AllReduce(in, out); */ }}\n"
+        if classify_ccu_source(explicit + unrelated) != "SPLIT":
+            raise ExtractError(f"unrelated {qualifier} kernel masked the separate AIV caller")
+        if classify_ccu_source(variant, unrelated) != "SINGLE":
+            raise ExtractError(f"unrelated source masked the single-file caller with {qualifier}")
+        disabled = f"#if 0\n__global__ {qualifier} void Dead() {{ AllReduce(in, out); }}\n#endif\n"
+        if classify_ccu_source(explicit + "\n" + disabled, aiv) != "SPLIT":
+            raise ExtractError(f"disabled {qualifier} kernel masked the separate AIV caller")
+        if classify_ccu_source(variant) != "SINGLE":
+            raise ExtractError(f"missed single-file caller with {qualifier}")
+        if discover_explicit_entry(annotated, variant, [], None) != ("Combined", ["AllReduce"]):
+            raise ExtractError(f"missed AIV entry with {qualifier}")
+        lowered_variant, _ = lower_explicit_calls(variant, "Combined", [annotated_program])
+        if lowered_variant != combined_lowered.replace("__global__ __aicore__", f"__global__ {qualifier}"):
+            raise ExtractError(f"inconsistent AIV lowering with {qualifier}")
+    if classify_ccu_source(explicit + p2p_only) != "SINGLE":
+        raise ExtractError("missed single-file P2P context binding")
+    dead_call = "__global__ AICORE void Unused() {\n#if ENABLED\nAllReduce(in, out);\n#endif\n}\n"
+    candidates = [(dead_call, {1, 5}), (aiv, None)]
+    if select_explicit_entry(explicit, candidates, [], None)[:2] != ("Compute", ["AllReduce"]):
+        raise ExtractError("inactive call in an active AIV kernel masked the separate caller")
+    conditional = dead_call.replace("AllReduce(in, out);", "AllReduce(disabled);").replace(
+        "#endif", "#else\nAllReduce(in, out);\n#endif"
+    )
+    lowered, _ = lower_explicit_calls(conditional, "Unused", [annotated_program], {1, 5, 7})
+    if "AllReduce(disabled);" not in lowered or "SubmitCcuProgram(in, out, ptoCcuContext_AllReduce)" not in lowered:
+        raise ExtractError("lowering must only rewrite active calls")
+    wrapped = "__global__ AICORE void Wrapped() {\nDROP(AllReduce(unused))\nCHECK_EVENT(\n    AllReduce(in, out)\n);\n}"
+    live = {1, 3, 6}
+    caller, functions = discover_explicit_entry(explicit, wrapped, [], None, live)
+    lowered, _ = lower_explicit_calls(wrapped, caller, [annotated_program], live)
+    if functions != ["AllReduce"] or "CHECK_EVENT(\n    pto::comm::ccu::SubmitCcuProgram(in, out," not in lowered:
+        raise ExtractError("multiline macro argument lost its active CCU call")
+    helper = 'extern "C" int companion_probe() { return 42; }\n'
+    inactive = helper + dead_call
+    if classify_ccu_source(combined, inactive) != "SPLIT":
+        raise ExtractError("conditional companion was not retained")
+    pair = [(inactive, {1, 2, 6}), (combined, None)]
+    _, _, selected = select_explicit_entry(explicit, pair, [], None)
+    if paired_outputs(pair, selected, combined_lowered) != (inactive, combined_lowered):
+        raise ExtractError("lowering dropped or duplicated the companion's helper")
+    pair = [(aiv, None), (helper + explicit, None)]
+    _, _, selected = select_explicit_entry(explicit, pair, [], None)
+    lowered_aiv, _ = lower_explicit_calls(aiv, "Compute", [annotated_program])
+    outputs = paired_outputs(pair, selected, lowered_aiv)
+    if outputs != (lowered_aiv, helper + strip_ccu_definitions(explicit)):
+        raise ExtractError("lowering dropped or duplicated the CCU source's helper")
     colliding = "namespace unrelated { void AllReduce(int x) { (void)x; } }\n" + explicit
     if extract_explicit_schedule(colliding, "AllReduce") != annotated_program:
         raise ExtractError("unrelated same-named function collided with __ccu__ body extraction")
@@ -1688,8 +1789,9 @@ def main():
     parser.add_argument(
         "--classify-ccu-sources",
         nargs="+",
-        help="Print SINGLE:<path> or SPLIT:<path> for sources defining an explicit CCU function",
+        help="Print SINGLE or SPLIT followed by the path of each explicit CCU source",
     )
+    parser.add_argument("--target-sources", nargs="+", default=[], help="Regular C++ sources in this CMake target")
     parser.add_argument("--compiler")
     parser.add_argument("--source")
     parser.add_argument("--args-file")
@@ -1697,6 +1799,7 @@ def main():
     parser.add_argument("--explicit-ccu", action="store_true")
     parser.add_argument("--aiv-source")
     parser.add_argument("--aiv-output")
+    parser.add_argument("--ccu-output", help="Separate translation unit for a CCU source that may also be the caller")
     parser.add_argument("--aiv-function")
     parser.add_argument("--function", action="append", help="CCU function to extract; repeat for explicit entries")
     parser.add_argument("--output")
@@ -1716,11 +1819,7 @@ def main():
                 print(source)
         return 0
     if args.classify_ccu_sources:
-        for source in args.classify_ccu_sources:
-            text = Path(source).read_text()
-            if next(ccu_definitions(text), None) is not None:
-                has_aiv = next(function_definitions(mask_cpp_source(text), AIV_DECLARATION), None) is not None
-                print(f"{'SINGLE' if has_aiv else 'SPLIT'}:{source}")
+        classify_ccu_sources(args.classify_ccu_sources, args.target_sources)
         return 0
     if args.verify:
         nodes = parse_header(Path(args.verify).read_text())
@@ -1733,6 +1832,8 @@ def main():
         parser.error("--output is required; the implicit extractor requires exactly one --function")
     if args.explicit_ccu and not (args.aiv_source and args.aiv_output):
         parser.error("explicit CCU requires --aiv-source and --aiv-output")
+    if args.ccu_output and not (args.explicit_ccu and args.source and args.compiler and args.args_file):
+        parser.error("--ccu-output requires explicit CCU with compiler preprocessing")
     if args.explicit_ccu and args.aiv_function and not re.fullmatch(r"[A-Za-z_]\w*", args.aiv_function):
         parser.error("--aiv-function must be a C++ identifier")
     Path(args.output).parent.mkdir(parents=True, exist_ok=True)
@@ -1751,8 +1852,10 @@ def main():
     if args.explicit_ccu:
         source = Path(args.aiv_source).read_text()
         active_lines = None
+        same_file = args.source and os.path.realpath(args.source) == os.path.realpath(args.aiv_source)
+        if args.ccu_output and (same_file or args.aiv_function):
+            parser.error("--ccu-output requires two sources and automatic caller discovery")
         if args.compiler and args.args_file:
-            same_file = args.source and os.path.realpath(args.source) == os.path.realpath(args.aiv_source)
             if same_file:
                 aiv_text = text
             else:
@@ -1761,13 +1864,22 @@ def main():
             active_lines = active_source_lines(aiv_text, args.aiv_source, out_dir)
         caller = args.aiv_function
         if not caller or (not functions and text):
-            caller, inferred = discover_explicit_entry(text, source, functions, caller, active_lines)
+            candidates = [(source, active_lines)]
+            if active_lines is not None and args.source and not same_file and not caller:
+                ccu_lines = active_source_lines(text, args.source, out_dir)
+                candidates.append((Path(args.source).read_text(), ccu_lines))
+            caller, inferred, selected = select_explicit_entry(text, candidates, functions, caller)
+            source, active_lines = candidates[selected]
             functions = functions or inferred
         names = [cpp_function_name(function) for function in functions]
         if len(set(names)) != len(names) or any(not re.fullmatch(r"[A-Za-z_]\w*", f) for f in functions):
             parser.error("explicit functions must be distinct C++ identifiers with distinct generated names")
         programs = [extract_explicit_schedule(text, function) for function in functions]
         lowered, has_p2p = lower_explicit_calls(source, caller, programs, active_lines)
+        if args.ccu_output:
+            lowered, ccu_source = paired_outputs(candidates, selected, lowered)
+            Path(args.ccu_output).parent.mkdir(parents=True, exist_ok=True)
+            Path(args.ccu_output).write_text(ccu_source)
         Path(args.output).write_text(render_explicit_programs(programs, caller, has_p2p))
         Path(args.aiv_output).write_text(lowered)
         if args.depfile:

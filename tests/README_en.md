@@ -13,6 +13,8 @@ Common test entry points:
 - Full CPU Simulator run: `python3 tests/run_cpu.py --clean --verbose`
 - GEMM demo: `python3 tests/run_cpu.py --demo gemm --verbose`
 - Flash Attention demo: `python3 tests/run_cpu.py --demo flash_attn --verbose`
+- MLA attention demo: `python3 tests/run_cpu.py --demo mla --verbose`
+- All CPU demos: `python3 tests/run_cpu.py --demo all --verbose` (the registry in `tests/run_cpu.py` is the source of truth)
 - Single ST testcase: `python3 tests/script/run_st.py -r [sim|npu] -v [a3|a5] -t [TEST_CASE] -g [GTEST_FILTER_CASE]`
 - One-click scripts: `./tests/run_st.sh --a3 --sim --all` (see note below), `./tests/run_cpu_tests.sh`
 

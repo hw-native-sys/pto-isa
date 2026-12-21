@@ -150,6 +150,10 @@ inline void EmitCcuP2pRoutedRequests(
         // A preceding SQE can consume the kick. Read the FIFO before waiting.
         RequireCcuSuccess(accu::Load(published, negPublished), "CCU P2P load published sequence");
         remaining = consumed + negPublished;
+        CCU_IF(remaining == uint64_t{0})
+        {
+            RequireCcuSuccess(accu::EventWait(entry, CCU_GATE_MASK), "CCU P2P wait for submission");
+        }
         CCU_WHILE(remaining != uint64_t{0})
         {
             requestAddr = request;
@@ -173,10 +177,6 @@ inline void EmitCcuP2pRoutedRequests(
             }
             consumed = consumed + one;
             remaining = consumed + negPublished;
-        }
-        CCU_IF(op != static_cast<uint64_t>(CcuP2pOp::Stop))
-        {
-            RequireCcuSuccess(accu::EventWait(entry, CCU_GATE_MASK), "CCU P2P wait for submission");
         }
     }
     CCU_WHILE(op != static_cast<uint64_t>(CcuP2pOp::Stop));

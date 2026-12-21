@@ -28,6 +28,7 @@ See LICENSE in the root of the software repository for the full text of the Lice
 #include "pto/comm/async/urma/urma_types.hpp"
 #include "pto/comm/async/urma/urma_hccl_defs.hpp"
 #include "pto/comm/async/urma/urma_workspace_routes.hpp"
+#include "pto/comm/async/urma/urma_shared_jfc_resources.hpp"
 #include "pto/comm/logger/host_log.hpp"
 
 namespace pto {
@@ -41,7 +42,7 @@ public:
 
     void Configure(
         HcclComm comm, uint32_t rankId, uint32_t rankCount, UrmaLayout layout, uint32_t sqDepth,
-        const char* sharedTagPrefix, HcclMemHandle* memHandles)
+        const char* sharedTagPrefix, HcclMemHandle* memHandles, bool shareCq = false)
     {
         comm_ = comm;
         rankId_ = rankId;
@@ -50,6 +51,7 @@ public:
         sqDepth_ = sqDepth;
         sharedTagPrefix_ = (sharedTagPrefix != nullptr) ? sharedTagPrefix : kDefaultSharedTagPrefix;
         memHandles_ = memHandles;
+        shareCq_ = shareCq ? 1U : 0U;
         routes_.Configure(comm_, rankId_, rankCount_);
     }
 
@@ -80,12 +82,80 @@ public:
     uint32_t ChannelsPerJetty() const { return channelsPerJetty_; }
     const std::vector<ChannelHandle>& ChannelHandles() const { return channelHandles_; }
 
-    bool BuildChannels() { return IsPerPeer() ? BuildChannelsPerPeer() : BuildChannelsSharedPoolOnRails(); }
+    bool IsSharedCq() const { return shareCq_ != 0U; }
+    uint32_t GetSqDepth() const { return sqDepth_; }
+
+    bool BuildChannels(
+        void* symmetric = nullptr, uint64_t symmetricBytes = 0U, void* notify = nullptr, uint64_t notifyBytes = 0U,
+        bool localPrepared = true)
+    {
+        if (shareCq_) {
+            return BuildSharedJfcResources(symmetric, symmetricBytes, notify, notifyBytes, localPrepared);
+        }
+        return localPrepared && (IsPerPeer() ? BuildChannelsPerPeer() : BuildChannelsSharedPoolOnRails());
+    }
+
+    bool ExtractSharedResources(
+        std::vector<UrmaWQCtx>& wq, std::vector<UrmaCqCtx>& cq, std::vector<UrmaMemInfo>& memory,
+        std::vector<uint8_t>& eids) const
+    {
+        return shareCq_ && sharedCommResources_.ExtractResources(wq, cq, memory, eids);
+    }
+
+    bool CompleteSharedInitialization(bool published)
+    {
+        return shareCq_ ? sharedCommResources_.CompleteInitialization(published) : published;
+    }
+
+    bool TryFinalize() { return !shareCq_ || sharedCommResources_.TryFinalize(); }
 
 private:
     using PeerLink = UrmaWorkspaceRoutes::PeerLink;
     using PeerRouteChoice = UrmaWorkspaceRoutes::PeerRouteChoice;
     using UrmaPeerRoute = UrmaWorkspaceRoutes::UrmaPeerRoute;
+
+    bool BuildSharedJfcResources(
+        void* symmetric, uint64_t symmetricBytes, void* notify, uint64_t notifyBytes, bool localPrepared)
+    {
+        std::vector<PeerLink> links;
+        bool routesValid = localPrepared;
+        try {
+            if (routesValid && IsPerPeer()) {
+                routesValid = CollectPerPeerLinks(links);
+            } else if (routesValid) {
+                std::vector<uint32_t> placement;
+                routesValid = PrepareSharedPoolPlacement(placement);
+                if (routesValid) {
+                    std::vector<bool> collected(routes_.RailCount(), false);
+                    for (uint32_t rail : placement) {
+                        if (collected[rail]) {
+                            continue;
+                        }
+                        collected[rail] = true;
+                        const auto& selected = routes_.RailLinks(rail);
+                        links.insert(links.end(), selected.begin(), selected.end());
+                    }
+                }
+            }
+        } catch (const std::exception& error) {
+            PTO_HOST_LOG_ERROR("URMA", "shared JFC resource route preparation failed: " << error.what());
+            routesValid = false;
+        }
+        UrmaSharedJfcResources::Parameters parameters{};
+        parameters.comm = comm_;
+        parameters.rank = rankId_;
+        parameters.ranks = rankCount_;
+        parameters.layout = layout_;
+        parameters.aivCount = aivCount_;
+        parameters.jettiesPerCore = jettiesPerCore_;
+        parameters.rowsPerPeer = IsPerPeer() ? rowsPerPeer_ : JettyCount();
+        parameters.sqDepth = sqDepth_;
+        parameters.symmetric = symmetric;
+        parameters.symmetricBytes = symmetricBytes;
+        parameters.notify = notify;
+        parameters.notifyBytes = notifyBytes;
+        return sharedCommResources_.Build(parameters, links, routesValid);
+    }
 
     void FillChannelDesc(HcclChannelDesc& desc, const PeerLink& link)
     {
@@ -109,20 +179,20 @@ private:
         (void)memcpy_s(desc.raws, sizeof(desc.raws), &depth, sizeof(depth));
     }
 
-    bool BuildChannelsPerPeer()
+    bool CollectPerPeerLinks(std::vector<PeerLink>& links)
     {
+        links.clear();
         UrmaPeerRoute route = UrmaPeerRoute::Direct;
         if (!routes_.ResolvePeerRoute(route)) {
             return false;
         }
-        std::vector<HcclChannelDesc> descs;
-        descs.reserve(static_cast<size_t>(rankCount_ - 1) * rowsPerPeer_);
+        links.reserve(static_cast<size_t>(rankCount_ - 1) * rowsPerPeer_);
         for (uint32_t peer = 0; peer < rankCount_; ++peer) {
             if (peer == rankId_) {
                 continue;
             }
             std::vector<PeerRouteChoice> choices;
-            if (!routes_.PeerRouteChoices(route, peer, choices)) {
+            if (!routes_.PeerRouteChoices(route, peer, choices) || choices.empty()) {
                 if (route == UrmaPeerRoute::Direct) {
                     PTO_HOST_LOG_ERROR(
                         "URMA",
@@ -133,10 +203,45 @@ private:
                 return false;
             }
             for (uint32_t queue = 0; queue < rowsPerPeer_; ++queue) {
-                HcclChannelDesc desc{};
-                FillChannelDesc(desc, choices[queue % choices.size()].link);
-                descs.push_back(desc);
+                links.push_back(choices[queue % choices.size()].link);
             }
+        }
+        return true;
+    }
+
+    bool PrepareSharedPoolPlacement(std::vector<uint32_t>& placement)
+    {
+        if (!routes_.HasRailPlan() && !routes_.BuildRailPlan(shareCq_)) {
+            return false;
+        }
+        placement = QueueInstanceRailPlacement();
+        if (placement.size() != JettyCount()) {
+            PTO_HOST_LOG_ERROR(
+                "URMA",
+                "cannot place " << JettyCount() << " shared queue instances on " << routes_.RailCount() << " rails");
+            return false;
+        }
+        for (uint32_t rail : placement) {
+            if (rail >= routes_.RailCount()) {
+                PTO_HOST_LOG_ERROR("URMA", "queue placement refers to an invalid rail " << rail);
+                return false;
+            }
+        }
+        return true;
+    }
+
+    bool BuildChannelsPerPeer()
+    {
+        std::vector<PeerLink> links;
+        if (!CollectPerPeerLinks(links)) {
+            return false;
+        }
+        std::vector<HcclChannelDesc> descs;
+        descs.reserve(links.size());
+        for (const PeerLink& link : links) {
+            HcclChannelDesc desc{};
+            FillChannelDesc(desc, link);
+            descs.push_back(desc);
         }
         channelHandles_.resize(descs.size());
         HcclResult rc = HcclChannelAcquire(
@@ -171,11 +276,8 @@ private:
 
     bool AcquireJettiesOnPlan()
     {
-        const std::vector<uint32_t> railByQueueInstance = QueueInstanceRailPlacement();
-        if (railByQueueInstance.size() != JettyCount()) {
-            PTO_HOST_LOG_ERROR(
-                "URMA",
-                "cannot place " << JettyCount() << " shared queue instances on " << routes_.RailCount() << " rails");
+        std::vector<uint32_t> railByQueueInstance;
+        if (!PrepareSharedPoolPlacement(railByQueueInstance)) {
             return false;
         }
         channelsPerJetty_ = static_cast<uint32_t>(routes_.SharedPeerOrder().size());
@@ -253,18 +355,20 @@ private:
     uint32_t JettyCount() const { return IsPerPeer() ? rankCount_ * rowsPerPeer_ : aivCount_ * jettiesPerCore_; }
 
     HcclComm comm_{nullptr};
+    HcclMemHandle* memHandles_{nullptr};
+    std::string sharedTagPrefix_{kDefaultSharedTagPrefix};
+    UrmaWorkspaceRoutes routes_;
+    std::vector<ChannelHandle> channelHandles_;
+    UrmaSharedJfcResources sharedCommResources_;
     uint32_t rankId_{0};
     uint32_t rankCount_{0};
-    HcclMemHandle* memHandles_{nullptr};
     UrmaLayout layout_{UrmaLayout::PER_PEER};
     uint32_t aivCount_{0};
     uint32_t jettiesPerCore_{1};
     uint32_t rowsPerPeer_{1};
     uint32_t sqDepth_{0};
-    std::string sharedTagPrefix_{kDefaultSharedTagPrefix};
     uint32_t channelsPerJetty_{0};
-    UrmaWorkspaceRoutes routes_;
-    std::vector<ChannelHandle> channelHandles_;
+    uint8_t shareCq_{0U};
 };
 
 } // namespace urma

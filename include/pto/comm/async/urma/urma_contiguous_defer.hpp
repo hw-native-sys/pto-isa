@@ -91,14 +91,14 @@ AICORE inline AsyncEvent MakeUrmaBatchCompletionEvent(const AsyncSession& sessio
         __gm__ const UrmaWQCtx* wq = GetWqContextAt(session, peer, jettyIdx);
         const uint32_t stagedBb = runtimeCtx.stagedWqesPerJetty[slotIdx];
         const uint32_t stagedCqe = runtimeCtx.stagedCqePerJetty[slotIdx];
-        const uint32_t targetCqe = wq->submittedWqeCount + stagedCqe;
-        const uint32_t completedCqe = GetCqContextAt(session, peer, jettyIdx)->completedCqe;
+        const uint32_t targetCqe = GetUrmaSubmittedCqeSequence(wq, session) + stagedCqe;
+        const uint32_t completedCqe = GetUrmaCompletedCqeSequence(wq, GetCqContextAt(session, peer, jettyIdx), session);
         uint32_t beginCqe = UpdateUrmaBatchBeginCqe(runtimeCtx.batchBeginCqePerJetty[slotIdx], completedCqe);
         if (lastCqeOnly && targetCqe != beginCqe) {
             beginCqe = targetCqe - 1U;
         }
         if (targetCqe != beginCqe) {
-            SetUrmaEventSlot(event, slotIdx, wq->bbProducer + stagedBb, beginCqe, targetCqe);
+            SetUrmaEventSlot(event, slotIdx, GetUrmaPostedBb(wq, session) + stagedBb, beginCqe, targetCqe);
         }
     }
     FinishUrmaEvent(event, session, peer);
@@ -128,9 +128,10 @@ AICORE inline bool PrepareUrmaBatchWqes(
             return false;
         }
 
-        const uint32_t producer = wq->bbProducer + stagedBb;
+        const uint32_t producer = GetUrmaPostedBb(wq, session) + stagedBb;
         if (!EnsureUrmaRingRoom(
-                session, peer, jetty, wq, cq, {producer, wq->submittedWqeCount + stagedCqe, reqBb, reqCqe})) {
+                session, peer, jetty, wq, cq,
+                {producer, GetUrmaSubmittedCqeSequence(wq, session) + stagedCqe, reqBb, reqCqe})) {
             return false;
         }
         producerPerJetty[slot] = producer;
@@ -163,7 +164,7 @@ AICORE inline void FillUrmaBatchWqes(
         ++producerPerJetty[slot];
         const uint8_t bit = static_cast<uint8_t>(1U << slot);
         if ((runtimeCtx.batchActiveSlotMask & bit) == 0U) {
-            runtimeCtx.batchBeginCqePerJetty[slot] = wq->submittedWqeCount;
+            runtimeCtx.batchBeginCqePerJetty[slot] = GetUrmaSubmittedCqeSequence(wq, session);
         }
         runtimeCtx.stagedWqesPerJetty[slot] += 1U;
         if ((flags & kUrmaSqeFlagCqe) != 0U) {
@@ -205,10 +206,10 @@ AICORE __attribute__((noinline)) inline bool InitSingleJettyDeferArena(const Asy
     if (wq->wqeShiftSize != kUrmaWqebbShift || cq->cqConsumer != UrmaCqConsumer::AivSelf) {
         return false;
     }
-    const uint32_t head = wq->bbProducer;
-    const uint32_t submitted = wq->submittedWqeCount;
-    const uint32_t usedBb = head - wq->completedBb;
-    const uint32_t usedCqe = submitted - cq->completedCqe;
+    const uint32_t head = GetUrmaPostedBb(wq, session);
+    const uint32_t submitted = GetUrmaSubmittedCqeSequence(wq, session);
+    const uint32_t usedBb = head - GetUrmaCompletedBb(wq, session);
+    const uint32_t usedCqe = submitted - GetUrmaCompletedCqeSequence(wq, cq, session);
     if (usedBb >= wq->depth || usedCqe >= cq->depth) {
         return false;
     }
@@ -302,7 +303,7 @@ SelectSingleJettyDeferHead(const AsyncSession& session, uint32_t peer, uint32_t 
     if (stagedBbCount == 0U && staging.sqBaseAddr != 0U) {
         return staging.firstHead;
     }
-    return GetWqContextAt(session, peer, jettyIdx)->bbProducer + stagedBbCount;
+    return GetUrmaPostedBb(GetWqContextAt(session, peer, jettyIdx), session) + stagedBbCount;
 }
 
 AICORE PTO_INLINE AsyncEvent MakeSingleJettyDeferEvent(
@@ -314,10 +315,16 @@ AICORE PTO_INLINE AsyncEvent MakeSingleJettyDeferEvent(
     }
     AsyncEvent event(0U, DmaEngine::URMA);
     const uint32_t targetCqe = runtimeCtx.batchUbFirstCqe + nextStagedCqe;
-    const uint32_t beginCqe =
+    const uint32_t completedCqe =
         policy == UrmaCqePolicy::Final ?
-            (targetCqe - 1U) :
-            UpdateUrmaBatchBeginCqe(runtimeCtx.batchBeginCqePerJetty[0], *runtimeCtx.batchUbCompletedCqe);
+            0U :
+            (UsesUrmaSharedJfc(session) ? GetUrmaCompletedCqeSequence(
+                                              GetWqContextAt(session, peer, session.qpIdxBase),
+                                              GetCqContextAt(session, peer, session.qpIdxBase), session) :
+                                          *runtimeCtx.batchUbCompletedCqe);
+    const uint32_t beginCqe = policy == UrmaCqePolicy::Final ?
+                                  (targetCqe - 1U) :
+                                  UpdateUrmaBatchBeginCqe(runtimeCtx.batchBeginCqePerJetty[0], completedCqe);
     SetUrmaEventSlot(event, 0U, head + 1U, beginCqe, targetCqe);
     FinishUrmaEvent(event, session, peer);
     return event;

@@ -11,6 +11,8 @@ See LICENSE in the root of the software repository for the full text of the Lice
 #ifndef TPUT_ASYNC_URMA_BATCH_KERNEL_H
 #define TPUT_ASYNC_URMA_BATCH_KERNEL_H
 
+#include <cstdint>
+
 bool RunTPutAsyncUrmaBatchBasic(int nRanks, int nDevices, int firstRankId, int firstDeviceId, bool sharedPool);
 bool RunTPutAsyncUrmaBatchDocExample(int nRanks, int nDevices, int firstRankId, int firstDeviceId);
 bool RunTPutAsyncUrmaBatchPolicySuite(int nRanks, int nDevices, int firstRankId, int firstDeviceId);
@@ -18,5 +20,7 @@ bool RunTPutAsyncUrmaLargeMultiWqe(int nRanks, int nDevices, int firstRankId, in
 bool RunTPutAsyncUrmaBatchConsume(
     int nRanks, int nDevices, int firstRankId, int firstDeviceId, bool sharedPool, bool oldNotifyPrefix = false);
 bool RunTPutAsyncUrmaBatchMultiJetty(int nRanks, int nDevices, int firstRankId, int firstDeviceId);
+bool RunTPutAsyncUrmaBatchSharedCq(
+    int nRanks, int nDevices, int firstRankId, int firstDeviceId, uint32_t aivCount, uint32_t jettiesPerCore);
 
 #endif // TPUT_ASYNC_URMA_BATCH_KERNEL_H

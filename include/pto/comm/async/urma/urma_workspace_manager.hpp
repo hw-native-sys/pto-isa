@@ -33,9 +33,9 @@ namespace comm {
 namespace urma {
 
 // ============================================================================
-// UrmaWorkspaceManager: HCCL-based URMA workspace initialization.
+// UrmaWorkspaceManager: URMA workspace initialization.
 //
-// Uses HCCL public APIs for connection establishment (HcclCommMemReg,
+// The default backend uses HCCL public APIs (HcclCommMemReg,
 // HcclRankGraphGetLinks, HcclChannelAcquire), then reads ChannelEntity from
 // device/host and fills UrmaInfo for AIV-side urma_async_intrin.hpp.
 // Flow:
@@ -45,6 +45,9 @@ namespace urma {
 //      (requires CANN with ConvertAivChannelHandlesToDevicePtrs in HcclChannelAcquire)
 //   4. Read back ChannelEntity + sub-structures from device
 //   5. Convert to UrmaInfo format and copy to device
+// Shared-CQ mode uses HCCP resources and shared completion metadata;
+// layout publication and resource ownership stay here. HCCL memory handles
+// belong to the default channel path; shared resources use process tokens.
 // ============================================================================
 class UrmaWorkspaceManager {
 public:
@@ -65,57 +68,104 @@ public:
         return detail::QueryWorkspaceSize(rankCount, bytes, layout, aivCount, jettiesPerCore);
     }
 
+    static aclError GetWorkspaceSize(
+        uint32_t rankCount, uint64_t* bytes, UrmaLayout layout, uint32_t aivCount, uint32_t jettiesPerCore,
+        bool shareCq)
+    {
+        return detail::QueryWorkspaceSize(rankCount, bytes, layout, aivCount, jettiesPerCore, shareCq);
+    }
+
     bool Init(
         HcclComm comm, uint32_t rankId, uint32_t rankCount, void* symmetricAddr, uint64_t symmetricSize,
         void* workspaceAddr, uint64_t workspaceSize, UrmaLayout layout = UrmaLayout::PER_PEER,
         uint32_t aivCount = kUrmaAutoAivCount, uint32_t jettiesPerCore = 1, uint32_t sqDepth = 0,
         const char* sharedTagPrefix = kDefaultSharedTagPrefix, UrmaCqConsumer cqConsumer = UrmaCqConsumer::AivSelf)
     {
+        return Init(
+            comm, rankId, rankCount, symmetricAddr, symmetricSize, workspaceAddr, workspaceSize, layout, aivCount,
+            jettiesPerCore, sqDepth, sharedTagPrefix, false, cqConsumer);
+    }
+
+    bool Init(
+        HcclComm comm, uint32_t rankId, uint32_t rankCount, void* symmetricAddr, uint64_t symmetricSize,
+        void* workspaceAddr, uint64_t workspaceSize, UrmaLayout layout, uint32_t aivCount, uint32_t jettiesPerCore,
+        uint32_t sqDepth, const char* sharedTagPrefix, bool shareCq,
+        UrmaCqConsumer cqConsumer = UrmaCqConsumer::AivSelf)
+    {
         if (initialized_) {
-            return memory_.IsBoundTo(workspaceAddr, workspaceSize);
+            return channels_.IsSharedCq() == shareCq && memory_.IsBoundTo(workspaceAddr, workspaceSize) &&
+                   (!shareCq ||
+                    (cqConsumer == UrmaCqConsumer::AivSelf && sqDepth == channels_.GetSqDepth() &&
+                     memory_.IsConfiguredFor(
+                         comm, rankId, rankCount, symmetricAddr, symmetricSize, layout, aivCount, jettiesPerCore)));
         }
-        if (!ValidateInitParams(rankId, rankCount, symmetricAddr, symmetricSize)) {
+        if (initStarted_ && (shareCq || channels_.IsSharedCq() != shareCq)) {
+            PTO_HOST_LOG_ERROR("URMA", "Finalize the previous URMA initialization before retrying or changing CQ mode");
             return false;
         }
-
+        const bool validConsumer = ValidateCqConsumer(shareCq, cqConsumer);
+        const bool validParams = ValidateInitParams(rankId, rankCount, symmetricAddr, symmetricSize) && validConsumer;
+        if (!validParams && !shareCq) {
+            return false;
+        }
+        initStarted_ = 1U;
         memory_.Configure(comm, rankId, rankCount, symmetricAddr, symmetricSize, layout);
-        channels_.Configure(comm, rankId, rankCount, layout, sqDepth, sharedTagPrefix, memory_.MemHandles());
-
-        if (layout == UrmaLayout::SHARED_POOL && !channels_.Routes().BuildRailPlan()) {
+        channels_.Configure(comm, rankId, rankCount, layout, sqDepth, sharedTagPrefix, memory_.MemHandles(), shareCq);
+        bool prepared = validParams;
+        try {
+            if (prepared && layout == UrmaLayout::SHARED_POOL) {
+                prepared = channels_.Routes().BuildRailPlan(shareCq);
+            }
+            if (prepared) {
+                prepared = memory_.BindWorkspace(channels_, aivCount, jettiesPerCore, workspaceAddr, workspaceSize) &&
+                           memory_.AllocateNotifyPool() && (shareCq || memory_.RegisterMemory());
+            }
+        } catch (...) {
+            if (!shareCq) {
+                throw;
+            }
+            prepared = false;
+            PTO_HOST_LOG_ERROR(
+                "URMA", "shared JFC resource preparation failed; participate in initialization agreement");
+        }
+        if (!prepared && !shareCq) {
             return false;
         }
-
-        if (!memory_.BindWorkspace(channels_, aivCount, jettiesPerCore, workspaceAddr, workspaceSize)) {
+        if (!channels_.BuildChannels(
+                symmetricAddr, symmetricSize, memory_.GetNotifyPoolAddr(), memory_.GetNotifyPoolSize(), prepared)) {
             return false;
         }
-
-        if (!memory_.AllocateNotifyPool()) {
+        if (!PublishWorkspace(cqConsumer, shareCq)) {
             return false;
         }
-        if (!memory_.RegisterMemory()) {
-            return false;
-        }
-        if (!channels_.BuildChannels()) {
-            return false;
-        }
-        if (!memory_.ExtractAndFillUrmaInfo(channels_, peerBaseAddrs_, cqConsumer)) {
-            return false;
-        }
-
         initialized_ = true;
         return true;
     }
 
-    // The owning communication context must stop kernels, drain QPs, and
-    // destroy HCCL communication resources before calling Finalize() and releasing the external workspace.
+    // Call only after every kernel, transfer and peer access has completed.
+    // Local teardown waits for pending initialization operations and performs
+    // no new collective. Errors are reported after attempting each release.
     void Finalize()
     {
+        if (channels_.IsSharedCq()) {
+            try {
+                if (initialized_ && !memory_.CheckSharedQuiescent()) {
+                    PTO_HOST_LOG_ERROR("URMA", "shared workspace was not quiescent at Finalize");
+                }
+            } catch (...) {
+                PTO_HOST_LOG_ERROR("URMA", "cannot inspect shared workspace before Finalize");
+            }
+            if (!channels_.TryFinalize()) {
+                PTO_HOST_LOG_ERROR("URMA", "shared-CQ Finalize reported cleanup errors");
+            }
+        }
         memory_.ClearWorkspaceViews();
         channels_.ClearChannelHandles();
         peerBaseAddrs_.clear();
         channels_.FinalizeRoutes();
         memory_.ResetQueueRows();
         initialized_ = false;
+        initStarted_ = 0U;
     }
 
     void* GetWorkspaceAddr() const { return memory_.GetWorkspaceAddr(); }
@@ -144,6 +194,29 @@ public:
     }
 
 private:
+    static bool ValidateCqConsumer(bool shareCq, UrmaCqConsumer cqConsumer)
+    {
+        const bool validConsumer = !shareCq || cqConsumer == UrmaCqConsumer::AivSelf;
+        if (!validConsumer) {
+            PTO_HOST_LOG_ERROR("URMA", "shared JFC requires AIV-side CQ consumption");
+        }
+        return validConsumer;
+    }
+
+    bool PublishWorkspace(UrmaCqConsumer cqConsumer, bool shareCq)
+    {
+        bool published = false;
+        try {
+            published = memory_.ExtractAndFillUrmaInfo(channels_, peerBaseAddrs_, cqConsumer);
+        } catch (...) {
+            if (!shareCq) {
+                throw;
+            }
+            PTO_HOST_LOG_ERROR("URMA", "shared workspace publication failed; participate in initialization agreement");
+        }
+        return channels_.CompleteSharedInitialization(published);
+    }
+
     static bool ValidateInitParams(uint32_t rankId, uint32_t rankCount, void* symmetricAddr, uint64_t symmetricSize)
     {
         if (rankCount < kUrmaMinCommunicatorRanks || rankId >= rankCount) {
@@ -166,6 +239,7 @@ private:
     std::vector<uint64_t> peerBaseAddrs_;
 
     uint8_t initialized_{0};
+    uint8_t initStarted_{0U};
 };
 
 } // namespace urma

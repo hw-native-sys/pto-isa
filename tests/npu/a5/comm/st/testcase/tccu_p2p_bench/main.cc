@@ -32,7 +32,6 @@ TEST_F(CcuP2pBench, DISABLED_QueueBenchmark)
     if (ranks != 2) {
         GTEST_SKIP() << "Two MPI ranks are required";
     }
-    ASSERT_TRUE(device.AcquireChannels());
     queue_bench::Run(device, rank, std::getenv("PTO_CCU_QUEUE_BENCH_SMOKE") != nullptr);
 }
 

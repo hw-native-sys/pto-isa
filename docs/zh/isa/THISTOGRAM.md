@@ -14,6 +14,10 @@
 
 > **实现状态**：THISTOGRAM已在Ascend 950PR/Ascend 950DT、Kirin9030后端及CPU仿真（`__CPU_SIM`）上提供C++内建实现，并已登记到虚拟ISA索引（`PTOISA`、`isa/README`、`manifest.yaml`、指令族矩阵 `appendix-d` 及mkdocs导航）。仅Ascend 950PR/Ascend 950DT / Kirin9030 / CPU仿真可用（Atlas A2/A3 训练系列产品/Atlas A2/A3 推理系列产品不支持）；尚无公开字节码编码。
 
+## 指令示意图
+
+![THISTOGRAM tile operation](../../figures/isa/THISTOGRAM.svg)
+
 ## 简介
 
 按源Tile元素的某个**字节**统计直方图（每个字节取值0–255的出现次数），并可按“已处理的高位字节等于给定索引”做级联过滤。它是**基数排序（radix sort）的字节桶计数原语**：第一趟对最高有效字节（MSB）计数；后续各趟对更低字节计数，但仅统计高位字节与上一趟桶索引匹配的元素，从而得到当前基数位在前缀桶内的分布。

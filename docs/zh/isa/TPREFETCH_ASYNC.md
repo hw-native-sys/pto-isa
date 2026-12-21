@@ -13,13 +13,17 @@
 <!-- end id3 -->
 
 
+## 指令示意图
+
+![TPREFETCH_ASYNC tile operation](../../figures/isa/TPREFETCH_ASYNC.svg)
+
 ## 简介
 
 `TPREFETCH_ASYNC` 通过 SDMA CMO（Cache Maintenance Operation, opcode=6）将 Global Memory (GM/HBM) 中的数据异步预取到 NPU L2 Cache。与将数据搬入 UB 的 `TPREFETCH` 不同，`TPREFETCH_ASYNC` 只将数据预热到 L2 Cache，不占用数据对应的 UB 空间，后续依赖的 `TLOAD` 可以从 L2 命中。
 
 该指令是面向计算侧的内存访问/缓存提示接口。虽然内部使用 SDMA CMO 路径，公开 API 仍位于 `pto` 命名空间中。
 
-## 数据流
+## 操作语义
 
 ```text
 GM / HBM  --(SDMA CMO prefetch)-->  L2 Cache
@@ -27,7 +31,7 @@ GM / HBM  --(SDMA CMO prefetch)-->  L2 Cache
                                          +-- 后续 TLOAD 命中 L2
 ```
 
-## C++ 内建接口
+## C++内建接口
 
 声明于 `include/pto/common/pto_instr.hpp`：
 > 公共包含头为 `<pto/pto-inst.hpp>`，内部声明位于 `pto/common/pto_instr.hpp`。
@@ -36,7 +40,7 @@ GM / HBM  --(SDMA CMO prefetch)-->  L2 Cache
 namespace pto {
 
 template <typename GlobalData, typename... WaitEvents>
-PTO_INST comm::AsyncEvent TPREFETCH_ASYNC(GlobalData &src, PrefetchAsyncContext &ctx,
+PTO_INST comm::AsyncEvent TPREFETCH_ASYNC(GlobalData &srcGlobalData, PrefetchAsyncContext &ctx,
                                           WaitEvents &... events);
 
 } // namespace pto

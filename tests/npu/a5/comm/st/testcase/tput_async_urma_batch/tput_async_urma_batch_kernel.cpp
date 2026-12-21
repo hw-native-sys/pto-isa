@@ -42,6 +42,9 @@ constexpr uint32_t kLargeTransferElements = static_cast<uint32_t>(kLargeTransfer
 constexpr int32_t kConsumeAdd = 100;
 constexpr int32_t kPoison = -777777;
 constexpr size_t kDataOffset = 64U * sizeof(int32_t);
+constexpr uint32_t kSharedCqMaxAivs = 2U;
+constexpr uint32_t kSharedCqMaxJetties = 4U;
+constexpr uint32_t kSharedCqStatusStride = 64U;
 
 using BatchShape = pto::Shape<pto::DYNAMIC, pto::DYNAMIC, pto::DYNAMIC, pto::DYNAMIC, pto::DYNAMIC>;
 using BatchStride = pto::Stride<pto::DYNAMIC, pto::DYNAMIC, pto::DYNAMIC, pto::DYNAMIC, pto::DYNAMIC>;
@@ -294,6 +297,69 @@ __global__ AICORE void TPutAsyncUrmaBatchConsumeKernel(
     dsb(DSB_DDR);
     ConsumeUrmaBatchPayload(recv, consumed, batchRounds);
     status[0] = 8U;
+}
+
+__global__ AICORE void TPutAsyncUrmaBatchSharedCqKernel(
+    __gm__ uint8_t* buffer, __gm__ uint8_t* workspace, uint32_t peer, uint32_t aivCount, uint32_t jettiesPerCore)
+{
+#ifdef PTO_URMA_SUPPORTED
+    const uint32_t aiv = get_block_idx() * get_subblockdim() + get_subblockid();
+    if (aiv >= aivCount) {
+        return;
+    }
+    auto* status = reinterpret_cast<__gm__ uint32_t*>(buffer + aiv * kSharedCqStatusStride);
+    st_dev(2U, status, 0);
+    pto::comm::AsyncSession session;
+    if (!pto::comm::BuildAsyncSession<pto::comm::DmaEngine::URMA>(workspace, session) ||
+        session.cfg.urma.shareCq == 0U || session.cfg.urma.qpCount != jettiesPerCore ||
+        session.qpIdxBase != aiv * jettiesPerCore) {
+        return;
+    }
+    session.batchSize = jettiesPerCore;
+    uint32_t initialHeads[kSharedCqMaxJetties]{};
+    for (uint32_t jetty = 0U; jetty < jettiesPerCore; ++jetty) {
+        const auto* wq = pto::comm::urma::detail::GetWqContextAt(session, peer, session.qpIdxBase + jetty);
+        initialHeads[jetty] = ld_dev(reinterpret_cast<__gm__ uint32_t*>(wq->headAddr), 0);
+    }
+
+    const uint32_t totalElements = aivCount * jettiesPerCore * kElementsPerOperation;
+    auto* send = reinterpret_cast<__gm__ int32_t*>(buffer + kDataOffset);
+    const uint64_t peerBase = pto::comm::urma::UrmaPeerMrBaseAddr(workspace, peer);
+    auto* remoteRecv = reinterpret_cast<__gm__ int32_t*>(peerBase + kDataOffset) + totalElements;
+    BatchShape shape(1, 1, 1, 1, kElementsPerOperation);
+    BatchStride stride(kElementsPerOperation, kElementsPerOperation, kElementsPerOperation, kElementsPerOperation, 1);
+    pto::comm::AsyncEvent batchEvent;
+    for (uint32_t jetty = 0U; jetty < jettiesPerCore; ++jetty) {
+        const uint32_t offset = (aiv * jettiesPerCore + jetty) * kElementsPerOperation;
+        BatchGlobal source(send + offset, shape, stride);
+        BatchGlobal destination(remoteRecv + offset, shape, stride);
+        session.submitMode = jetty + 1U == jettiesPerCore ? pto::comm::AsyncSubmitMode::DEFER_AND_SUBMIT :
+                                                            pto::comm::AsyncSubmitMode::DEFER;
+        batchEvent = pto::comm::TPUT_ASYNC<pto::comm::DmaEngine::URMA>(destination, source, session, peer);
+        if (!batchEvent.valid() || batchEvent.postFailed) {
+            return;
+        }
+    }
+    const bool completed = batchEvent.Wait(session) && batchEvent.Test(session);
+    if (!completed || batchEvent.urmaActiveSlotMask != (1U << jettiesPerCore) - 1U ||
+        batchEvent.urmaJettyBase != session.qpIdxBase || batchEvent.urmaJettyCount != jettiesPerCore) {
+        return;
+    }
+    for (uint32_t jetty = 0U; jetty < jettiesPerCore; ++jetty) {
+        const auto* wq = pto::comm::urma::detail::GetWqContextAt(session, peer, session.qpIdxBase + jetty);
+        if (ld_dev(reinterpret_cast<__gm__ uint32_t*>(wq->headAddr), 0) == initialHeads[jetty]) {
+            return;
+        }
+    }
+    st_dev(1U, status, 0);
+    dsb(DSB_DDR);
+#else
+    (void)buffer;
+    (void)workspace;
+    (void)peer;
+    (void)aivCount;
+    (void)jettiesPerCore;
+#endif
 }
 
 AICORE inline void MakeUrmaPolicyGlobal(
@@ -1013,4 +1079,81 @@ bool RunTPutAsyncUrmaLargeMultiWqe(int nRanks, int nDevices, int firstRankId, in
 bool RunTPutAsyncUrmaBatchMultiJetty(int nRanks, int nDevices, int firstRankId, int firstDeviceId)
 {
     return RunUrmaTestMpiLaunch(nRanks, nDevices, firstRankId, firstDeviceId, RunTPutAsyncUrmaBatchMultiJettyRank);
+}
+
+bool RunTPutAsyncUrmaBatchSharedCq(
+    int nRanks, int nDevices, int firstRankId, int firstDeviceId, uint32_t aivCount, uint32_t jettiesPerCore)
+{
+    if (aivCount == 0U || aivCount > kSharedCqMaxAivs || jettiesPerCore == 0U || jettiesPerCore > kSharedCqMaxJetties) {
+        return false;
+    }
+    return RunUrmaTestMpiLaunch(
+        nRanks, nDevices, firstRankId, firstDeviceId,
+        [=](int rank, int ranks, int devices, int firstDevice, int firstRank, int root) {
+            const uint32_t totalElements = aivCount * jettiesPerCore * kElementsPerOperation;
+            const size_t dataBytes = static_cast<size_t>(totalElements) * sizeof(int32_t);
+            const size_t commBytesNeeded = kDataOffset + 2U * dataBytes;
+            UrmaTestContext context;
+            if (!context.Setup(
+                    rank, ranks, devices, firstDevice, root, commBytesNeeded, UrmaLayout::PER_PEER, aivCount,
+                    jettiesPerCore, 0U, false, 1U)) {
+                return false;
+            }
+            std::vector<int32_t> source(totalElements);
+            std::vector<int32_t> received(totalElements, kPoison);
+            for (uint32_t element = 0U; element < totalElements; ++element) {
+                source[element] = static_cast<int32_t>(element + 7U);
+            }
+            std::vector<uint8_t> initial(commBytesNeeded, 0U);
+            bool success =
+                memcpy_s(initial.data() + kDataOffset, initial.size() - kDataOffset, source.data(), dataBytes) == EOK &&
+                memcpy_s(
+                    initial.data() + kDataOffset + dataBytes, initial.size() - kDataOffset - dataBytes, received.data(),
+                    dataBytes) == EOK &&
+                aclrtMemcpy(
+                    context.devBuf, initial.size(), initial.data(), initial.size(), ACL_MEMCPY_HOST_TO_DEVICE) ==
+                    ACL_SUCCESS;
+            if (!ValidateAllRanks(success, ranks)) {
+                context.Cleanup();
+                return false;
+            }
+            constexpr uint32_t kTargetPeer = 1U;
+            CommMpiBarrier();
+            if (rank == root) {
+                TPutAsyncUrmaBatchSharedCqKernel<<<aivCount, nullptr, context.stream>>>(
+                    static_cast<uint8_t*>(context.devBuf), static_cast<uint8_t*>(context.urmaMgr.GetWorkspaceAddr()),
+                    kTargetPeer, aivCount, jettiesPerCore);
+                success = aclrtSynchronizeStream(context.stream) == ACL_SUCCESS;
+            }
+            CommMpiBarrier();
+            std::vector<uint8_t> actual(initial.size());
+            success =
+                aclrtMemcpy(actual.data(), actual.size(), context.devBuf, actual.size(), ACL_MEMCPY_DEVICE_TO_HOST) ==
+                    ACL_SUCCESS &&
+                success;
+            if (rank == root) {
+                for (uint32_t aiv = 0U; aiv < aivCount; ++aiv) {
+                    uint32_t status = 0U;
+                    const bool statusCopied = memcpy_s(
+                                                  &status, sizeof(status), actual.data() + aiv * kSharedCqStatusStride,
+                                                  sizeof(status)) == EOK;
+                    success = statusCopied && status == 1U && success;
+                }
+            } else if (static_cast<uint32_t>(rank - firstRank) == kTargetPeer) {
+                success = memcpy_s(
+                              received.data(), received.size() * sizeof(int32_t),
+                              actual.data() + kDataOffset + dataBytes, dataBytes) == EOK &&
+                          success;
+                for (uint32_t element = 0U; element < totalElements; ++element) {
+                    success = received[element] == source[element] && success;
+                }
+            }
+            success = ValidateAllRanks(success, ranks);
+            if (!success) {
+                std::cerr << "Rank " << rank << " shared-CQ batch failed: aivCount=" << aivCount
+                          << " jettiesPerCore=" << jettiesPerCore << std::endl;
+            }
+            context.Cleanup();
+            return success;
+        });
 }

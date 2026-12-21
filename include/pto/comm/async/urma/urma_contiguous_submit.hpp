@@ -114,7 +114,7 @@ AICORE PTO_INLINE bool EnsureContiguousStageCapacities(
         auto* cq = slotCq[slotIdx];
         const UrmaQueueCapacityRequest request{
             stage->nextBbSequence, stage->nextCqeSequence, requiredBbCount, requiredCqeCount};
-        if (!HasUrmaQueueCapacity(wq, cq, request) &&
+        if (!HasUrmaQueueCapacity(wq, cq, request, session) &&
             !ReclaimContiguousStageRoom(
                 session, runtime.header, stagePeer, jettyIdx, stage, wq, cq, request, externalPoller, event)) {
             return false;
@@ -362,7 +362,7 @@ AICORE __attribute__((noinline)) inline AsyncEvent PostUrmaSingleStage(
     InitializeUrmaQueueStageOnWq(session, wq, peer, stage);
     AsyncEvent event{};
     const UrmaQueueCapacityRequest request{stage->nextBbSequence, stage->nextCqeSequence, requiredBb, 1U};
-    if (!HasUrmaQueueCapacity(wq, cq, request)) {
+    if (!HasUrmaQueueCapacity(wq, cq, request, session)) {
         if (!ReclaimContiguousStageRoom(
                 session, runtime.header, peer, jetty, stage, wq, cq, request, cq->cqConsumer != UrmaCqConsumer::AivSelf,
                 event)) {

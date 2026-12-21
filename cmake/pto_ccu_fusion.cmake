@@ -35,7 +35,7 @@ if(NOT COMMAND _pto_auto_ccu_finalize)
     # Generate the host registration header and the lowered AIV source for a CCU entry.
     function(_pto_generate_ccu_fusion)
         cmake_parse_arguments(PARSE_ARGV 0 CCU ""
-            "ARCH;SOURCE;AIV_SOURCE;SOURCE_DIR;BINARY_DIR;OUTPUT_HEADER;OUTPUT_AIV"
+            "ARCH;SOURCE;AIV_SOURCE;SOURCE_DIR;BINARY_DIR;OUTPUT_HEADER;OUTPUT_AIV;OUTPUT_CCU"
             "PREPROCESS_OPTIONS;DEPENDS")
         if(CCU_UNPARSED_ARGUMENTS OR CCU_KEYWORDS_MISSING_VALUES)
             message(FATAL_ERROR "Invalid arguments to _pto_generate_ccu_fusion")
@@ -70,14 +70,19 @@ if(NOT COMMAND _pto_auto_ccu_finalize)
         endif()
 
         get_filename_component(aiv_dir "${CCU_OUTPUT_AIV}" DIRECTORY)
+        set(ccu_output_args)
+        if(CCU_OUTPUT_CCU)
+            set(ccu_output_args --ccu-output "${CCU_OUTPUT_CCU}")
+        endif()
 
         add_custom_command(
-            OUTPUT "${CCU_OUTPUT_HEADER}" "${CCU_OUTPUT_AIV}"
+            OUTPUT "${CCU_OUTPUT_HEADER}" "${CCU_OUTPUT_AIV}" ${CCU_OUTPUT_CCU}
             COMMAND "${CMAKE_COMMAND}" -E make_directory "${aiv_dir}"
             COMMAND "${Python3_EXECUTABLE}" "${extractor}"
                 --compiler "${CMAKE_CXX_COMPILER}" --args-file "${args_file}"
                 --explicit-ccu --source "${CCU_SOURCE}" --aiv-source "${CCU_AIV_SOURCE}"
                 --output "${CCU_OUTPUT_HEADER}" --aiv-output "${CCU_OUTPUT_AIV}"
+                ${ccu_output_args}
                 --depfile "${depfile}" --depfile-target "${depfile_target}"
             DEPENDS "${extractor}" "${args_file}" "${CCU_SOURCE}" "${CCU_AIV_SOURCE}" ${CCU_DEPENDS}
             ${depfile_args}
@@ -88,11 +93,13 @@ if(NOT COMMAND _pto_auto_ccu_finalize)
         set(ccu_sources)
         set(single_sources)
         set(candidates)
+        set(target_sources)
         foreach(source IN LISTS ARGN)
             if(source MATCHES "[.](cpp|cc|cxx)$")
                 get_filename_component(path "${source}" ABSOLUTE BASE_DIR "${base_dir}")
                 get_source_file_property(generated "${source}" DIRECTORY "${base_dir}" GENERATED)
                 if(EXISTS "${path}" AND NOT generated)
+                    list(APPEND target_sources "${source}")
                     # Re-run configuration when a regular source adds or removes a CCU definition.
                     set_property(DIRECTORY "${base_dir}" APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${path}")
                     file(STRINGS "${path}" marker REGEX "__ccu__" LIMIT_COUNT 1)
@@ -109,6 +116,7 @@ if(NOT COMMAND _pto_auto_ccu_finalize)
             set_property(DIRECTORY "${base_dir}" APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${extractor}")
             execute_process(
                 COMMAND "${Python3_EXECUTABLE}" "${extractor}" --classify-ccu-sources ${candidates}
+                    --target-sources ${target_sources}
                 WORKING_DIRECTORY "${base_dir}"
                 RESULT_VARIABLE status
                 OUTPUT_VARIABLE classified_sources
@@ -214,6 +222,16 @@ if(NOT COMMAND _pto_auto_ccu_finalize)
             if(header IN_LIST outputs)
                 message(FATAL_ERROR "Duplicate CCU source basename ${name} in target ${target}")
             endif()
+            set(paired_args)
+            if(NOT ccu_source IN_LIST single_sources)
+                set(ccu_output "${generated_dir}/paired/${name}.cpp")
+                get_filename_component(ccu_dir "${ccu_path}" DIRECTORY)
+                set_source_files_properties("${ccu_output}" TARGET_DIRECTORY "${target}"
+                    PROPERTIES GENERATED TRUE INCLUDE_DIRECTORIES "${ccu_dir}")
+                set(paired_args OUTPUT_CCU "${ccu_output}")
+                list(APPEND sources "${ccu_output}")
+                list(APPEND outputs "${ccu_output}")
+            endif()
             _pto_generate_ccu_fusion(
                 ARCH "${arch}"
                 SOURCE "${ccu_source}"
@@ -222,6 +240,7 @@ if(NOT COMMAND _pto_auto_ccu_finalize)
                 BINARY_DIR "${target_bin_dir}"
                 OUTPUT_HEADER "${header}"
                 OUTPUT_AIV "${lowered}"
+                ${paired_args}
                 PREPROCESS_OPTIONS
                     ${cxx_pp_flags}
                     "$<$<BOOL:${includes}>:-I$<JOIN:${includes},\n-I>>"

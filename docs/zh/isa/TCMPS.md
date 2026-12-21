@@ -52,7 +52,7 @@ $$ \mathrm{dst}_{i,j} = \left(\mathrm{src0}_{i,j}\ \mathrm{cmpMode}\ \mathrm{src
 template <typename TileDataDst, typename TileDataSrc, typename... WaitEvents,
           std::enable_if_t<all_events_v<WaitEvents...>, int> = 0>
 PTO_INST RecordEvent TCMPS(TileDataDst& dst, TileDataSrc& src0,
-                           typename TileDataSrc::DType scalar, CmpMode mode,
+                           typename TileDataSrc::DType src1, CmpMode mode,
                            WaitEvents&... events);
 ```
 

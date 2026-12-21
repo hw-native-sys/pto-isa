@@ -34,6 +34,21 @@ TEST(TGetAsyncUrma, Vec_Uint8Small)
     ASSERT_TRUE((RunGetAsyncUrmaRootGet<uint8_t, 512>(2, 2, 0, 0)));
 }
 
+TEST(TGetAsyncUrma, SharedCq_OneAivTwoJetties)
+{
+    if (CommMpiSize() != 2) {
+        GTEST_SKIP() << "Requires exactly 2 MPI ranks";
+    }
+    ASSERT_TRUE(RunGetAsyncUrmaSharedCq(1U, 2U));
+}
+TEST(TGetAsyncUrma, SharedCq_TwoAivFourJettiesPerAiv)
+{
+    if (CommMpiSize() != 2) {
+        GTEST_SKIP() << "Requires exactly 2 MPI ranks";
+    }
+    ASSERT_TRUE(RunGetAsyncUrmaSharedCq(2U, 4U));
+}
+
 // ============================================================================
 // Large MR boundary tests
 // ============================================================================

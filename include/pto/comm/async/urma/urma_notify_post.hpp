@@ -114,7 +114,10 @@ AICORE inline UrmaPostResult FinishUrmaNotifyPost(
     const AsyncSession& session, uint32_t peer, uint32_t targetBb, UrmaNotifyPostState& state, UrmaPostResult& result)
 {
     state.submittedWqeCount += 1U; // the signal contributes exactly one completion (FAA's second BB carries no CQE)
-    CommitPostedWqes(state.wq, targetBb, state.submittedWqeCount, session);
+    if (!CommitPostedWqes(state.wq, targetBb, state.submittedWqeCount, session)) {
+        result.failed = true;
+        return result;
+    }
     session.rt.urma.nextWqeSeq += 1U;
     result.handle = EncodeHandle(peer, targetBb);
     result.beginCqe = state.submittedWqeCount - 1U;
@@ -181,8 +184,8 @@ AICORE __attribute__((noinline)) inline UrmaPostResult UrmaPostNotifySlow(
         // Handoff can replace the session's cached template.
         state.sqeTemplate = &ResolveUrmaSqeTemplate(session, info, peer, jettyIdx);
     }
-    state.pendingHead = state.wq->bbProducer;
-    state.submittedWqeCount = state.wq->submittedWqeCount;
+    state.pendingHead = GetUrmaPostedBb(state.wq, session);
+    state.submittedWqeCount = GetUrmaSubmittedCqeSequence(state.wq, session);
     if (!EnsureUrmaRingRoom(
             session, peer, jettyIdx, state.wq, state.cq,
             {state.pendingHead, state.submittedWqeCount, static_cast<uint32_t>(totalBbCount), 1U})) {
@@ -221,11 +224,11 @@ AICORE inline UrmaPostResult UrmaPostNotify(
         UrmaNotifyPostState state{};
         state.wq = GetWqContextAt(session, peer, jettyIdx);
         state.cq = GetCqContextAt(session, peer, jettyIdx);
-        state.pendingHead = state.wq->bbProducer;
-        state.submittedWqeCount = state.wq->submittedWqeCount;
+        state.pendingHead = GetUrmaPostedBb(state.wq, session);
+        state.submittedWqeCount = GetUrmaSubmittedCqeSequence(state.wq, session);
         if (__builtin_expect(
                 HasUrmaQueueCapacity(
-                    state.wq, state.cq, {state.pendingHead, state.submittedWqeCount, 1U + signalBbCount, 1U}),
+                    state.wq, state.cq, {state.pendingHead, state.submittedWqeCount, 1U + signalBbCount, 1U}, session),
                 1)) {
             result.jetty = jettyIdx;
             state.sqeTemplate = &ResolveUrmaSqeTemplate(session, info, peer, jettyIdx);

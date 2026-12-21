@@ -20,6 +20,10 @@ A5 NPU 的 `TPipe` 控制通路支持 V2C 的 OR/AND 谓词归约与 C2V 标量�
 - Atlas A2系列产品：支持
 <!-- end id3 -->
 
+## 指令示意图
+
+![TFREE tile operation](../../figures/isa/TFREE.svg)
+
 ## 简介
 
 释放FIFO中的槽位(slot)空间。
@@ -45,7 +49,7 @@ CPU_SIM 中，TileData 形式会在 pipe 的 free-status 策略要求释放时�
 3. `TPOP(Pipe&, GlobalData&)` 等待数据就绪，将 `gmTensor` 赋值为当前FIFO槽位地址，并递增消费者tile索引。它不会将数据加载到本地tile，也不会释放槽位。消费者可通过 `TLOAD` 等指令从槽位中读取数据。
 4. `TFREE(Pipe&, GlobalData&)` 释放由 `TPOP(Pipe&, GlobalData&)` 返回的FIFO槽位视图，通知生产者该槽位空间已空闲。
 
-## C++ Intrinsic
+## C++内建接口
 
 声明位置：`include/pto/common/pto_instr.hpp`：
 

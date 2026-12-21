@@ -70,49 +70,29 @@ enum class GatherOOB : uint8_t {
 
 ## C++ Intrinsic
 
-Declared in `include/pto/common/pto_instr.hpp` (the shared dispatcher) and the per-target implementation headers (`include/pto/cpu/MGather.hpp`, `include/pto/npu/a2a3/MGather.hpp`, `include/pto/npu/a5/MGather.hpp`).
+Declared in `include/pto/common/pto_instr.hpp` (the shared dispatcher):
 
-### CPU Reference Form
-
+<!-- public-api -->
 ```cpp
 template <typename TileDst, typename GlobalData, typename TileInd, typename... WaitEvents>
 PTO_INST RecordEvent MGATHER(TileDst &dst, GlobalData &src, TileInd &indexes, WaitEvents &... events);
 ```
+<!-- end-public-api -->
 
-### A2/A3 Form
+Call this dispatcher from kernels. The `src` / `indexes` parameter names are the public API spelling; do not rely on backend implementation names. Per-target `PTO_INTERNAL` entry points are documented separately under [Backend implementation signatures](#backend-implementation-signatures).
 
-```cpp
-template <Coalesce  CMode = Coalesce::Row,
-          GatherOOB Oob   = GatherOOB::Undefined,
-          typename TileDst, typename GlobalTable, typename TileIdx,
-          typename... WaitEvents>
-PTO_INST RecordEvent MGATHER(TileDst& dst, GlobalTable& table, TileIdx& idx,
-                             WaitEvents&... events);
-```
+Template forms (same parameter list as the base form above):
 
-The kernel iterates over `TileDst::ValidRow * TileDst::ValidCol` logical positions. Physical UB strides come from each tile's `RowStride` (which equals padded `Cols` for `BLayout::RowMajor`). Dispatched as a regular AIV function call — no async-launch or cross-core orchestration.
+- GM → UB: `MGATHER<CMode>`, `MGATHER<CMode, Mode>`; A2/A3 additionally accepts `MGATHER<CMode, Mode, Sync>`
+- GM → L1 (4 operands): `MGATHER<CMode>`, `MGATHER<CMode, Mode>`; Ascend 950PR/Ascend 950DT additionally accepts `MGATHER<CMode, Mode, Exec>`
 
-### A5 Form
+### Parameters (public dispatcher)
 
-```cpp
-template <Coalesce  CMode = Coalesce::Row,
-          GatherOOB Mode  = GatherOOB::Undefined,
-          typename TileDst, typename GlobalData, typename TileInd,
-          typename... WaitEvents>
-PTO_INST RecordEvent MGATHER(TileDst& dst, GlobalData& table, TileInd& idx,
-                             WaitEvents&... events);
-```
-
-The implementation launches `simt_mgather_row_kernel` or `simt_mgather_elem_kernel` through `cce::async_invoke<…>(cce::dim3{32, kLaunchWarps}, …)`. UB addressing inside the SIMT kernel goes through `tile_offset_2d<TileX>(r, c)`, which makes the kernel layout-agnostic for UB tiles. The degenerate Elem `(1, 1)` case bypasses the SIMT launch and runs `MGatherScalarImpl` on the AIV vector core.
-
-### Parameters (NPU forms)
-
-- `dst` — UB destination tile (`TileType::Vec`); shape `[R, C]`.
-- `table` — source GM `GlobalTensor`. `GlobalTensor::DType` must be `__gm__ T` matching the destination element type.
-- `idx` — UB index tile (`TileType::Vec`).
-- `CMode` — `Coalesce` value (`Row` or `Elem`). First template parameter, so the operating mode is always explicit at the call site.
-- `Oob` / `Mode` — `GatherOOB` value for out-of-bounds handling.
-- `events` (`WaitEvents&...`) — optional trailing event pack. Each event is a producer dependency that must be satisfied before the gather reads its sources: pass the `RecordEvent` handle returned by the instruction that produced `table` (GM write) or `idx` (UB write). The intrinsic emits the corresponding `wait_flag`/`set_flag` (or equivalent) on the target backend and returns a new `RecordEvent` representing the completion of this `MGATHER`. Omit the pack when the sources are already ordered by an earlier barrier or when operating on the CPU reference form.
+- `dst` — destination tile: a UB `Tile` (`TileType::Vec`) for GM → UB, or an L1 `Mat` tile for GM → L1.
+- `src` — source GM `GlobalTensor`. `GlobalTensor::DType` must be `__gm__ T` matching the destination element type.
+- `indexes` — index operand: a UB `Tile` for GM → UB, or a GM `GlobalTensor` for GM → L1.
+- `scratch` — GM `GlobalTensor` workspace, only on the 4-operand Elem GM → L1 overload.
+- `events` (`WaitEvents&...`) — optional trailing event pack. Each event is a producer dependency that must be satisfied before the gather reads its sources: pass the `RecordEvent` handle returned by the instruction that produced `src` (GM write) or `indexes` (UB write). The dispatcher emits the corresponding `wait_flag`/`set_flag` (or equivalent) on the target backend and returns a new `RecordEvent` representing the completion of this `MGATHER`. Omit the pack when the sources are already ordered by an earlier barrier, and on the GM → L1 form (the cube core does not join the AIV event pipeline).
 
 ### Enums
 
@@ -129,6 +109,63 @@ enum class GatherOOB : uint8_t {
     Zero      = 3
 };
 ```
+
+## Backend implementation signatures
+
+These are the per-target `PTO_INTERNAL` entry points declared in the backend headers. They are **not** part of the public API and may change; they are listed so backend behaviour can be traced to code. Parameters use the backend spelling (`table`, `indices`).
+
+### A2/A3 Form (`include/pto/npu/a2a3/MGather.hpp`)
+
+```cpp
+template <Coalesce Mode = Coalesce::Row, GatherOOB Oob = GatherOOB::Undefined,
+          GatherSync Sync = GatherSync::Default,
+          typename DstTile, typename GlobalTable, typename IdxTile>
+PTO_INTERNAL void MGATHER_IMPL(DstTile& dst, GlobalTable& table, IdxTile& indices);
+```
+
+The 4-operand overload (Elem mode, GM → L1) is:
+
+```cpp
+template <Coalesce Mode = Coalesce::Elem, GatherOOB Oob = GatherOOB::Undefined,
+          typename DstTile, typename GlobalTable, typename IdxSrc, typename GlobalScratch>
+PTO_INTERNAL void MGATHER_IMPL(DstTile& dst, GlobalTable& table, IdxSrc& indices,
+                               GlobalScratch& scratch);
+```
+
+The kernel iterates over `TileDst::ValidRow * TileDst::ValidCol` logical positions. Physical UB strides come from each tile's `RowStride` (which equals padded `Cols` for `BLayout::RowMajor`). Dispatched as a regular AIV function call — no async-launch or cross-core orchestration.
+
+### A5 Form (`include/pto/npu/a5/MGather.hpp`)
+
+```cpp
+template <Coalesce Mode = Coalesce::Row, GatherOOB Oob = GatherOOB::Undefined,
+          typename TileDst, typename GlobalTable, typename TileIdx>
+PTO_INTERNAL void MGATHER_IMPL(TileDst& dst, GlobalTable& table, TileIdx& indices);
+```
+
+The 4-operand overloads (Elem mode, GM → L1) are:
+
+```cpp
+template <Coalesce Mode = Coalesce::Elem, GatherOOB Oob = GatherOOB::Undefined,
+          typename TileDst, typename GlobalTable, typename IdxSrc, typename GlobalScratch>
+PTO_INTERNAL void MGATHER_IMPL(TileDst& dst, GlobalTable& table, IdxSrc& indices,
+                               GlobalScratch& scratch);
+
+template <Coalesce Mode, GatherOOB Oob, GatherExec Exec,
+          typename TileDst, typename GlobalTable, typename IdxSrc, typename GlobalScratch>
+PTO_INTERNAL void MGATHER_IMPL(TileDst& dst, GlobalTable& table, IdxSrc& indices,
+                               GlobalScratch& scratch);
+```
+
+The implementation launches `simt_mgather_row_kernel` or `simt_mgather_elem_kernel` through `cce::async_invoke<…>(cce::dim3{mgather_cfg::WARP_SIZE, launchWarps}, …)`. UB addressing inside the SIMT kernel goes through `tile_offset_2d<TileX>(r, c)`, which makes the kernel layout-agnostic for UB tiles. The degenerate Elem `(1, 1)` case bypasses the SIMT launch and runs `MGatherScalarImpl` on the AIV vector core.
+
+### Parameters (backend forms)
+
+- `dst` — UB destination tile (`TileType::Vec`); shape `[R, C]`.
+- `table` — source GM `GlobalTensor`. `GlobalTensor::DType` must be `__gm__ T` matching the destination element type.
+- `indices` — UB index tile (`TileType::Vec`).
+- `Mode` — `Coalesce` value (`Row` or `Elem`). First template parameter, so the operating mode is always explicit at the call site.
+- `Oob` — `GatherOOB` value for out-of-bounds handling.
+- `Sync` (**A2/A3 only**) — `GatherSync` value for the pipe handshake mode.
 
 ## Constraints
 
@@ -553,7 +590,7 @@ AICORE void example_elem_2d(__gm__ float* tablePtr, __gm__ int32_t* idxPtr)
 }
 ```
 
-### Row Coalesce — `[R, 1]` ColMajor Index (A5 only)
+### Row Coalesce — `[R, 1]` ColMajor Index (Ascend 950PR/Ascend 950DT only)
 
 ```cpp
 AICORE void example_row_colidx(__gm__ half* tablePtr, __gm__ int32_t* idxPtr)
@@ -624,24 +661,16 @@ This works identically on A2/A3 and A5.
 
 ### API
 
-The GM → L1 path has a different parameter list from the GM → UB path documented under "C++ Intrinsic" above: it does **not** accept a trailing `WaitEvents&...` pack, because the cube core that issues the L1 DMA does not participate in the AIV event pipeline. Producers of `table` or `idx` on GM must be ordered by an explicit barrier or `dcci`/`dsb` before calling the GM → L1 form. Row mode reuses the 3-argument form; the dispatcher routes to the GM → L1 path because the
-destination is a `Mat` tile:
+The GM → L1 path keeps the same public dispatcher and parameter spelling (`dst`, `src`, `indexes`); the index tile is a GM `GlobalTensor` and the destination is a `Mat` tile, which routes the call to the L1 DMA path. It does **not** accept a trailing `WaitEvents&...` pack, because the cube core that issues the L1 DMA does not participate in the AIV event pipeline. Producers of `src` or `indexes` on GM must be ordered by an explicit barrier or `dcci`/`dsb` before calling this form. Elem mode additionally takes a contiguous **GM scratch** workspace as the fourth operand, so the public 4-operand overload is the one to use:
 
+<!-- public-api -->
 ```cpp
-template <Coalesce CMode = Coalesce::Row, GatherOOB Oob = GatherOOB::Undefined,
-          typename MatTileDst, typename GlobalTable, typename GlobalIdx>
-PTO_INST RecordEvent MGATHER(MatTileDst& dst, GlobalTable& table, GlobalIdx& idx);
+template <Coalesce CMode, typename TileDst, typename GlobalData, typename GlobalIdx, typename GlobalScratch>
+PTO_INST RecordEvent MGATHER(TileDst& dst, GlobalData& src, GlobalIdx& indexes, GlobalScratch& scratch);
 ```
+<!-- end-public-api -->
 
-Elem mode needs a contiguous **GM scratch** workspace to stage the discrete elements into NZ
-layout before the bulk GM → L1 copy, so it takes a fourth operand:
-
-```cpp
-template <Coalesce CMode = Coalesce::Elem, GatherOOB Oob = GatherOOB::Undefined,
-          typename MatTileDst, typename GlobalTable, typename GlobalIdx, typename GlobalScratch>
-PTO_INST RecordEvent MGATHER(MatTileDst& dst, GlobalTable& table, GlobalIdx& idx,
-                             GlobalScratch& scratch);
-```
+Other `CMode` / `GatherOOB` combinations have the same parameter list; see `include/pto/common/pto_instr.hpp`.
 
 `scratch` is a GM `GlobalTensor<T, …>` of at least `TileDst::Rows * TileDst::Cols` elements.
 
@@ -694,8 +723,8 @@ L1 tile once via `pto_create_cbuf_matrix` and skips the DMA for OOB rows.
   vector consumer) goes AIC → UB (`copy_cbuf_to_ubuf`) → AIV → GM with an intra-block
   handshake, exactly like `tload_mix`. `copy_cbuf_to_gm` / `copy_ubuf_to_gm` are not available
   on the AIC cube target. Elem mode additionally offers an opt-in **SIMT executor**
-  (`GatherExec::Simt`) that runs the gather on the AIV vector core — see
-  [A5 only — SIMT executor](#a5-only--simt-executor-for-elem-gm--l1-gatherexecsimt) below.
+  (`GatherExec::Simt`) that runs the gather on the AIV vector core — see the SIMT executor
+  subsection below.
 
 ### Example — Row gather into an L1 NZ tile
 
@@ -740,7 +769,7 @@ AICORE void example_gm2l1_elem(__gm__ T* tablePtr, __gm__ int32_t* idxPtr, __gm_
 }
 ```
 
-### A5 only — SIMT executor for Elem GM → L1 (`GatherExec::Simt`)
+### Ascend 950PR/Ascend 950DT only — SIMT executor for Elem GM → L1 (`GatherExec::Simt`)
 
 On A5 the Elem GM → L1 path has two executors, selected by a third template parameter
 `GatherExec` (defined alongside `Coalesce`); the existing scalar path is unchanged and remains
@@ -754,19 +783,21 @@ enum class GatherExec : uint8_t { Scalar = 0, Simt = 1 };
   with scalar loads. Best for small / sparse tiles.
 - **`GatherExec::Simt`** — the **AIV vector core** collects the discrete elements with a SIMT
   kernel (`simt_mgather_l1_elem_kernel`), which parallelizes the gather across warps. This is the
-  A5-only "GM → GM" stage; A2/A3 has no SIMT engine and therefore no `Simt` executor.
+  Ascend 950PR/Ascend 950DT-only "GM → GM" stage; A2/A3 has no SIMT engine and therefore no `Simt` executor.
 
 The two executors share the **same 4-operand signature**; only the third template parameter
 selects the SIMT path. There is **no UB operand**: the SIMT engine moves data
 GM → D-cache → registers → GM, so the D-cache is implicit hardware plumbing that neither the
 caller nor the kernel manages. At the API level the SIMT executor is a pure GM → GM gather:
 
+<!-- public-api -->
 ```cpp
-template <Coalesce CMode, GatherOOB Oob, GatherExec Exec, typename MatTileDst,
-          typename GlobalTable, typename GlobalIdx, typename GlobalScratch>
-PTO_INST RecordEvent MGATHER(MatTileDst& dst, GlobalTable& table, GlobalIdx& idx,
+template <Coalesce CMode, GatherOOB Mode, GatherExec Exec, typename TileDst,
+          typename GlobalData, typename GlobalIdx, typename GlobalScratch>
+PTO_INST RecordEvent MGATHER(TileDst& dst, GlobalData& src, GlobalIdx& indexes,
                              GlobalScratch& scratch);
 ```
+<!-- end-public-api -->
 
 **Algorithm.** One AIV subcore (`get_subblockid() == 0`) launches the SIMT grid over the full
 padded `Rows × Cols` NZ tile. Each thread maps its linear NZ offset back to `(r, c)`

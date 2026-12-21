@@ -69,6 +69,15 @@ AICORE inline bool HasUrmaQueueCapacity(
            request.requiredCqeCount <= cq->depth - usedCqe;
 }
 
+AICORE inline bool HasUrmaQueueCapacity(
+    __gm__ UrmaWQCtx* wq, __gm__ UrmaCqCtx* cq, const UrmaQueueCapacityRequest& request, const AsyncSession& session)
+{
+    if (UsesUrmaSharedJfc(session)) {
+        return HasUrmaSqSpace(wq, cq, request, session);
+    }
+    return HasUrmaQueueCapacity(wq, cq, request);
+}
+
 // Reserves bbCount contiguous arena slots for a WQE that will land at `head` in
 // the given SQ, flushing first if the staged run cannot be extended. The return
 // value points at the reserved slots and the run is advanced before returning,
@@ -211,6 +220,9 @@ AICORE __attribute__((noinline)) inline bool EnsureUrmaRingRoomSlow(
     const AsyncSession& session, uint32_t peer, uint32_t jettyIdx, __gm__ UrmaWQCtx* wq, __gm__ UrmaCqCtx* cq,
     const UrmaQueueCapacityRequest& request)
 {
+    if (UsesUrmaSharedJfc(session)) {
+        return WaitForUrmaSqSpace(wq, cq, request, session);
+    }
     if (request.requiredBbCount > wq->depth || request.requiredCqeCount > cq->depth) {
         return false;
     }
@@ -237,7 +249,7 @@ AICORE PTO_INLINE bool EnsureUrmaRingRoom(
     const AsyncSession& session, uint32_t peer, uint32_t jettyIdx, __gm__ UrmaWQCtx* wq, __gm__ UrmaCqCtx* cq,
     const UrmaQueueCapacityRequest& request)
 {
-    if (__builtin_expect(HasUrmaQueueCapacity(wq, cq, request), 1)) {
+    if (__builtin_expect(HasUrmaQueueCapacity(wq, cq, request, session), 1)) {
         return true;
     }
     return EnsureUrmaRingRoomSlow(session, peer, jettyIdx, wq, cq, request);
@@ -260,17 +272,18 @@ AICORE inline bool ReserveUrmaMultiChunkSlots(
         __gm__ UrmaCqCtx* cq = GetCqContextAt(session, peer, jettyIdx);
         if (!EnsureUrmaRingRoom(
                 session, peer, jettyIdx, wq, cq,
-                {wq->bbProducer, wq->submittedWqeCount, slotChunkCount, requiredCqeCount})) {
+                {GetUrmaPostedBb(wq, session), GetUrmaSubmittedCqeSequence(wq, session), slotChunkCount,
+                 requiredCqeCount})) {
             return false;
         }
-        pendingHeadPerSlot[slotIdx] = wq->bbProducer;
-        beginCqePerSlot[slotIdx] = wq->submittedWqeCount;
-        submittedCqePerSlot[slotIdx] = wq->submittedWqeCount;
+        pendingHeadPerSlot[slotIdx] = GetUrmaPostedBb(wq, session);
+        beginCqePerSlot[slotIdx] = GetUrmaSubmittedCqeSequence(wq, session);
+        submittedCqePerSlot[slotIdx] = beginCqePerSlot[slotIdx];
     }
     return true;
 }
 
-AICORE inline void CommitUrmaMultiChunkSlots(
+AICORE inline bool CommitUrmaMultiChunkSlots(
     const AsyncSession& session, uint32_t peer, uint32_t firstSlotIdx, uint32_t chunkCount,
     const uint32_t* pendingHeadPerSlot, const uint32_t* beginCqePerSlot, const uint32_t* submittedCqePerSlot,
     AsyncEvent& event)
@@ -283,11 +296,16 @@ AICORE inline void CommitUrmaMultiChunkSlots(
         }
         const uint32_t jettyIdx = session.qpIdxBase + curSlotIdx;
         __gm__ UrmaWQCtx* wq = GetWqContextAt(session, peer, jettyIdx);
-        CommitPostedWqes(wq, pendingHeadPerSlot[curSlotIdx], submittedCqePerSlot[curSlotIdx], session);
+        if (!CommitPostedWqes(
+                wq, pendingHeadPerSlot[curSlotIdx], submittedCqePerSlot[curSlotIdx], session,
+                submittedCqePerSlot[curSlotIdx] == beginCqePerSlot[curSlotIdx])) {
+            return false;
+        }
         SetUrmaEventSlot(
             event, curSlotIdx, pendingHeadPerSlot[curSlotIdx], beginCqePerSlot[curSlotIdx],
             submittedCqePerSlot[curSlotIdx]);
     }
+    return true;
 }
 
 AICORE PTO_INLINE void FillUrmaMultiChunkPayload(
@@ -322,6 +340,27 @@ AICORE PTO_INLINE uint32_t UrmaNextSlot(const AsyncSession& session)
     return UrmaFastMod(session.rt.urma.nextWqeSeq, session.cfg.urma.qpCount);
 }
 
+AICORE inline bool PrepareUrmaSlowPost(
+    __gm__ uint8_t* remoteAddr, uint64_t messageLen, UrmaOpcode opcode, const AsyncSession& session, uint32_t peer,
+    bool requestValidated)
+{
+    auto* info = reinterpret_cast<__gm__ UrmaInfo*>(session.contextGm);
+    const auto& runtimeCtx = session.rt.urma;
+    if ((!requestValidated && !ValidateUrmaSession(session, peer)) ||
+        (runtimeCtx.batchStagedWqeCount != 0U && UrmaPeersUseSameQueues(info, runtimeCtx.batchPeer, peer)) ||
+        (opcode != UrmaOpcode::WRITE && opcode != UrmaOpcode::READ)) {
+        return false;
+    }
+    if (!requestValidated && messageLen != 0U &&
+        !UrmaTemplateCoversRemoteChunks(session, info, peer, remoteAddr, messageLen, UrmaNextSlot(session))) {
+        return false;
+    }
+    if (!requestValidated && !PrepareUrmaContinuousOneCqe(session, peer)) {
+        return false;
+    }
+    return true;
+}
+
 AICORE __attribute__((noinline)) inline AsyncEvent UrmaPostSendSlow(
     __gm__ uint8_t* remoteAddr, __gm__ uint8_t* localAddr, uint64_t messageLen, UrmaOpcode opcode,
     const AsyncSession& session, uint32_t peer, uint32_t flags, bool requestValidated)
@@ -331,18 +370,7 @@ AICORE __attribute__((noinline)) inline AsyncEvent UrmaPostSendSlow(
 
     auto* info = reinterpret_cast<__gm__ UrmaInfo*>(session.contextGm);
     const auto& runtimeCtx = session.rt.urma;
-    if ((!requestValidated && !ValidateUrmaSession(session, peer)) ||
-        (runtimeCtx.batchStagedWqeCount != 0U && UrmaPeersUseSameQueues(info, runtimeCtx.batchPeer, peer)) ||
-        (opcode != UrmaOpcode::WRITE && opcode != UrmaOpcode::READ)) {
-        event.postFailed = true;
-        return event;
-    }
-    if (!requestValidated && messageLen != 0U &&
-        !UrmaTemplateCoversRemoteChunks(session, info, peer, remoteAddr, messageLen, UrmaNextSlot(session))) {
-        event.postFailed = true;
-        return event;
-    }
-    if (!requestValidated && !PrepareUrmaContinuousOneCqe(session, peer)) {
+    if (!PrepareUrmaSlowPost(remoteAddr, messageLen, opcode, session, peer, requestValidated)) {
         event.postFailed = true;
         return event;
     }
@@ -373,8 +401,12 @@ AICORE __attribute__((noinline)) inline AsyncEvent UrmaPostSendSlow(
     FillUrmaMultiChunkPayload(
         info, remoteAddr, localAddr, messageLen, opcode, session, peer, firstSlotIdx, chunkCount, flags, emitsCqe,
         pendingHeadPerSlot, submittedCqePerSlot);
-    CommitUrmaMultiChunkSlots(
-        session, peer, firstSlotIdx, chunkCount, pendingHeadPerSlot, beginCqePerSlot, submittedCqePerSlot, event);
+    if (!CommitUrmaMultiChunkSlots(
+            session, peer, firstSlotIdx, chunkCount, pendingHeadPerSlot, beginCqePerSlot, submittedCqePerSlot, event)) {
+        event.postFailed = true;
+        FinishUrmaEvent(event, session, peer);
+        return event;
+    }
     session.rt.urma.nextWqeSeq = runtimeCtx.nextWqeSeq + chunkCount;
     FinishUrmaEvent(event, session, peer);
     return event;
@@ -439,15 +471,18 @@ AICORE inline AsyncEvent UrmaPostSend(
         }
         __gm__ UrmaWQCtx* wq = GetWqContextAt(session, peer, jetty);
         __gm__ UrmaCqCtx* cq = GetCqContextAt(session, peer, jetty);
-        const uint32_t head = wq->bbProducer;
-        const uint32_t submitted = wq->submittedWqeCount;
+        const uint32_t head = GetUrmaPostedBb(wq, session);
+        const uint32_t submitted = GetUrmaSubmittedCqeSequence(wq, session);
         if (!EnsureUrmaRingRoom(session, peer, jetty, wq, cq, {head, submitted, 1U, 1U})) {
             event.postFailed = true;
             return event;
         }
         FillTransferWqeWithFlagsAt(
             wq, tmpl, remoteAddr, localAddr, static_cast<uint32_t>(messageLen), opcode, head, session, flags);
-        CommitPostedWqes(wq, head + 1U, submitted + 1U, session);
+        if (!CommitPostedWqes(wq, head + 1U, submitted + 1U, session)) {
+            event.postFailed = true;
+            return event;
+        }
         session.rt.urma.nextWqeSeq = runtime.nextWqeSeq + 1U;
         SetUrmaEventSlot(event, slot, head + 1U, submitted, submitted + 1U);
         FinishUrmaEvent(event, session, peer);

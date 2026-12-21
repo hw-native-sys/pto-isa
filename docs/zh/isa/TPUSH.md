@@ -20,6 +20,10 @@ A5 NPU 的 `TPipe` 控制通路支持 V2C 的 OR/AND 谓词归约与 C2V 标量�
 - Atlas A2系列产品：支持
 <!-- end id3 -->
 
+## 指令示意图
+
+![TPUSH tile operation](../../figures/isa/TPUSH.svg)
+
 ## 简介
 
 将生产者tile推入FIFO中，用于Cube-Vector之间的数据传输和核间同步。
@@ -78,7 +82,7 @@ A5 NPU 的 `TPipe` 控制通路支持 V2C 的 OR/AND 谓词归约与 C2V 标量�
 
 当 `groupmax_en=false` 时，行为与既有 A5/A6 C2V Acc→UB 路径一致（仅 vec）。实现位于 `include/pto/npu/a6r2/TPush.hpp`。
 
-## C++ Intrinsic
+## C++内建接口
 
 声明位置：`include/pto/common/pto_instr.hpp`：
 

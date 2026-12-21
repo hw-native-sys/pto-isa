@@ -94,6 +94,22 @@ TEST(TPutAsyncUrmaGather, Gather_MultiAivConcurrent)
     ASSERT_TRUE(RunPutAsyncUrmaGatherQueueBoundary(2, false, false));
 }
 
+TEST(TPutAsyncUrmaGather, SharedCq_OneAivTwoJetties)
+{
+    if (CommMpiSize() != 2) {
+        GTEST_SKIP() << "Requires exactly 2 MPI ranks";
+    }
+    ASSERT_TRUE(RunPutAsyncUrmaGatherSharedCq(2, 2, 0, 0, 1U, 2U));
+}
+
+TEST(TPutAsyncUrmaGather, SharedCq_TwoAivFourJettiesPerAiv)
+{
+    if (CommMpiSize() != 2) {
+        GTEST_SKIP() << "Requires exactly 2 MPI ranks";
+    }
+    ASSERT_TRUE(RunPutAsyncUrmaGatherSharedCq(2, 2, 0, 0, 2U, 4U));
+}
+
 TEST(TPutAsyncUrmaGather, Gather_SharedPool_MultiAivConcurrent)
 {
     SKIP_IF_RANKS_LT(2);

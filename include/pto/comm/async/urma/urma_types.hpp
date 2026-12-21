@@ -29,6 +29,9 @@ constexpr uint64_t kUrmaCyclesPerUs = 1000ULL;
 constexpr uint64_t kUrmaPollCqTimeoutUs = 10ULL * 1000ULL * 1000ULL;
 constexpr uint64_t kUrmaPollCqTimeoutCycles = kUrmaPollCqTimeoutUs * kUrmaCyclesPerUs;
 
+// Submission resource waits use one cumulative budget across lock and capacity retries.
+constexpr uint64_t kUrmaSharedSubmissionTimeoutUs = 10ULL * 60ULL * 1000ULL * 1000ULL;
+constexpr uint64_t kUrmaSharedSubmissionTimeoutCycles = kUrmaSharedSubmissionTimeoutUs * kUrmaCyclesPerUs;
 constexpr uint32_t kUrmaPollCycleStride = 256U;
 constexpr uint64_t kCacheLineSize = 64;
 constexpr size_t kUrmaEidBytes = 16;
@@ -152,6 +155,8 @@ struct UrmaInfo {
     alignas(uint64_t) uint32_t gatherQueueStageCapacity;
     uint64_t localMrBase;
     uint64_t localMrLength;
+    // Zero keeps the private-JFC path. One workspace owns one shared JFC state.
+    uint64_t sharedJfcStateAddress;
 };
 
 enum class UrmaQueueState : uint8_t {
@@ -303,6 +308,33 @@ static_assert(sizeof(UrmaCqCtx) == kCacheLineSize, "URMA CQ context layout misma
 
 constexpr uint64_t kUrmaQueueMetadataOffset = (sizeof(UrmaInfo) + kCacheLineSize - 1U) & ~(kCacheLineSize - 1U);
 constexpr uint64_t kUrmaQueueMetadataRowBytes = 2U * (sizeof(UrmaWQCtx) + sizeof(UrmaCqCtx));
+
+// Opt-in shared-JFC state. The root address is stored once in UrmaInfo;
+// WQ and CQ rows retain the optimized private queue layouts.
+// Sharing uses USER_CTL_NORMAL queues with absolute PI (piType == 0).
+// A GM CAS lock serializes metadata, queue-prefix publication and ready
+// CQ drain. No hardware or capacity wait may hold the lock. CPU/provider polling
+// of the same physical CQ is forbidden. Wait/Test observe per-SQ completion
+// counters and the sticky shared error; shared JFCs expose no completion records.
+// The shared state owns the used/reserved CQ credits and consumer sequence.
+constexpr uint32_t kUrmaSharedJfcMaxMembers = 256U;
+
+struct alignas(kCacheLineSize) UrmaSharedJfcState {
+    uint64_t infoAddress;
+    uint32_t reserved;
+    uint32_t error;
+    uint32_t usedCqeNum;
+    uint32_t consumer;
+    // This entire cache line is accessed only through real atomic operations.
+    alignas(kCacheLineSize) uint32_t lockWord;
+};
+static_assert(sizeof(UrmaSharedJfcState) == 128U, "URMA shared-JFC state layout mismatch");
+static_assert(offsetof(UrmaSharedJfcState, lockWord) == 64U, "URMA shared-JFC lock must have its own cache line");
+
+inline void SetSharedJfcStateAddress(UrmaInfo& info, uint64_t sharedJfcStateAddress)
+{
+    info.sharedJfcStateAddress = sharedJfcStateAddress;
+}
 
 // Independent producer requirements for the WQ BB ring and CQE ring.
 // The producer sequences already include any software-staged entries.
