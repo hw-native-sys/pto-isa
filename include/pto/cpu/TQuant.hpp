@@ -286,6 +286,11 @@ inline float ComputeMxGroupMax(TileDataSrc& src, int axis, int group)
     for (int inner = 0; inner < groupSize; ++inner) {
         int row = grp_axis == 1 ? axis : (group * groupSize + inner);
         int col = grp_axis == 1 ? (group * groupSize + inner) : axis;
+        if constexpr (grp_axis == 0) {
+            if (row >= src.GetValidRow()) {
+                continue;
+            }
+        }
         const float value = src.data()[GetTileElementOffset<TileDataSrc>(row, col)];
         if constexpr (
             quant_type == QuantType::MXFP8 || (quant_type == QuantType::MXFP4_E2M1 && scale_alg == QuantScaleAlg::NV)) {

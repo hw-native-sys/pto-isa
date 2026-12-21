@@ -91,6 +91,11 @@ void LaunchTQuantDNValidShapeFP32(uint32_t* src, int8_t* dst, uint8_t* exp, void
 template <int StaticRows, int StaticCols, int ValidRows, int ValidCols>
 void LaunchTQuantDNValidShapeNVFP32(uint32_t* src, int8_t* dst, uint8_t* exp, void* stream);
 
+void LaunchUnalignedFP32_64x32_v33x32(float* src, int8_t* dst, uint8_t* exp, void* stream);
+void LaunchUnalignedBF16_40x64_v35x24(uint16_t* src, int8_t* dst, uint8_t* exp, void* stream);
+void LaunchUnalignedFP16_64x128_v47x100(uint16_t* src, int8_t* dst, uint8_t* exp, void* stream);
+void LaunchUnalignedFP32_512x32_v481x32(float* src, int8_t* dst, uint8_t* exp, void* stream);
+void LaunchUnalignedFP32_64x512_v33x512(float* src, int8_t* dst, uint8_t* exp, void* stream);
 } // namespace TQuantDNTest
 
 class TQUANTDNTest : public testing::Test {
@@ -705,3 +710,93 @@ void test_tquant_dn_mxfp4_fp16()
 TEST_F(TQUANTDNTest, case_mxfp4_fp16_64x128) { test_tquant_dn_mxfp4_fp16<64, 128, 128>(); }
 
 TEST_F(TQUANTDNTest, case_mxfp4_fp16_64x480) { test_tquant_dn_mxfp4_fp16<64, 480, 480, false, false, false>(); }
+
+template <typename HostSrcT, int StaticRows, int StaticCols, int ValidRows, int ValidCols, typename LaunchFn>
+void RunUnalignedTailCheck(const char* tag, HostSrcT valOne, HostSrcT valGarbage, LaunchFn launch)
+{
+    aclInit(nullptr);
+    int32_t deviceId = 0;
+    aclrtSetDevice(deviceId);
+    aclrtStream stream = nullptr;
+    aclrtCreateStream(&stream);
+
+    constexpr size_t expRows = (StaticRows + 31) / 32;
+    constexpr size_t dstCols = ((StaticCols + 31) / 32) * 32;
+    constexpr size_t srcElems = StaticRows * StaticCols;
+    constexpr size_t dstElems = StaticRows * dstCols;
+    constexpr size_t expElems = expRows * dstCols;
+
+    std::vector<HostSrcT> hSrc(srcElems, valGarbage);
+    for (size_t r = 0; r < (size_t)ValidRows; ++r) {
+        for (size_t c = 0; c < (size_t)ValidCols; ++c) {
+            hSrc[r * StaticCols + c] = valOne;
+        }
+    }
+    std::vector<int8_t> hDst(dstElems, 0);
+    std::vector<uint8_t> hExp(expElems, 0);
+
+    HostSrcT* dSrc = nullptr;
+    int8_t* dDst = nullptr;
+    uint8_t* dExp = nullptr;
+    aclrtMalloc((void**)&dSrc, srcElems * sizeof(HostSrcT), ACL_MEM_MALLOC_HUGE_FIRST);
+    aclrtMalloc((void**)&dDst, dstElems * sizeof(int8_t), ACL_MEM_MALLOC_HUGE_FIRST);
+    aclrtMalloc((void**)&dExp, expElems * sizeof(uint8_t), ACL_MEM_MALLOC_HUGE_FIRST);
+
+    aclrtMemcpy(dSrc, srcElems * sizeof(HostSrcT), hSrc.data(), srcElems * sizeof(HostSrcT), ACL_MEMCPY_HOST_TO_DEVICE);
+    launch(dSrc, dDst, dExp, stream);
+    aclrtSynchronizeStream(stream);
+    aclrtMemcpy(hDst.data(), dstElems * sizeof(int8_t), dDst, dstElems * sizeof(int8_t), ACL_MEMCPY_DEVICE_TO_HOST);
+    aclrtMemcpy(hExp.data(), expElems * sizeof(uint8_t), dExp, expElems * sizeof(uint8_t), ACL_MEMCPY_DEVICE_TO_HOST);
+
+    aclrtFree(dSrc);
+    aclrtFree(dDst);
+    aclrtFree(dExp);
+    aclrtDestroyStream(stream);
+    aclrtResetDevice(deviceId);
+    aclFinalize();
+
+    int expMis = 0, dstMis = 0;
+    for (size_t c = 0; c < (size_t)ValidCols; ++c) {
+        if (hExp[dstCols + c] != hExp[c])
+            expMis++;
+        for (size_t r = (expRows - 1) * 32; r < (size_t)ValidRows; ++r) {
+            if (hDst[r * dstCols + c] != hDst[c])
+                dstMis++;
+        }
+    }
+    printf(
+        "CLEAN_CHECK %s: exp[0]=%u exp[1]=%u (mis=%d) | dst[0]=%d dst[32]=%d (mis=%d)\n", tag, (unsigned)hExp[0],
+        (unsigned)hExp[(expRows - 1) * dstCols], expMis, (int)hDst[0], (int)hDst[(expRows - 1) * 32 * dstCols], dstMis);
+    EXPECT_NE(hExp[0], 0u);
+    EXPECT_EQ(expMis, 0);
+    EXPECT_EQ(dstMis, 0);
+}
+
+TEST_F(TQUANTDNTest, case_unaligned_validrows_fp32_s64x32_v33x32)
+{
+    RunUnalignedTailCheck<float, 64, 32, 33, 32>(
+        "fp32_s64x32_v33x32", 1.0f, 1024.0f, TQuantDNTest::LaunchUnalignedFP32_64x32_v33x32);
+}
+TEST_F(TQUANTDNTest, case_unaligned_validrows_bf16_s40x64_v35x24)
+{
+    // bf16: 1.0f = 0x3F80, 1024.0f = 0x4480
+    RunUnalignedTailCheck<uint16_t, 40, 64, 35, 24>(
+        "bf16_s40x64_v35x24", 0x3F80u, 0x4480u, TQuantDNTest::LaunchUnalignedBF16_40x64_v35x24);
+}
+TEST_F(TQUANTDNTest, case_unaligned_validrows_fp16_s64x128_v47x100)
+{
+    // fp16: 1.0f = 0x3C00, 1024.0f = 0x6400
+    RunUnalignedTailCheck<uint16_t, 64, 128, 47, 100>(
+        "fp16_s64x128_v47x100", 0x3C00u, 0x6400u, TQuantDNTest::LaunchUnalignedFP16_64x128_v47x100);
+}
+
+TEST_F(TQUANTDNTest, case_unaligned_validrows_fp32_s512x32_v481x32)
+{
+    RunUnalignedTailCheck<float, 512, 32, 481, 32>(
+        "fp32_s512x32_v481x32", 1.0f, 1024.0f, TQuantDNTest::LaunchUnalignedFP32_512x32_v481x32);
+}
+TEST_F(TQUANTDNTest, case_unaligned_validrows_fp32_s64x512_v33x512)
+{
+    RunUnalignedTailCheck<float, 64, 512, 33, 512>(
+        "fp32_s64x512_v33x512", 1.0f, 1024.0f, TQuantDNTest::LaunchUnalignedFP32_64x512_v33x512);
+}

@@ -2123,6 +2123,26 @@ PTO_INTERNAL void UpdateDnAbsMax4(
     }
 }
 
+template <QuantScaleAlg scale_alg, typename T, typename ReduceVecType>
+PTO_INTERNAL void UpdateDnAbsMax1(
+    RegTensor<T>& value0, ReduceVecType& max0, RegTensor<uint16_t>& absMask, MaskReg& preg)
+{
+    if constexpr (scale_alg == QuantScaleAlg::OCP && std::is_same<T, half>::value) {
+        vector_bf16 bf16Value0, bf16Dummy;
+        RegTensor<uint16_t> abs0;
+        Fp16ToBf16PreserveSpecial(value0, value0, bf16Value0, bf16Dummy, preg, preg);
+        vand(abs0, (vector_u16&)bf16Value0, absMask, preg, MODE_ZEROING);
+        vmax((vector_u16&)max0, abs0, (vector_u16&)max0, preg, MODE_ZEROING);
+    } else if constexpr (std::is_same<T, float>::value) {
+        vabs((vector_f32&)value0, (vector_f32&)value0, preg);
+        vmax(max0, value0, max0, preg, MODE_ZEROING);
+    } else {
+        RegTensor<uint16_t> abs0;
+        vand(abs0, (vector_u16&)value0, absMask, preg, MODE_ZEROING);
+        vmax((vector_u16&)max0, abs0, (vector_u16&)max0, preg, MODE_ZEROING);
+    }
+}
+
 template <typename T, typename ReduceVecType>
 PTO_INTERNAL void MergeAndStoreDnAbsMax(
     ReduceVecType& result, ReduceVecType& max0, ReduceVecType& max1, ReduceVecType& max2, ReduceVecType& max3,
@@ -2162,11 +2182,16 @@ PTO_INTERNAL void AbsReduceMax_DN(__ubuf__ T* srcPtr, __ubuf__ T* maxPtr, unsign
     // Match ND: clear the sign bit and compare raw B16 bits so floating vmax cannot consume NaN/Inf.
     if constexpr (!std::is_same<T, float>::value)
         vbr(vu16_abs_mask, (uint16_t)0x7FFF);
+    uint16_t full_grps = static_cast<uint16_t>(validRows / grpSize);
+    uint16_t tail_grps = static_cast<uint16_t>(num_grps_per_col - full_grps);
+    uint16_t rem_rows = static_cast<uint16_t>(validRows - full_grps * grpSize);
+    uint16_t tail_full4 = static_cast<uint16_t>(rem_rows / num_vls_inner_loop);
+    uint16_t tail_rem1 = static_cast<uint16_t>(rem_rows % num_vls_inner_loop);
     uint32_t preg_cols = validCols;
     for (uint16_t i = 0; i < num_vls_per_row; ++i) {
         uint32_t vl_start = i * elementsPerVL;
         MaskReg preg = CreatePredicate<T>(preg_cols);
-        for (uint16_t j = 0; j < num_grps_per_col; ++j) {
+        for (uint16_t j = 0; j < full_grps; ++j) {
             vbr(vreg_max_0, (T)0);
             vbr(vreg_max_1, (T)0);
             vbr(vreg_max_2, (T)0);
@@ -2186,6 +2211,32 @@ PTO_INTERNAL void AbsReduceMax_DN(__ubuf__ T* srcPtr, __ubuf__ T* maxPtr, unsign
             MergeAndStoreDnAbsMax<T>(
                 vreg_max, vreg_max_0, vreg_max_1, vreg_max_2, vreg_max_3, maxPtr, j * StaticCols + i * elementsPerVL,
                 preg);
+        }
+        for (uint16_t tg = 0; tg < tail_grps; ++tg) {
+            vbr(vreg_max_0, (T)0);
+            vbr(vreg_max_1, (T)0);
+            vbr(vreg_max_2, (T)0);
+            vbr(vreg_max_3, (T)0);
+            uint32_t grp_start = full_grps * grpSize * StaticCols;
+            for (uint16_t k = 0; k < tail_full4; ++k) {
+                uint32_t inner_start = k * num_vls_inner_loop * StaticCols;
+                uint32_t offset = vl_start + grp_start + inner_start;
+                vlds(vreg_0, srcPtr + offset, 0, NORM);
+                vlds(vreg_1, srcPtr + offset, 1 * StaticCols, NORM);
+                vlds(vreg_2, srcPtr + offset, 2 * StaticCols, NORM);
+                vlds(vreg_3, srcPtr + offset, 3 * StaticCols, NORM);
+                UpdateDnAbsMax4<scale_alg, T>(
+                    vreg_0, vreg_1, vreg_2, vreg_3, vreg_max_0, vreg_max_1, vreg_max_2, vreg_max_3, vu16_abs_mask,
+                    preg);
+            }
+            uint32_t tail_base = vl_start + grp_start + tail_full4 * num_vls_inner_loop * StaticCols;
+            for (uint16_t t = 0; t < tail_rem1; ++t) {
+                vlds(vreg_0, srcPtr + tail_base + t * StaticCols, 0, NORM);
+                UpdateDnAbsMax1<scale_alg, T>(vreg_0, vreg_max_0, vu16_abs_mask, preg);
+            }
+            MergeAndStoreDnAbsMax<T>(
+                vreg_max, vreg_max_0, vreg_max_1, vreg_max_2, vreg_max_3, maxPtr,
+                full_grps * StaticCols + i * elementsPerVL, preg);
         }
     }
 }
@@ -2219,7 +2270,8 @@ PTO_INTERNAL void calcQuantizedFP8Values_DN_B16(
             vlds((vector_u16&)vb16_scaling, (__ubuf__ uint16_t*)scalingPtr, vl_start + j * SrcStaticCols, NORM);
             vcvt(vb32_scaling_even, vb16_scaling, preg_b16, PART_EVEN);
             vcvt(vb32_scaling_odd, vb16_scaling, preg_b16, PART_ODD);
-            uint16_t groupLimit = static_cast<uint16_t>(grpSize);
+            uint32_t rem_rows = validRows - row_base;
+            uint16_t groupLimit = static_cast<uint16_t>(rem_rows < grpSize ? rem_rows : grpSize);
             for (uint16_t k = 0; k < groupLimit; ++k) {
                 uint32_t r = row_base + k;
                 vlds(vb16_input, srcPtr, r * SrcStaticCols + vl_start, NORM);
@@ -2258,7 +2310,8 @@ PTO_INTERNAL void calcQuantizedFP8Values_DN_float(
         for (uint16_t j = 0; j < num_grps_per_col; ++j) {
             uint32_t row_base = j * grpSize;
             vlds(vf32_scaling, scalingPtr, vl_start + j * SrcStaticCols, NORM);
-            uint16_t groupLimit = static_cast<uint16_t>(grpSize);
+            uint32_t rem_rows = validRows - row_base;
+            uint16_t groupLimit = static_cast<uint16_t>(rem_rows < grpSize ? rem_rows : grpSize);
             for (uint16_t k = 0; k < groupLimit; ++k) {
                 uint32_t r = row_base + k;
                 vlds(vf32_input, srcPtr, r * SrcStaticCols + vl_start, NORM);
@@ -2294,7 +2347,8 @@ PTO_INTERNAL void calcQuantizedFP4E2M1Values_DN_Bf16(
         for (uint16_t j = 0; j < num_grps_per_col; ++j) {
             uint32_t row_base = j * grpSize;
             vlds(vb16_scaling, scalingPtr, vl_start + j * StaticCols, NORM);
-            uint16_t groupLimit = static_cast<uint16_t>(grpSize);
+            uint32_t rem_rows = validRows - row_base;
+            uint16_t groupLimit = static_cast<uint16_t>(rem_rows < grpSize ? rem_rows : grpSize);
             for (uint16_t k = 0; k < groupLimit; ++k) {
                 uint32_t r = row_base + k;
                 vlds(vb16_input, srcPtr, r * StaticCols + vl_start, NORM);
@@ -2374,7 +2428,8 @@ PTO_INTERNAL void calcQuantizedFP4E2M1Values_DN_Fp16(
             vlds((vector_u16&)vb16_scaling, (__ubuf__ uint16_t*)(scalingPtr + vl_start + j * StaticCols), 0, NORM);
             vcvt(vf32_scaling_even, vb16_scaling, preg_b16, PART_EVEN);
             vcvt(vf32_scaling_odd, vb16_scaling, preg_b16, PART_ODD);
-            uint16_t groupLimit = static_cast<uint16_t>(grpSize);
+            uint32_t rem_rows = validRows - row_base;
+            uint16_t groupLimit = static_cast<uint16_t>(rem_rows < grpSize ? rem_rows : grpSize);
             for (uint16_t k = 0; k < groupLimit; ++k) {
                 uint32_t r = row_base + k;
                 calcQuantizedFP4E2M1Values_DN_Fp16_Row<DstStaticRows, StaticCols>(

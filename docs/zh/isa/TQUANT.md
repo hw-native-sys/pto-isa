@@ -49,6 +49,8 @@
 
 无分组结构；`scale` 是每Tile的FP32乘数（通常为量化步长的倒数），非对称模式下的 `offset` 为每Tile的FP32标量/向量。为避免二次舍入，Atlas A2/A3 训练系列产品/Atlas A2/A3 推理系列产品上的类型转换链为 `FP32 → S32 → FP16 → INT8`；Ascend 950PR/Ascend 950DT使用原生广播 + 类型转换（无需 `tmp`）。输入必须为 **FP32**。Atlas A2/A3 训练系列产品/Atlas A2/A3 推理系列产品上全部中间结果 —— scale/offset 广播、缩放后的FP32块与类型转换链 —— 都存放在 `tmp` 中；`src` 不会被写入，调用方可自行决定是否复用输入（见下方 INT8 `tmp` 预算）。
 
+例如，当 `x = 2` 且 `scale = 0.5` 时，对称模式在裁剪前得到 `round(2 * 0.5) = 1`；`scale` 不是除数。
+
 ## C++内建接口
 
 声明于 `include/pto/common/pto_instr.hpp`。
