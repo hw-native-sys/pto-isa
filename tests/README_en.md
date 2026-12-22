@@ -53,6 +53,20 @@ Common test entry points:
 - `validate_op_coverage.py`: Operator coverage validation script
 - `validate_testcase_names.py`: Testcase name validation script
 
+> **Cost model BF16 coverage:** assertions under `costmodel/st_a5_fit` that need a
+> real `bfloat16_t` host type are controlled by the compile-time macro
+> `PTO_COSTMODEL_NATIVE_BFLOAT16`, which `include/pto/common/type.hpp` defines by
+> feature detection. The macro is authoritative; version numbers are rules of
+> thumb: g++ needs C++23 `std::bfloat16_t` (its standard library must provide
+> `<stdfloat>` and define `__STDCPP_BFLOAT16_T__`, typically g++ >= 14), while
+> clang needs `__bf16` to be available (typically clang >= 15). When the
+> toolchain does not qualify, only the BF16-specific sub-blocks are compiled out;
+> assertions for every other dtype still run, and the affected tests are reported
+> via `GTEST_SKIP` (for example `BfloatTypeIdentity` and
+> `Bfloat16HoldoutSkippedWithoutNativeBfloat16`) so the coverage gap stays
+> visible in the test report. Rebuild with a toolchain that satisfies
+> the feature detection to run the full BF16 coverage.
+
 ## Prerequisites: GTest
 
 All ST suites use GoogleTest:
