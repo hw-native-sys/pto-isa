@@ -47,6 +47,7 @@ If you are new to PTO Tile Lib, we recommend reading in the following order:
 - [Linx PTO-C CPU simulator](linx-cpu-sim.md)
 - [Test Guide](../../tests/README_en.md): test entry points, scripts, and common commands
 - [Documentation Build Guide](website.md): how to build the docs locally with MkDocs
+- [SuperNPUBench PTO-C CPU-SIM Harness](linx-supernpubench.md): source migration adapter, bridge helpers, and 612-case manifest runner
 
 ### 4. Other Related Documents
 
