@@ -25,6 +25,7 @@ See LICENSE in the root of the software repository for the full text of the Lice
 #include <vector>
 
 #include <pto/cpu/target_config.hpp>
+#include "../../../common/detail/linx_msgb_sim_bridge.hpp"
 
 namespace pto {
 PTO_CPU_TARGET_NAMESPACE_BEGIN
@@ -189,6 +190,7 @@ void runCore(Function fn, CoreConfig config = {})
             workers[pe] = std::thread([&, pe] {
                 peIndex = pe;
                 currentCore = &core;
+                ::pto::linx_collective::tlsCoreSyncHook = &syncCore;
                 try {
                     fn();
                 } catch (...) {
@@ -205,6 +207,7 @@ void runCore(Function fn, CoreConfig config = {})
                         core.error = std::make_exception_ptr(std::invalid_argument("divergent Linx Core4 collective"));
                     core.changed.notify_all();
                 }
+                ::pto::linx_collective::tlsCoreSyncHook = nullptr;
                 currentCore = nullptr;
             });
             ++launched;
