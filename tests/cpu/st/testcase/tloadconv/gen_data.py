@@ -132,6 +132,66 @@ def generate_cpu_valid_suite(prefix, cases):
         print(f"  -> Shape: {raw_shape} | Valid: {valid_shape} | DType: {dtype_str}")
 
 
+def ncdhw_to_dc1hw_n16_16_c0(ncdhw_tensor, c0):
+    n_ori, c_ori, d, h, w = ncdhw_tensor.shape
+    n_pad = ((n_ori + 15) // 16) * 16
+    c_pad = ((c_ori + c0 - 1) // c0) * c0
+    c1 = c_pad // c0
+    pad_width = ((0, n_pad - n_ori), (0, c_pad - c_ori), (0, 0), (0, 0), (0, 0))
+    ncdhw_padded = np.pad(ncdhw_tensor, pad_width, mode="constant", constant_values=0)
+    nc1c0dhw = ncdhw_padded.reshape(n_pad, c1, c0, d, h, w)
+    n16_c1c0dhw = nc1c0dhw.reshape(n_pad // 16, 16, c1, c0, d, h, w)
+    # (N1, 16, C1, C0, D, H, W) -> (D, C1, H, W, N1, 16, C0), matching the A5 TLoad reference.
+    transposed = np.transpose(n16_c1c0dhw, axes=(4, 2, 5, 6, 0, 1, 3))
+    return transposed.reshape(d * c1 * h * w, n_pad // 16, 16, c0)
+
+
+# (suffix, src_shape, dtype, valid_shape): src is NCDHW, dst is FRACTAL_Z_3D [DC1HW, N1, 16, C0].
+ncdhw_fz3d_cases = [
+    ("case_NCDHW_FZ3D_padding_int8", (5, 45, 2, 2, 2), "int8", None),
+    ("case_NCDHW_FZ3D_multi_fp32", (17, 17, 2, 2, 2), "float32", None),
+    ("case_NCDHW_FZ3D_fp16", (3, 17, 2, 3, 4), "float16", None),
+    ("case_NCDHW_FZ3D_valid_fp16", (3, 17, 2, 3, 4), "float16", (40, 1, 10, 16)),
+]
+
+
+def generate_cpu_ncdhw_fz3d_suite(prefix, cases):
+    type_map = {
+        "float16": (np.float16, 2),
+        "half": (np.float16, 2),
+        "float32": (np.float32, 4),
+        "float": (np.float32, 4),
+        "int8": (np.int8, 1),
+    }
+
+    for suffix, src_shape, dtype_str, valid_shape in cases:
+        folder_name = f"{prefix}.{suffix}"
+        if not os.path.exists(folder_name):
+            os.makedirs(folder_name)
+
+        np_type, type_size = type_map[dtype_str.lower()]
+        c0 = 32 // type_size
+        total_elements = int(np.prod(src_shape))
+        data = NumExt.astype((np.arange(total_elements) % 256).reshape(src_shape), np_type)
+        golden_full = ncdhw_to_dc1hw_n16_16_c0(data, c0=c0)
+
+        if valid_shape is None:
+            golden = golden_full
+        else:
+            golden = np.full(golden_full.shape, VALID_SENTINEL, dtype=golden_full.dtype)
+            valid_slice = tuple(slice(0, int(v)) for v in valid_shape)
+            golden[valid_slice] = golden_full[valid_slice]
+
+        input_path = os.path.join(folder_name, "input.bin")
+        golden_path = os.path.join(folder_name, "golden.bin")
+        NumExt.write_array(input_path, data, np_type)
+        NumExt.write_array(golden_path, golden, np_type)
+
+        print(f"Generated: {folder_name}")
+        print(f"  -> Src Shape: {src_shape} | Dst Shape: {golden_full.shape} | DType: {dtype_str}")
+
+
 if __name__ == "__main__":
     generate_cpu_test_suite("TLoadConvTest", test_cases)
     generate_cpu_valid_suite("TLoadConvTest", valid_test_cases)
+    generate_cpu_ncdhw_fz3d_suite("TLoadConvTest", ncdhw_fz3d_cases)
