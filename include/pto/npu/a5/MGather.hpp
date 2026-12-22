@@ -12,12 +12,16 @@ See LICENSE in the root of the software repository for the full text of the Lice
 #define MGATHER_HPP
 
 #include <pto/common/arch_macro.hpp>
+#include <pto/common/debug.h>
 #include <pto/common/utils.hpp>
 #include <pto/common/constants.hpp>
 #include <pto/common/pto_tile.hpp>
 #include <pto/common/arch_cce_intrinsic.hpp>
 #include "common.hpp"
 #include "utils.hpp"
+#if defined(PTO_NPU_ARCH_A5) && defined(__CCE_AICORE__)
+#include <pto/common/event.hpp>
+#endif
 
 namespace pto {
 
@@ -668,6 +672,468 @@ PTO_INTERNAL void MGATHER_IMPL(TileDst& dst, GlobalTable& table, IdxSrc& indices
             dst.data(), tablePtr, idxPtr, scratchPtr, validRow, validCol, tableSize, idxRowStride);
     }
 }
+
+#if defined(PTO_NPU_ARCH_A5) && defined(__CCE_AICORE__)
+constexpr uint64_t GATHER_PAIR_REVERSED = uint64_t{1} << 62;
+constexpr uint64_t GATHER_PAIR_ACTIVE = uint64_t{1} << 63;
+
+namespace detail {
+
+constexpr uint64_t GATHER_MAX_SOURCE_DISTANCE = (uint64_t{1} << 40) - 1;
+constexpr uint64_t GATHER_PAIR_STRIDES_MASK = (uint64_t{1} << 61) - 1;
+constexpr uint32_t GATHER_BATCH = 4;
+
+template <typename TileDst, typename GlobalTable>
+struct GatherDmaGeometry {
+    using T = typename TileDst::DType;
+    static constexpr uint64_t PACK_FACTOR = TileDst::kPackedElementsPerByte;
+    static constexpr int64_t RECORD_COLS = GlobalTable::staticShape[GlobalTensorDim::DIM_4];
+    static constexpr int64_t SOURCE_STRIDE = GlobalTable::staticStride[GlobalTensorDim::DIM_3];
+    static constexpr int64_t TABLE_ROWS = GlobalTable::staticShape[GlobalTensorDim::DIM_3];
+
+    static_assert(
+        is_global_data_v<GlobalTable> && GlobalTable::layout == Layout::ND &&
+            GlobalTable::staticShape[GlobalTensorDim::DIM_0] == 1 &&
+            GlobalTable::staticShape[GlobalTensorDim::DIM_1] == 1 &&
+            GlobalTable::staticShape[GlobalTensorDim::DIM_2] == 1 &&
+            GlobalTable::staticStride[GlobalTensorDim::DIM_4] == 1 && RECORD_COLS > 0 &&
+            (TABLE_ROWS > 0 || TABLE_ROWS == DYNAMIC) && std::is_same_v<T, typename GlobalTable::RawDType>,
+        "DMA MGATHER needs an ND table of shape [1, 1, 1, rows, cols] with unit inner stride and matching dtype.");
+    static_assert(
+        RECORD_COLS < ((uint64_t{1} << 17) * PACK_FACTOR) / sizeof(T) && RECORD_COLS % PACK_FACTOR == 0,
+        "DMA MGATHER needs a record whose byte length fits the 17-bit DMA length field.");
+    static constexpr bool VALID_SOURCE_STRIDE = (SOURCE_STRIDE >= RECORD_COLS) && (SOURCE_STRIDE > 0) &&
+                                                SOURCE_STRIDE % PACK_FACTOR == 0 &&
+                                                SOURCE_STRIDE / PACK_FACTOR <= UINT64_MAX / sizeof(T);
+    static_assert(VALID_SOURCE_STRIDE, "DMA MGATHER needs a static source row stride at least as large as the record.");
+
+    static constexpr uint64_t RECORD_BYTES = (RECORD_COLS / PACK_FACTOR) * sizeof(T);
+    static constexpr uint64_t SOURCE_STRIDE_BYTES = VALID_SOURCE_STRIDE ? (SOURCE_STRIDE / PACK_FACTOR) * sizeof(T) : 0;
+    static constexpr uint64_t MAX_PAIR_ROWS =
+        SOURCE_STRIDE_BYTES == 0 ? 0 : GATHER_MAX_SOURCE_DISTANCE / SOURCE_STRIDE_BYTES;
+    static constexpr bool TABLE_DISTANCE_FITS = TABLE_ROWS > 0 &&
+                                                static_cast<uint64_t>(TABLE_ROWS - 1) <= MAX_PAIR_ROWS;
+    static constexpr bool FLAT = TileDst::Rows == 1 && TileDst::ValidCol > RECORD_COLS;
+
+    static_assert(
+        TileDst::Loc == TileType::Vec && TileDst::isRowMajor && TileDst::SFractal == SLayout::NoneBox &&
+            TileDst::ValidRow > 0 &&
+            ((FLAT && TileDst::ValidCol % RECORD_COLS == 0) || TileDst::ValidCol == RECORD_COLS),
+        "DMA MGATHER needs a static row-major UB destination with full valid records.");
+
+    static constexpr uint32_t RECORD_COUNT = FLAT ? TileDst::ValidCol / RECORD_COLS : TileDst::ValidRow;
+    static constexpr uint64_t DST_STRIDE_BYTES = FLAT ? RECORD_BYTES : (TileDst::Cols / PACK_FACTOR) * sizeof(T);
+    static constexpr uint64_t DST_STRIDE_CONFIG = DST_STRIDE_BYTES << 40;
+    static constexpr uint64_t LENGTH_CONFIG = RECORD_BYTES << 25;
+
+    static_assert(
+        RECORD_BYTES % 32 == 0 && SOURCE_STRIDE_BYTES % 32 == 0 && DST_STRIDE_BYTES % 32 == 0 &&
+            DST_STRIDE_BYTES < (uint64_t{1} << 21),
+        "DMA MGATHER requires 32-byte aligned record lengths and strides; the UB stride must fit 21 bits.");
+
+    PTO_INTERNAL static void copySingle(__ubuf__ uint8_t* dst, __gm__ uint8_t* src)
+    {
+#if defined(PTO_COMPILE_VEC)
+        copy_gm_to_ubuf_align_v2(dst, src, LENGTH_CONFIG | (uint64_t{1} << 4), DST_STRIDE_CONFIG);
+#endif
+    }
+
+    PTO_INTERNAL static void copyPaired(__ubuf__ uint8_t* dst, __gm__ uint8_t* src, uint64_t strides)
+    {
+#if defined(PTO_COMPILE_VEC)
+        copy_gm_to_ubuf_align_v2(dst, src, LENGTH_CONFIG | (uint64_t{2} << 4), strides);
+#endif
+    }
+
+    // Check the order even when the static table size guarantees that the distance fits.
+    PTO_INTERNAL static constexpr bool canPair(uint64_t first, uint64_t second)
+    {
+        return second >= first && (TABLE_DISTANCE_FITS || second - first <= GATHER_MAX_SOURCE_DISTANCE);
+    }
+
+    PTO_INTERNAL static void copyOrderedPair(
+        __ubuf__ uint8_t* dst, __gm__ uint8_t* src, uint64_t first, uint64_t second)
+    {
+        if (canPair(first, second)) {
+            copyPaired(dst, src + first, DST_STRIDE_CONFIG | (second - first));
+        } else {
+            copySingle(dst, src + first);
+            copySingle(dst + DST_STRIDE_BYTES, src + second);
+        }
+    }
+};
+
+template <typename Index, uint32_t Rows>
+PTO_INTERNAL void checkGatherIds()
+{
+    using T = remove_gm_t<typename Index::DType>;
+    static_assert(
+        std::is_same_v<T, int32_t> || std::is_same_v<T, uint32_t>, "DMA MGATHER requires int32_t or uint32_t row IDs.");
+    if constexpr (is_global_data_v<Index>) {
+        constexpr auto& shape = Index::staticShape;
+        constexpr auto& stride = Index::staticStride;
+        static_assert(
+            Index::layout == Layout::ND && shape[0] == 1 && shape[1] == 1 && shape[2] == 1 &&
+                ((shape[3] == 1 && shape[4] == Rows && stride[4] == 1) ||
+                 (shape[3] == Rows && shape[4] == 1 && stride[3] == 1)),
+            "DMA MGATHER requires a contiguous GM vector with one ID per destination record.");
+    } else {
+        static_assert(
+            Index::Loc == TileType::Vec && Index::SFractal == SLayout::NoneBox &&
+                ((Index::isRowMajor && Index::ValidRow == 1 && Index::ValidCol == Rows) ||
+                 (!Index::isRowMajor && Index::ValidRow == Rows && Index::ValidCol == 1)),
+            "DMA MGATHER requires a contiguous UB vector with one ID per destination record.");
+    }
+}
+
+template <typename Metadata, typename Word, uint32_t Rows, uint32_t Cols>
+constexpr bool isGatherMetadata =
+    Metadata::Loc == TileType::Vec && Metadata::isRowMajor && Metadata::SFractal == SLayout::NoneBox &&
+    Metadata::ValidRow == Rows && Metadata::ValidCol == Cols && std::is_same_v<typename Metadata::DType, Word>;
+
+#if defined(__PTO_AUTO__) && defined(PTO_COMPILE_VEC)
+// Expose the scalar use of offsets to auto-sync before the MTE2 tile function.
+// Otherwise the VF's output and the next loop's ID load can share a V -> MTE2 flag.
+template <typename OffsetTile>
+__tf__ PTO_INTERNAL void waitGatherOffsets([[maybe_unused]] typename OffsetTile::TileDType __in__ offsets)
+{
+    pipe_barrier(PIPE_ALL);
+}
+#endif
+
+// Load adjacent entries before issuing copies so the scalar pipe can combine UB loads.
+template <bool ByteOffsets, typename Geometry, uint32_t Count, typename IndexPtr>
+PTO_INTERNAL void gatherOrderedBatch(__ubuf__ uint8_t* dst, __gm__ uint8_t* src, IndexPtr indices, uint32_t start)
+{
+    uint64_t offsets[Count];
+#pragma unroll
+    for (uint32_t i = 0; i < Count; ++i) {
+        const auto value = indices[start + i];
+        if constexpr (ByteOffsets) {
+            offsets[i] = value;
+        } else {
+            offsets[i] = static_cast<uint32_t>(value) * Geometry::SOURCE_STRIDE_BYTES;
+        }
+    }
+#pragma unroll
+    for (uint32_t i = 0; i < Count / 2; ++i) {
+        Geometry::copyOrderedPair(
+            dst + (start + 2 * i) * Geometry::DST_STRIDE_BYTES, src, offsets[2 * i], offsets[2 * i + 1]);
+    }
+    if constexpr (Count % 2 != 0) {
+        Geometry::copySingle(dst + (start + Count - 1) * Geometry::DST_STRIDE_BYTES, src + offsets[Count - 1]);
+    }
+}
+
+template <bool ByteOffsets, typename Geometry, typename IndexPtr>
+PTO_INTERNAL void gatherOrdered(
+    __ubuf__ uint8_t* dst, __gm__ uint8_t* src, IndexPtr indices, [[maybe_unused]] int64_t tableRows)
+{
+#ifdef _DEBUG
+    // Validate the entire selection before the first payload DMA, including the tail.
+    if (tableRows <= 0) {
+        PTO_ASSERT(false, "DMA MGATHER requires a positive table row count.");
+        return;
+    }
+#pragma unroll 1
+    for (uint32_t i = 0; i < Geometry::RECORD_COUNT; ++i) {
+        const int64_t value = indices[i];
+        if constexpr (ByteOffsets) {
+            constexpr uint64_t STRIDE = Geometry::SOURCE_STRIDE_BYTES;
+            if (value < 0 || value % STRIDE != 0 || value / STRIDE >= static_cast<uint64_t>(tableRows)) {
+                PTO_ASSERT(
+                    false, "DMA MGATHER byte offset at entry %u must point to the start of a valid table row.", i);
+                return;
+            }
+        } else if (value < 0 || value >= tableRows) {
+            PTO_ASSERT(false, "DmaScalar row ID at entry %u is outside the table.", i);
+            return;
+        }
+    }
+#endif
+    constexpr uint32_t BATCH = GATHER_BATCH;
+    constexpr uint32_t BATCHED = Geometry::RECORD_COUNT / BATCH * BATCH;
+#pragma unroll 1
+    for (uint32_t i = 0; i < BATCHED; i += BATCH) {
+        gatherOrderedBatch<ByteOffsets, Geometry, BATCH>(dst, src, indices, i);
+    }
+    if constexpr (BATCHED != Geometry::RECORD_COUNT) {
+        gatherOrderedBatch<ByteOffsets, Geometry, Geometry::RECORD_COUNT - BATCHED>(dst, src, indices, BATCHED);
+    }
+}
+
+template <typename TileDst, typename GlobalTable, typename GlobalIndex>
+__tf__ PTO_INTERNAL OP_NAME(MGATHER) OP_TYPE(memory) void gatherGmIds(
+    typename TileDst::TileDType __in__ __out__ dst, typename GlobalTable::DType __in__* table,
+    typename GlobalIndex::DType __in__* indices, int64_t tableRows)
+{
+    using Geometry = GatherDmaGeometry<TileDst, GlobalTable>;
+    auto* dstBytes = reinterpret_cast<__ubuf__ uint8_t*>(__cce_get_tile_ptr(dst));
+    gatherOrdered<false, Geometry>(dstBytes, reinterpret_cast<__gm__ uint8_t*>(table), indices, tableRows);
+}
+
+template <bool AllActive, typename Geometry, uint32_t Count, bool OddTail = false>
+PTO_INTERNAL void gatherPairedBatch(
+    __ubuf__ uint8_t* dst, __gm__ uint8_t* src, const __ubuf__ uint64_t* offsets, const __ubuf__ uint64_t* controls,
+    uint32_t start)
+{
+    uint64_t first[Count];
+    uint64_t control[Count];
+#pragma unroll
+    for (uint32_t i = 0; i < Count; ++i) {
+        control[i] = controls[start + i];
+        first[i] = offsets[start + i];
+    }
+#pragma unroll
+    for (uint32_t i = 0; i < Count; ++i) {
+        const uint32_t row = 2 * (start + i);
+        if (AllActive || (control[i] & GATHER_PAIR_ACTIVE) != 0) {
+            auto* dstRow = dst + row * Geometry::DST_STRIDE_BYTES;
+            auto* srcRow = src + first[i];
+            if constexpr (OddTail) {
+                Geometry::copySingle(dstRow, srcRow);
+            } else {
+                Geometry::copyPaired(dstRow, srcRow, control[i] & GATHER_PAIR_STRIDES_MASK);
+            }
+        }
+    }
+}
+
+template <bool AllActive, typename Geometry>
+PTO_INTERNAL void gatherPaired(
+    __ubuf__ uint8_t* dstBytes, __gm__ uint8_t* srcBytes, const __ubuf__ uint64_t* offsets,
+    const __ubuf__ uint64_t* controls, [[maybe_unused]] int64_t tableRows)
+{
+    constexpr bool ODD_TAIL = Geometry::RECORD_COUNT % 2 != 0;
+    constexpr uint32_t COUNT = Geometry::RECORD_COUNT / 2;
+    constexpr uint32_t BATCH = GATHER_BATCH;
+    constexpr uint32_t BATCHED_COUNT = COUNT / BATCH * BATCH;
+#ifdef _DEBUG
+    // Check descriptors before issuing any DMA, outside the unrolled copy loop.
+    constexpr uint64_t STRIDE = Geometry::SOURCE_STRIDE_BYTES;
+    const uint64_t rows = static_cast<uint64_t>(tableRows);
+#pragma unroll 1
+    for (uint32_t i = 0; i < COUNT + ODD_TAIL; ++i) {
+        const uint64_t control = controls[i];
+        const bool active = (control & GATHER_PAIR_ACTIVE) != 0;
+        if (!active) {
+            if constexpr (AllActive) {
+                PTO_ASSERT(false, "DmaPaired descriptor %u is inactive with AllActive enabled.", i);
+                return;
+            }
+            continue;
+        }
+        const uint64_t first = offsets[i];
+        if (tableRows <= 0 || first % STRIDE != 0 || first / STRIDE >= rows) {
+            PTO_ASSERT(false, "DmaPaired descriptor %u has an invalid first source row.", i);
+            return;
+        }
+        if (i == COUNT) {
+            break; // The odd tail only reads the first record.
+        }
+        const uint64_t distance = control & GATHER_MAX_SOURCE_DISTANCE;
+        // Bound the distance in rows without overflowing the byte extent of the table.
+        if (distance % STRIDE != 0 || distance / STRIDE >= rows - first / STRIDE || distance > UINT64_MAX - first) {
+            PTO_ASSERT(false, "DmaPaired descriptor %u has an invalid second source row.", i);
+            return;
+        }
+        if (((control & GATHER_PAIR_STRIDES_MASK) >> 40) != Geometry::DST_STRIDE_BYTES) {
+            PTO_ASSERT(false, "DmaPaired descriptor %u has the wrong destination stride.", i);
+            return;
+        }
+    }
+#endif
+
+    // Unrolling two complete, active batches lets the compiler pair the wide UB loads.
+    // Keep one batch in the loop body when activity checks or a remainder are needed.
+    constexpr uint32_t UNROLL = AllActive && COUNT % (2 * BATCH) == 0 ? 2 : 1;
+#pragma unroll UNROLL
+    for (uint32_t start = 0; start < BATCHED_COUNT; start += BATCH) {
+        gatherPairedBatch<AllActive, Geometry, BATCH>(dstBytes, srcBytes, offsets, controls, start);
+    }
+    if constexpr (BATCHED_COUNT != COUNT) {
+        gatherPairedBatch<AllActive, Geometry, COUNT - BATCHED_COUNT>(
+            dstBytes, srcBytes, offsets, controls, BATCHED_COUNT);
+    }
+    if constexpr (ODD_TAIL) {
+        gatherPairedBatch<AllActive, Geometry, 1, true>(dstBytes, srcBytes, offsets, controls, COUNT);
+    }
+}
+
+// The destination is also an input so row padding and inactive DmaPaired records survive.
+template <GatherMode Mode, bool AllActive, typename TileDst, typename GlobalTable, typename IndexTile>
+__tf__ PTO_INTERNAL OP_NAME(MGATHER) OP_TYPE(memory) void gatherUbEntries(
+    typename TileDst::TileDType __in__ __out__ dst, typename GlobalTable::DType __in__* table,
+    typename IndexTile::TileDType __in__ entries, int64_t tableRows)
+{
+    using Geometry = GatherDmaGeometry<TileDst, GlobalTable>;
+    auto* dstBytes = reinterpret_cast<__ubuf__ uint8_t*>(__cce_get_tile_ptr(dst));
+    auto* srcBytes = reinterpret_cast<__gm__ uint8_t*>(table);
+    auto* entryPtr = __cce_get_tile_ptr(entries);
+#if defined(__PTO_AUTO__) && defined(PTO_COMPILE_VEC)
+    // Synchronize direct UB reads here to keep loop-carried TLOAD flags balanced.
+    // DmaVector orders its VF writes in waitGatherOffsets.
+    if constexpr (Mode != GatherMode::DmaVector) {
+        pipe_barrier(PIPE_ALL);
+    }
+#endif
+    if constexpr (Mode == GatherMode::DmaPaired) {
+        gatherPaired<AllActive, Geometry>(dstBytes, srcBytes, entryPtr, entryPtr + IndexTile::Cols, tableRows);
+    } else {
+        gatherOrdered<Mode != GatherMode::DmaScalar, Geometry>(dstBytes, srcBytes, entryPtr, tableRows);
+    }
+}
+
+template <uint32_t Count, uint64_t Stride>
+PTO_INTERNAL void prepareGatherOffsetChunk(__ubuf__ uint32_t* src, __ubuf__ uint32_t* dst, vector_u32 strideLow)
+{
+    constexpr uint32_t IDS_PER_VECTOR = CCE_VL / sizeof(uint32_t);
+    vector_u32 index, lane;
+    MaskReg mask;
+    if constexpr (Count == IDS_PER_VECTOR) {
+        mask = pset_b32(PAT_ALL);
+        vlds(index, src, 0, NORM);
+    } else if constexpr (Count == IDS_PER_VECTOR / 2) {
+        // UNPK reads half a vector into even lanes. Compact them and store only the first 32 products.
+        vector_u32 unpacked, unused;
+        vlds(unpacked, src, 0, UNPK_B32);
+        vdintlv(index, unused, unpacked, unpacked);
+        mask = pset_b32(PAT_ALL);
+    } else {
+        // Normal vector loads have a full-vector footprint. Gather only the live IDs in the tail.
+        uint32_t lanes = Count;
+        mask = plt_b32(lanes, POST_UPDATE);
+        vci((vector_s32&)lane, 0, INC_ORDER);
+        vgather2(index, src, lane, mask);
+    }
+
+    vector_u32 low, high;
+    vmull(low, high, index, strideLow, mask);
+    if constexpr (Stride > UINT32_MAX) {
+        // Add the high half of the stride's contribution at bit 32.
+        vector_s32 strideHigh;
+        vbr(strideHigh, static_cast<int32_t>(Stride >> 32));
+        vmula((vector_s32&)high, (vector_s32&)index, strideHigh, mask, MODE_ZEROING);
+    }
+    if constexpr (Count == IDS_PER_VECTOR) {
+        // INTLV_B32 writes both vectors in full, even with a partial predicate.
+        vsts(low, high, dst, 0, INTLV_B32, mask);
+    } else if constexpr (Count == IDS_PER_VECTOR / 2) {
+        vector_u32 packed, unused;
+        vintlv(packed, unused, low, high);
+        vsts(packed, dst, 0, NORM_B32, mask);
+    } else {
+        // Reuse the live ID lanes to write only words 2*i and 2*i+1, even at the end of UB.
+        vector_u32 lowWord, highWord;
+        pto_vshls(lowWord, lane, uint32_t{1}, mask);
+        vadds(highWord, lowWord, 1u, mask, MODE_ZEROING);
+        vscatter(low, dst, lowWord, mask);
+        vscatter(high, dst, highWord, mask);
+    }
+}
+
+template <typename Geometry, typename IdxTile, typename OffsetTile>
+__tf__ PTO_INTERNAL void prepareGatherOffsets(
+    typename IdxTile::TileDType __in__ ids, typename OffsetTile::TileDType __out__ offsets)
+{
+#if defined(PTO_COMPILE_VEC)
+    constexpr uint32_t IDS_PER_VECTOR = CCE_VL / sizeof(uint32_t);
+    constexpr uint16_t FULL_CHUNKS = Geometry::RECORD_COUNT / IDS_PER_VECTOR;
+    constexpr uint32_t FULL_ROWS = FULL_CHUNKS * IDS_PER_VECTOR;
+    constexpr uint32_t TAIL_ROWS = Geometry::RECORD_COUNT % IDS_PER_VECTOR;
+    auto* src = reinterpret_cast<__ubuf__ uint32_t*>(__cce_get_tile_ptr(ids));
+    auto* dst = reinterpret_cast<__ubuf__ uint32_t*>(__cce_get_tile_ptr(offsets));
+    __VEC_SCOPE__
+    {
+        vector_u32 strideLow;
+        vbr(strideLow, static_cast<uint32_t>(Geometry::SOURCE_STRIDE_BYTES));
+        for (uint16_t chunk = 0; chunk < FULL_CHUNKS; ++chunk) {
+            const uint32_t row = chunk * IDS_PER_VECTOR;
+            prepareGatherOffsetChunk<IDS_PER_VECTOR, Geometry::SOURCE_STRIDE_BYTES>(
+                src + row, dst + 2 * row, strideLow);
+        }
+        if constexpr (TAIL_ROWS != 0) {
+            prepareGatherOffsetChunk<TAIL_ROWS, Geometry::SOURCE_STRIDE_BYTES>(
+                src + FULL_ROWS, dst + 2 * FULL_ROWS, strideLow);
+        }
+    }
+#endif
+}
+
+template <typename GlobalTable>
+PTO_INTERNAL int64_t gatherTableRows([[maybe_unused]] GlobalTable& table)
+{
+#ifdef _DEBUG
+    return table.GetShape(GlobalTensorDim::DIM_3);
+#else
+    return 0;
+#endif
+}
+
+} // namespace detail
+
+template <GatherMode Mode, bool AllActive, typename TileDst, typename GlobalTable, typename Index>
+PTO_INTERNAL void MGATHER_DMA_IMPL(TileDst& dst, GlobalTable& table, Index& idx)
+{
+    using Geometry = detail::GatherDmaGeometry<TileDst, GlobalTable>;
+    using IndexData = std::remove_cv_t<Index>;
+    constexpr bool IS_UB_TILE = is_tile_data_v<std::remove_const_t<Index>>;
+    const int64_t tableRows = detail::gatherTableRows(table);
+    if constexpr (is_global_data_v<IndexData>) {
+        if constexpr (Mode != GatherMode::DmaScalar) {
+            static_assert(Mode == GatherMode::DmaScalar, "Only DmaScalar accepts a GM index tensor.");
+        } else if constexpr (!is_global_data_v<Index>) {
+            static_assert(is_global_data_v<Index>, "DmaScalar needs a non-const, non-volatile GM index tensor.");
+        } else {
+            detail::checkGatherIds<IndexData, Geometry::RECORD_COUNT>();
+            detail::gatherGmIds<TileDst, GlobalTable, Index>(dst.data(), table.data(), idx.data(), tableRows);
+        }
+    } else if constexpr (IS_UB_TILE) {
+        constexpr bool VALID = Mode == GatherMode::DmaScalar ||
+                               (Mode == GatherMode::DmaOffsets &&
+                                detail::isGatherMetadata<IndexData, int64_t, 1, Geometry::RECORD_COUNT>) ||
+                               (Mode == GatherMode::DmaPaired &&
+                                detail::isGatherMetadata<IndexData, uint64_t, 2, (Geometry::RECORD_COUNT + 1) / 2>);
+        if constexpr (VALID) {
+            if constexpr (Mode == GatherMode::DmaScalar) {
+                detail::checkGatherIds<IndexData, Geometry::RECORD_COUNT>();
+            }
+            detail::gatherUbEntries<Mode, AllActive, TileDst, GlobalTable, Index>(
+                dst.data(), table.data(), idx.data(), tableRows);
+        } else {
+            static_assert(
+                VALID, "DMA MGATHER requires a row-major UB tile of the specified metadata type and valid shape.");
+        }
+    } else {
+        static_assert(IS_UB_TILE, "DMA MGATHER needs a non-volatile UB tile or a GM index tensor.");
+    }
+}
+
+template <event_t OffsetSyncEventId, typename TileDst, typename GlobalTable, typename IndexTile, typename OffsetTile>
+PTO_INTERNAL void MGATHER_DMA_IMPL(TileDst& dst, GlobalTable& table, IndexTile& idx, OffsetTile& tmp)
+{
+    using Geometry = detail::GatherDmaGeometry<TileDst, GlobalTable>;
+    using IndexData = std::remove_const_t<IndexTile>;
+    if constexpr (!is_tile_data_v<IndexData>) {
+        static_assert(is_tile_data_v<IndexData>, "DmaVector needs IDs in UB. Use TLOAD to stage GM indices.");
+    } else if constexpr (!detail::isGatherMetadata<OffsetTile, int64_t, 1, Geometry::RECORD_COUNT>) {
+        static_assert(
+            (detail::isGatherMetadata<OffsetTile, int64_t, 1, Geometry::RECORD_COUNT>),
+            "DmaVector needs a row-major UB scratch tile with one int64_t offset per row.");
+    } else {
+        detail::checkGatherIds<IndexData, Geometry::RECORD_COUNT>();
+        detail::prepareGatherOffsets<Geometry, IndexTile, OffsetTile>(idx.data(), tmp.data());
+#if defined(__PTO_AUTO__) && defined(PTO_COMPILE_VEC)
+        detail::waitGatherOffsets<OffsetTile>(tmp.data());
+#elif defined(PTO_COMPILE_VEC)
+        PtoSetWaitFlag<PIPE_V, PIPE_S>(OffsetSyncEventId, OffsetSyncEventId);
+#endif
+        detail::gatherUbEntries<GatherMode::DmaVector, false, TileDst, GlobalTable, OffsetTile>(
+            dst.data(), table.data(), tmp.data(), detail::gatherTableRows(table));
+    }
+}
+
+#endif // PTO_NPU_ARCH_A5 && __CCE_AICORE__
 
 } // namespace pto
 

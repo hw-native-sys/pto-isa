@@ -539,6 +539,7 @@ TEST(A5ObservableMetadataFit, IndependentPublicPathAccuracy)
         SCOPED_TRACE("ext_tpartmul_int32_equal_holdout_1");
         Check<3, int32_t, 40, 96, 40, 96>(40, 96, 40, 96, 0, 0, 298.00089813655023);
     }
+#if defined(PTO_COSTMODEL_NATIVE_BFLOAT16)
     {
         SCOPED_TRACE("pad_v2_tfillpad_expand_bf16_holdout_0");
         Check<1, bfloat16_t, 1, 160, 1, 64>(1, 60, 1, 160, 0, 0, 44.000130956655049);
@@ -563,6 +564,7 @@ TEST(A5ObservableMetadataFit, IndependentPublicPathAccuracy)
         SCOPED_TRACE("pad_v2_tfillpad_expand_bf16_holdout_5");
         Check<1, bfloat16_t, 52, 400, 26, 160>(26, 149, 52, 400, 0, 0, 725.99931717232755);
     }
+#endif
     {
         SCOPED_TRACE("pad_v2_tfillpad_expand_float_holdout_0");
         Check<1, float, 1, 80, 1, 32>(1, 30, 1, 80, 0, 0, 44.000698247169076);
@@ -1044,6 +1046,13 @@ TEST(A5ObservableMetadataFit, IndependentPublicPathAccuracy)
         Check<3, int32_t, 1, 384, 1, 384>(1, 384, 1, 288, 0, 0, 49.000161689973403);
     }
 }
+#if !defined(PTO_COSTMODEL_NATIVE_BFLOAT16)
+TEST(A5ObservableMetadataFit, Bfloat16HoldoutSkippedWithoutNativeBfloat16)
+{
+    GTEST_SKIP() << "bfloat16_t degrades to a _Float16 placeholder on this toolchain; BF16 padding "
+                    "holdouts need g++ >= 14 (C++23 <stdfloat>) or clang >= 15 (__bf16)";
+}
+#endif
 TEST(A5ObservableMetadataFit, TriangleV4IndependentAccuracy)
 {
     {

@@ -15,6 +15,7 @@ See LICENSE in the root of the software repository for the full text of the Lice
 #include <cstdint>
 #include <cstring>
 #include <limits>
+#include <random>
 
 using namespace std;
 using namespace PtoTestCommon;
@@ -80,6 +81,50 @@ bool ResultCmpRemStrict(
         std::cout << "strict compare err count: " << errCount << " / " << golden.size() << std::endl;
     }
     return errCount == 0;
+}
+
+// High precision comparator, same contract as the trem comparator: within the HP contract (finite x,
+// finite s != 0 with |x/s| < 2^145) the result is the exact floored remainder and is compared bit for bit
+// (NaN == NaN and 0 == -0 relaxed); lanes outside the contract keep the slack rule above.
+template <typename T>
+bool ResultCmpRemExact(
+    const std::vector<T>& golden, const std::vector<T>& actual, const std::vector<T>& src, float scalarVal)
+{
+    size_t errCount = 0;
+    for (size_t i = 0; i < golden.size(); ++i) {
+        bool ok = golden[i] == actual[i];
+        if constexpr (std::is_same_v<T, float>) {
+            ok = ok || (std::isnan(golden[i]) && std::isnan(actual[i]));
+            if (!ok) {
+                float x = (i < src.size()) ? src[i] : 0.0f;
+                bool inContract =
+                    std::isfinite(x) && std::isfinite(scalarVal) && scalarVal != 0.0f &&
+                    std::fabs(static_cast<double>(x)) < std::fabs(static_cast<double>(scalarVal)) * 0x1p145;
+                if (!inContract) {
+                    ok = ResultCmpRemStrict<T>(
+                        std::vector<T>{golden[i]}, std::vector<T>{actual[i]}, std::vector<T>{x}, scalarVal);
+                }
+            }
+        }
+        if (!ok) {
+            if (errCount < 8) {
+                std::cout << "MISMATCH idx " << i << ": golden " << golden[i] << " vs actual " << actual[i]
+                          << std::endl;
+            }
+            ++errCount;
+        }
+    }
+    if (errCount) {
+        std::cout << "exact compare err count: " << errCount << " / " << golden.size() << std::endl;
+    }
+    return errCount == 0;
+}
+
+// The high precision cases of this suite (the hp=True entries of gen_data.py): case50..case59, the
+// ip_hp probes 64/65, and the hp_sz_* matrix from case 67 on. They compare through ResultCmpRemExact.
+constexpr bool TremHpCase(uint32_t caseId)
+{
+    return (caseId >= 50 && caseId <= 59) || caseId == 64 || caseId == 65 || caseId >= 67;
 }
 
 template <uint32_t caseId>
@@ -188,7 +233,12 @@ void TREMSTestFramework()
     ReadFile(GetGoldenDir() + "/golden.bin", dstByteSize, golden.data(), dstByteSize);
     ReadFile(GetGoldenDir() + "/output.bin", dstByteSize, devFinal.data(), dstByteSize);
 
-    bool ret = ResultCmpRemStrict<T>(golden, devFinal, srcVec, scalar);
+    bool ret;
+    if constexpr (std::is_same_v<T, float> && TremHpCase(caseId)) {
+        ret = ResultCmpRemExact<T>(golden, devFinal, srcVec, scalar);
+    } else {
+        ret = ResultCmpRemStrict<T>(golden, devFinal, srcVec, scalar);
+    }
     EXPECT_TRUE(ret);
     EXPECT_EQ(preserveErr, 0u) << "input tile not preserved";
 }
@@ -249,7 +299,12 @@ void TREMSTestIpFramework()
     ReadFile(GetGoldenDir() + "/golden.bin", dstByteSize, golden.data(), dstByteSize);
     ReadFile(GetGoldenDir() + "/output.bin", dstByteSize, devFinal.data(), dstByteSize);
 
-    bool ret = ResultCmpRemStrict<T>(golden, devFinal, srcVec, scalar);
+    bool ret;
+    if constexpr (std::is_same_v<T, float> && TremHpCase(caseId)) {
+        ret = ResultCmpRemExact<T>(golden, devFinal, srcVec, scalar);
+    } else {
+        ret = ResultCmpRemStrict<T>(golden, devFinal, srcVec, scalar);
+    }
     EXPECT_TRUE(ret);
 }
 
@@ -333,7 +388,12 @@ void TREMSTestDisjFramework()
     ReadFile(GetGoldenDir() + "/golden.bin", dstByteSize, golden.data(), dstByteSize);
     ReadFile(GetGoldenDir() + "/output.bin", dstByteSize, devFinal.data(), dstByteSize);
 
-    bool ret = ResultCmpRemStrict<T>(golden, devFinal, srcVec, scalar);
+    bool ret;
+    if constexpr (std::is_same_v<T, float> && TremHpCase(caseId)) {
+        ret = ResultCmpRemExact<T>(golden, devFinal, srcVec, scalar);
+    } else {
+        ret = ResultCmpRemStrict<T>(golden, devFinal, srcVec, scalar);
+    }
     EXPECT_TRUE(ret);
     EXPECT_EQ(preserveErr, 0u) << "input tile not preserved";
 }
@@ -479,12 +539,45 @@ TEST_F(TREMSTest, hp_exact_repro)
 }
 // ===== end HP exactness repro =====
 
-// ===== HP exhaustive exactness matrix (value classes for the compensated
-// final iteration): every hazard class of HpFusedSub as 64-lane vectors,
-// asserted against a double-precision oracle. Lanes with quotient < 2^24 are
-// asserted EXACTLY (the HP contract there is exactness, matching A5's fused
-// vmula); wider quotients fall back to the 8-ulp cancellation slack. =====
+// ===== HP exhaustive exactness matrix (value classes for the exact rungs):
+// every hazard class as 64-lane vectors, asserted against an exact oracle
+// (integer arithmetic on the significands). Every lane of the HP contract -
+// finite x, finite y != 0 with |x/y| < 2^145 - must be the exact floored
+// remainder whatever the quotient (issue #968: rungs 6..1 subtract exact
+// products). Lanes outside the contract fall back to the 8-ulp slack. =====
 extern "C" void LaunchTREMHpExactRepro(float* out, float* src0, float* src1, float scalar, void* stream);
+
+// Exact floored remainder of two finite float32 values (y != 0), independent of the kernel and of double
+// precision: x = mx*2^(ex-24), y = my*2^(ey-24) with 24-bit mx, my; for |x| >= |y| the quotient drops out
+// as (mx*2^(ex-ey)) mod my, a modular power of two whose products all stay below 2^48.
+static float HpExactRem(float x, float y)
+{
+    int ex = 0;
+    int ey = 0;
+    double fx = std::frexp(static_cast<double>(x), &ex);
+    double fy = std::frexp(static_cast<double>(y), &ey);
+    uint64_t mx = static_cast<uint64_t>(std::ldexp(std::fabs(fx), 24));
+    uint64_t my = static_cast<uint64_t>(std::ldexp(std::fabs(fy), 24));
+    double ax = std::fabs(static_cast<double>(x));
+    double ay = std::fabs(static_cast<double>(y));
+    double mag = ax; // |r| when |x| < |y|
+    if (mx != 0 && ax >= ay) {
+        uint64_t pow2 = 1 % my;
+        uint64_t base = 2 % my;
+        for (int d = ex - ey; d > 0; d >>= 1) {
+            if (d & 1) {
+                pow2 = pow2 * base % my;
+            }
+            base = base * base % my;
+        }
+        mag = std::ldexp(static_cast<double>((mx % my) * pow2 % my), ey - 24);
+    }
+    if (mag == 0.0) {
+        return std::copysign(0.0f, y);
+    }
+    return (std::signbit(x) == std::signbit(y)) ? std::copysign(static_cast<float>(mag), y) :
+                                                  std::copysign(static_cast<float>(ay - mag), y);
+}
 
 static float HpOracleRem(float x, float y)
 {
@@ -500,10 +593,14 @@ static float HpOracleRem(float x, float y)
         }
         return (std::signbit(x) == std::signbit(y)) ? x : std::copysign(std::numeric_limits<float>::infinity(), y);
     }
-    double xd = (double)x;
-    double yd = (double)y;
-    double q = std::floor(xd / yd);
-    return (float)(xd - q * yd);
+    return HpExactRem(x, y);
+}
+
+// |x/y| < 2^145: every rung whose digit can exceed 1 subtracts an exact product (appendix A.2 of the docs).
+static bool HpInContract(float x, float y)
+{
+    return std::isfinite(x) && std::isfinite(y) && y != 0.0f &&
+           std::fabs(static_cast<double>(x)) < std::fabs(static_cast<double>(y)) * 0x1p145;
 }
 
 static float HpUlp(float v)
@@ -540,10 +637,7 @@ static void HpExactMatrixRun(const std::vector<float>& xv, const std::vector<flo
     aclrtFree(devSrc0);
     aclrtFree(devSrc1);
     aclrtFree(devOut);
-    aclrtFreeHost(hostOut);
     aclrtDestroyStream(stream);
-    aclrtResetDevice(0);
-    aclFinalize();
 
     bool ok = true;
     for (unsigned i = 0; i < 64; ++i) {
@@ -564,8 +658,8 @@ static void HpExactMatrixRun(const std::vector<float>& xv, const std::vector<flo
             bool laneOk;
             if (std::isnan(exp)) {
                 laneOk = std::isnan(act);
-            } else if (std::fabs((double)x) < std::fabs((double)y) * 16777216.0) {
-                laneOk = (act == exp); // exact single-digit contract
+            } else if (HpInContract(x, y)) {
+                laneOk = (act == exp); // exact floored remainder (0 == -0 included)
             } else {
                 float slack = 8.0f * (HpUlp(x) + HpUlp(y));
                 laneOk = std::isfinite(act) ? std::fabs(act - exp) <= slack : std::fabs(exp) <= slack;
@@ -585,6 +679,10 @@ static void HpExactMatrixRun(const std::vector<float>& xv, const std::vector<flo
             ok = false;
         }
     }
+    // the comparisons read the pinned host buffer, so it is released only here
+    aclrtFreeHost(hostOut);
+    aclrtResetDevice(0);
+    aclFinalize();
     EXPECT_TRUE(ok);
 }
 
@@ -868,9 +966,198 @@ TEST_F(TREMSTest, hp_val_435_fused_overflow_scalar)
     HpExactMatrixRun(FillLanes({1.1973794540310817e38f}), FillLanes({b3}), b3);
 }
 
+// Issue #968: quotients above 2^25. Every non-final rung used to round its product k*b, which corrupted
+// the remainder from 2^25 on and wiped it out entirely from about 2^34 (FLT_MAX % 65.93 came back 0).
+// Rungs 6..1 now subtract exact products, so the exact oracle must match on every lane. The repro kernel
+// is 1x64 (per-vector path); the hp_sz_* size matrix compares the staged path bit for bit as well.
+TEST_F(TREMSTest, hp_val_large_huge_x) // FLT_MAX / 1e30 family over rich divisors
+{
+    float fm = std::numeric_limits<float>::max();
+    std::vector<float> xs = {fm, -fm, 1e30f, -1e30f, 3.0e38f, -3.0e38f, 1.7e38f * 1.99f, 5.0e37f, 1.0e20f, -7.0e36f};
+    std::vector<float> ys = {65.93f,     -75.59f,    1.0000673f, 3.1415927f, 256.0f,
+                             1.0000001f, 12345.678f, -1.5f,      99.5f,      0.5f};
+    std::vector<float> xv(64), yv(64);
+    for (unsigned i = 0; i < 64; ++i) {
+        xv[i] = xs[i % xs.size()];
+        yv[i] = (i % 5 == 0) ? 7.25f : ys[i % ys.size()]; // every fifth lane is the scalar (TREMS asserts those)
+    }
+    HpExactMatrixRun(xv, yv, 7.25f);
+    // rich scalars for TREMS on every lane
+    HpExactMatrixRun(xv, FillLanes({75.59f}), 75.59f);
+    HpExactMatrixRun(xv, FillLanes({1.0000673f}), 1.0000673f);
+    HpExactMatrixRun(xv, FillLanes({-65.93f}), -65.93f);
+}
+
+TEST_F(TREMSTest, hp_val_large_exact_multiples) // x = n*y at quotients up to 2^80, and one ulp around them
+{
+    float fm = std::numeric_limits<float>::max();
+    float y0 = 3.0f * 0x1p100f; // 3*2^100
+    float y1 = 7.0f * 0x1p80f;  // 7*2^80
+    float y2 = 1.0000673f;      // full mantissa
+    float y3 = fm / 8388608.0f; // FLT_MAX/2^23
+    std::vector<float> ys = {y0, y1, y2, y3};
+    std::vector<float> ks = {1, 2, 3, 6317, 12634, 25268, 65535, 4095};
+    std::vector<float> xv(64), yv(64);
+    for (unsigned i = 0; i < 64; ++i) {
+        float y = ys[i / 16];
+        unsigned j = i % 16;
+        float base;
+        if (i / 16 < 2) {
+            base = ks[j / 2] * y; // exact: k*odd below 2^24
+        } else if (i / 16 == 2) {
+            base = std::ldexp(y, j / 2); // exact: power-of-two multiple
+        } else {
+            base = std::ldexp(y, 16 + j / 2); // k = 2^16..2^23, up to FLT_MAX
+        }
+        xv[i] = j % 2 ? std::nextafterf(base, (j % 4 == 1) ? fm : 0.0f) : base;
+        yv[i] = y;
+    }
+    HpExactMatrixRun(xv, yv, y1);
+    HpExactMatrixRun(xv, yv, y2);
+}
+
+TEST_F(TREMSTest, hp_val_large_sign_combos) // huge |x| with every sign pairing
+{
+    float fm = std::numeric_limits<float>::max();
+    std::vector<float> xv(64), yv(64);
+    for (unsigned i = 0; i < 64; ++i) {
+        double mag = std::ldexp(1.0 + (i % 13) * 0.07, 40 + (i % 5) * 20);
+        xv[i] = ((i / 2) % 2 ? -1.0f : 1.0f) * (i % 3 == 0 ? fm : (float)mag);
+        yv[i] = ((i / 4) % 2 ? -1.0f : 1.0f) * (0.5f + (i % 7) * 11.25f);
+        if (i % 5 == 0) {
+            yv[i] = -7.25f;
+        }
+    }
+    HpExactMatrixRun(xv, yv, -7.25f);
+}
+
+TEST_F(TREMSTest, hp_val_large_random) // random full-range lanes, quotients up to 2^127
+{
+    std::mt19937 rng(968u);
+    auto rnd = [&](int lo, int hi) {
+        std::uniform_int_distribution<int> m(0, (1 << 23) - 1), e(lo, hi), sg(0, 1);
+        uint32_t b = (static_cast<uint32_t>(sg(rng)) << 31) | (static_cast<uint32_t>(e(rng) + 127) << 23) |
+                     static_cast<uint32_t>(m(rng));
+        float v;
+        std::memcpy(&v, &b, sizeof(v));
+        return v;
+    };
+    for (int round = 0; round < 4; ++round) {
+        std::vector<float> xv, yv;
+        for (unsigned i = 0; i < 64; ++i) {
+            xv.push_back(rnd(-30, 128));
+            yv.push_back(i % 4 == 0 ? 7.25f : rnd(0, 110));
+        }
+        HpExactMatrixRun(xv, yv, 7.25f);
+    }
+}
+
+// Follow-up to #968: the digit is the floor of a rounded quotient. When that rounding lifts it to an
+// integer above the true quotient and the state is FLT_MAX, digit * divisor exceeds FLT_MAX and the
+// rounded product used to be inf. One overshooting divisor per exact rung (the first one of each
+// affected binade), then a sweep over every divisor binade from 2^-16 to 2^104 against +-FLT_MAX.
+TEST_F(TREMSTest, hp_val_fmax_overshoot)
+{
+    float fm = std::numeric_limits<float>::max();
+    std::vector<float> ys = {std::ldexp(8396136.0f, -15), std::ldexp(8396136.0f, 9),   std::ldexp(8396136.0f, 33),
+                             std::ldexp(8396136.0f, 57),  std::ldexp(8396136.0f, -39), std::ldexp(8396410.0f, -38),
+                             std::ldexp(8400990.0f, -37), std::ldexp(8413602.0f, -35), std::ldexp(8610384.0f, -29),
+                             std::ldexp(8400990.0f, 35),  std::ldexp(8413602.0f, 61),  std::ldexp(8610384.0f, 67)};
+    std::vector<float> xv, yv;
+    for (unsigned i = 0; i < 64; ++i) {
+        float y = i < ys.size() ? ys[i] : std::ldexp(1.0f + (i % 13) * 0.0625f, -16 + static_cast<int>(i % 121));
+        xv.push_back(i % 3 == 0 ? -fm : fm);
+        yv.push_back(i % 4 == 3 ? -y : y);
+    }
+    HpExactMatrixRun(xv, yv, std::ldexp(8396136.0f, -15));
+    // TREMS with the overshooting scalar itself on every lane
+    float y4 = std::ldexp(8396136.0f, 9);
+    HpExactMatrixRun(FillLanes({fm, -fm}), FillLanes({y4}), y4);
+    float y2 = std::ldexp(8396136.0f, 57);
+    HpExactMatrixRun(FillLanes({fm, -fm}), FillLanes({y2}), y2);
+    float y6 = std::ldexp(8396136.0f, -39);
+    HpExactMatrixRun(FillLanes({fm, -fm}), FillLanes({y6}), y6);
+}
+
+// Follow-up to #968: |y| < 2^-16 lets the plain rung 7 act inside the contract (|x/y| in [2^144, 2^145)).
+// Its digit is 1 or 2 and its product is exact, so iteration 6 is entered with |x| or |x| - k*b7, and the
+// exact rungs below overshoot and run with negative states. Divisors over [2^-126, 2^-16) and subnormal ones;
+// x on b7 = |y|*2^144, on 2*b7, one to three ulps around both, and between. The TREMS runs take a normal, a
+// full-mantissa and a subnormal scalar with the same offsets, including the negative scalar.
+TEST_F(TREMSTest, hp_val_rung7_active)
+{
+    std::mt19937 rng(968u);
+    auto rnd = [&](int lo, int hi) {
+        std::uniform_int_distribution<int> m(1, (1 << 23) - 1), e(lo, hi), sg(0, 1);
+        uint32_t b = (static_cast<uint32_t>(sg(rng)) << 31) | (static_cast<uint32_t>(e(rng) + 127) << 23) |
+                     static_cast<uint32_t>(m(rng));
+        if (lo < -126) {
+            b = static_cast<uint32_t>(m(rng)); // subnormal: exponent field 0
+        }
+        float v;
+        std::memcpy(&v, &b, sizeof(v));
+        return v;
+    };
+    float fm = std::numeric_limits<float>::max();
+    auto around = [&](float y, unsigned i) {
+        double b7 = std::ldexp(static_cast<double>(y), 144);
+        float m = static_cast<float>(b7);
+        switch (i % 8) {
+            case 0:
+                return m;
+            case 1:
+                return std::nextafterf(m, 0.0f);
+            case 2:
+                return std::nextafterf(std::nextafterf(m, 0.0f), 0.0f);
+            case 3:
+                return std::nextafterf(m, fm);
+            case 4:
+                return static_cast<float>(2.0 * b7);
+            case 5:
+                return std::nextafterf(static_cast<float>(2.0 * b7), 0.0f);
+            default:
+                return static_cast<float>(b7 * (1.125 + 0.125 * (i % 6)));
+        }
+    };
+    std::vector<float> xv, yv;
+    auto build = [&](const std::vector<float>& ys, bool flipY) {
+        xv.clear();
+        yv.clear();
+        for (unsigned i = 0; i < 64; ++i) {
+            float y = ys[i % ys.size()];
+            float x = around(y, i);
+            xv.push_back((i / 8) % 2 ? -x : x);
+            yv.push_back(flipY && (i / 16) % 2 ? -y : y);
+        }
+    };
+    std::vector<float> small(64), sub(64);
+    for (unsigned i = 0; i < 64; ++i) {
+        small[i] = std::fabs(rnd(-126, -17));
+        sub[i] = rnd(-149, -127);
+    }
+    build(small, true);
+    HpExactMatrixRun(xv, yv, 7.25f); // V only: no lane carries the scalar
+    build(sub, false);
+    HpExactMatrixRun(xv, yv, 7.25f);
+    // TREMS: the small divisor as the scalar on every lane
+    float s1 = std::ldexp(1.5f, -40);
+    build(std::vector<float>(64, s1), false);
+    HpExactMatrixRun(xv, yv, s1);
+    for (auto& v : yv) {
+        v = -s1;
+    }
+    HpExactMatrixRun(xv, yv, -s1);
+    float s2 = std::ldexp(1.0000673f, -60);
+    build(std::vector<float>(64, s2), false);
+    HpExactMatrixRun(xv, yv, s2);
+    float s3 = 5e-40f;
+    build(std::vector<float>(64, s3), false);
+    HpExactMatrixRun(xv, yv, s3);
+}
+
 // ===== end HP exhaustive exactness matrix =====
 
-// ---- HP size matrix (compensated final iteration): staged row counts, the
+// ---- HP size matrix (exact rungs 6 to 1): staged row counts, the
 // 48-vector gate +-1, tails, capVecs seams, strided dst, in-place fallback,
 // thin-many-rows, max width ----
 TEST_F(TREMSTest, hp_sz_2x448) { TREMSTestFramework<67, float, 2, 448, 2, 2, 448, 448>(); }
@@ -891,9 +1178,21 @@ TEST_F(TREMSTest, hp_sz_1x320) { TREMSTestFramework<81, float, 1, 320, 1, 1, 320
 TEST_F(TREMSTest, hp_sz_1x576) { TREMSTestFramework<82, float, 1, 576, 1, 1, 576, 576>(); }
 TEST_F(TREMSTest, hp_sz_1x4096) { TREMSTestFramework<83, float, 1, 4096, 1, 1, 4096, 4096>(); }
 TEST_F(TREMSTest, hp_sz_1x6400) { TREMSTestFramework<84, float, 1, 6400, 1, 1, 6400, 6400>(); }
-TEST_F(TREMSTest, hp_sz_1x10880) { TREMSTestFramework<85, float, 1, 10880, 1, 1, 10880, 10880>(); }
+TEST_F(TREMSTest, hp_sz_1x10112) { TREMSTestFramework<85, float, 1, 10112, 1, 1, 10112, 10112>(); }
 TEST_F(TREMSTest, hp_sz_str_2x256_192) { TREMSTestFramework<86, float, 2, 256, 2, 2, 192, 192>(); }
 TEST_F(TREMSTest, hp_sz_str_4x128_65) { TREMSTestFramework<87, float, 4, 128, 4, 4, 72, 65>(); }
 TEST_F(TREMSTest, ip_hp_2x2048) { TREMSTestIpFramework<88, float, 2, 2048, 2, 2, 2048, 2048>(); }
 TEST_F(TREMSTest, ip_hp_49x64) { TREMSTestIpFramework<89, float, 49, 64, 49, 49, 64, 64>(); }
 TEST_F(TREMSTest, hp_sz_6x640) { TREMSTestFramework<90, float, 6, 640, 6, 6, 640, 640>(); }
+TEST_F(TREMSTest, hp_sz_2047x8) { TREMSTestFramework<91, float, 2047, 8, 2047, 2047, 8, 8>(); } // issue #968
+// Issue #968: rich scalars (full mantissas) through the staged and per-vector paths; the corner pool
+// pairs them with the FLT_MAX / 1e30 dividends and with exact multiples at large quotients.
+TEST_F(TREMSTest, hp_sz_rich_49x64) { TREMSTestFramework<92, float, 49, 64, 49, 49, 64, 64>(); }
+TEST_F(TREMSTest, hp_sz_rich_2x2048) { TREMSTestFramework<93, float, 2, 2048, 2, 2, 2048, 2048>(); }
+TEST_F(TREMSTest, hp_sz_rich_3x65) { TREMSTestFramework<94, float, 3, 72, 3, 3, 72, 65>(); }
+TEST_F(TREMSTest, hp_sz_rich_8x457) { TREMSTestFramework<95, float, 8, 464, 8, 8, 464, 457>(); }
+TEST_F(TREMSTest, hp_sz_fmax_4x64) { TREMSTestFramework<96, float, 4, 64, 4, 4, 64, 64>(); }
+TEST_F(TREMSTest, hp_sz_fmax_8x457) { TREMSTestFramework<97, float, 8, 464, 8, 8, 464, 457>(); }
+TEST_F(TREMSTest, hp_sz_fmax_2x2048) { TREMSTestFramework<98, float, 2, 2048, 2, 2, 2048, 2048>(); }
+TEST_F(TREMSTest, hp_sz_rung7_4x64) { TREMSTestFramework<99, float, 4, 64, 4, 4, 64, 64>(); }
+TEST_F(TREMSTest, hp_sz_rung7_sub_2x256) { TREMSTestFramework<100, float, 2, 256, 2, 2, 256, 256>(); }

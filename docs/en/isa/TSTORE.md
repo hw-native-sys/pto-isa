@@ -146,6 +146,7 @@ AICORE inline void storeRows(__gm__ float* output, Source& src)
     - Runtime: all `dst.GetShape(dim)` values and `src.GetValidRow()/GetValidCol()` must be `> 0`.
     - For `TileType::Vec` / `TileType::Mat`:
     - `TileData::DType` must be one of: `int8_t`, `uint8_t`, `int16_t`, `uint16_t`, `int32_t`, `uint32_t`, `int64_t`, `uint64_t`, `half`, `bfloat16_t`, `float`.
+    - When `AtomicType::AtomicAdd` is selected, `GlobalData::DType` must be one of `int8_t`, `int16_t`, `int32_t`, `half`, `bfloat16_t`, or `float`; this is narrower than the dtype list above.
     - `sizeof(TileData::DType) == sizeof(GlobalData::DType)`.
     - Layouts must match ND/DN/NZ (or a special case where `TileData::Rows == 1` or `TileData::Cols == 1`).
       In that special case the traversal follows the tile layout, not the `GlobalTensor` layout: the vector is
@@ -194,6 +195,8 @@ AICORE inline void storeRows(__gm__ float* output, Source& src)
 
       Other cross-type combinations are not supported.
     - Static shape constraints match A2A3 for rows/cols; `AtomicAdd` additionally restricts destination dtype to supported atomic types.
+    - For A5 `TileType::Vec` stores, the valid region must match the destination view for the standard mappings: ND requires `validRow == Shape0 * Shape1 * Shape2 * Shape3` and `validCol == Shape4`; DN requires `validRow == Shape3` and `validCol == Shape0 * Shape1 * Shape2 * Shape4`; NZ requires `validRow == Shape2 * Shape3` and `validCol == Shape0 * Shape1 * Shape4`.
+    - These A5 constraints use `PTO_ASSERT`, which is active only when `_DEBUG` is defined. Non-debug builds pass the valid sizes to DMA without clipping writes to destination bounds, so callers must provide a matching destination view.
 - **Valid region**:
     - The implementation uses `src.GetValidRow()` / `src.GetValidCol()` as the transfer size.
 

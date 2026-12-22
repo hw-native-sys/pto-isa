@@ -82,7 +82,7 @@ PTO_INTERNAL void runTREMSHP(__gm__ T* out, __gm__ T* src, T scalar)
     constexpr unsigned maskF = ((capVecs * 8 + 31) / 32) * 8;
     constexpr unsigned tmpTileCol =
         128 * capVecs + maskF + 8 + (capVecs == 1 ? 64 : 0) +
-        640 * (capVecs < pto::TREM_HP_FUSED_CHUNK_A2A3 ? capVecs : pto::TREM_HP_FUSED_CHUNK_A2A3);
+        512 * (capVecs < pto::TREM_HP_FUSED_CHUNK_A2A3 ? capVecs : pto::TREM_HP_FUSED_CHUNK_A2A3);
 
     using dstTileData = Tile<TileType::Vec, T, dstTileRow, dstTileCol, BLayout::RowMajor, -1, -1>;
     using srcTileData = Tile<TileType::Vec, T, row, col, BLayout::RowMajor, -1, -1>;
@@ -193,7 +193,7 @@ PTO_INTERNAL void runTREMSInplace(__gm__ T* out, T scalar)
     constexpr unsigned maskF = ((capVecs * 8 + 31) / 32) * 8;
     constexpr unsigned tmpTileColHp =
         128 * capVecs + maskF + 8 + (capVecs == 1 ? 64 : 0) +
-        640 * (capVecs < pto::TREM_HP_FUSED_CHUNK_A2A3 ? capVecs : pto::TREM_HP_FUSED_CHUNK_A2A3);
+        512 * (capVecs < pto::TREM_HP_FUSED_CHUNK_A2A3 ? capVecs : pto::TREM_HP_FUSED_CHUNK_A2A3);
     constexpr unsigned tmpTileCol = highPrecision ? tmpTileColHp : tmpTileColDef;
 
     using dstTileData = Tile<TileType::Vec, T, dstTileRow, dstTileCol, BLayout::RowMajor, -1, -1>;
@@ -246,7 +246,7 @@ PTO_INTERNAL void runTREMSDisjoint(__gm__ T* out, __gm__ T* src, T scalar)
     constexpr unsigned maskF = ((capVecs * 8 + 31) / 32) * 8;
     constexpr unsigned tmpTileColHp =
         128 * capVecs + maskF + 8 + (capVecs == 1 ? 64 : 0) +
-        640 * (capVecs < pto::TREM_HP_FUSED_CHUNK_A2A3 ? capVecs : pto::TREM_HP_FUSED_CHUNK_A2A3);
+        512 * (capVecs < pto::TREM_HP_FUSED_CHUNK_A2A3 ? capVecs : pto::TREM_HP_FUSED_CHUNK_A2A3);
     constexpr unsigned tmpTileCol = highPrecision ? tmpTileColHp : tmpTileColDef;
 
     using dstTileData = Tile<TileType::Vec, T, dstTileRow, dstTileCol, BLayout::RowMajor, -1, -1>;
@@ -318,12 +318,22 @@ DEF_TREMS_CASE_HP(81, float, 1, 320, 1, 1, 320, 320)
 DEF_TREMS_CASE_HP(82, float, 1, 576, 1, 1, 576, 576)
 DEF_TREMS_CASE_HP(83, float, 1, 4096, 1, 1, 4096, 4096)
 DEF_TREMS_CASE_HP(84, float, 1, 6400, 1, 1, 6400, 6400)
-DEF_TREMS_CASE_HP(85, float, 1, 10880, 1, 1, 10880, 10880)
+DEF_TREMS_CASE_HP(85, float, 1, 10112, 1, 1, 10112, 10112)
 DEF_TREMS_CASE_HP(86, float, 2, 256, 2, 2, 192, 192) // strided dst
 DEF_TREMS_CASE_HP(87, float, 4, 128, 4, 4, 72, 65)   // strided dst
 DEF_TREMS_IP_CASE(88, true, float, 2, 2048, 2, 2, 2048, 2048)
 DEF_TREMS_IP_CASE(89, true, float, 49, 64, 49, 49, 64, 64)
 DEF_TREMS_CASE_HP(90, float, 6, 640, 6, 6, 640, 640)
+DEF_TREMS_CASE_HP(91, float, 2047, 8, 2047, 2047, 8, 8)
+DEF_TREMS_CASE_HP(92, float, 49, 64, 49, 49, 64, 64) // issue #968: rich scalar
+DEF_TREMS_CASE_HP(93, float, 2, 2048, 2, 2, 2048, 2048)
+DEF_TREMS_CASE_HP(94, float, 3, 72, 3, 3, 72, 65)
+DEF_TREMS_CASE_HP(95, float, 8, 464, 8, 8, 464, 457)
+DEF_TREMS_CASE_HP(96, float, 4, 64, 4, 4, 64, 64)
+DEF_TREMS_CASE_HP(97, float, 8, 464, 8, 8, 464, 457)
+DEF_TREMS_CASE_HP(98, float, 2, 2048, 2, 2, 2048, 2048)
+DEF_TREMS_CASE_HP(99, float, 4, 64, 4, 4, 64, 64)
+DEF_TREMS_CASE_HP(100, float, 2, 256, 2, 2, 256, 256)
 
 template <uint32_t caseId>
 void launchTREMSTestCase(void* out, void* src, float scalar, aclrtStream stream);
@@ -401,6 +411,16 @@ void launchTREMSTestCase(void* out, void* src, float scalar, aclrtStream stream)
         RUN_TREMS_CASE(86, float)
         RUN_TREMS_CASE(87, float)
         RUN_TREMS_CASE(90, float)
+        RUN_TREMS_CASE(91, float)
+        RUN_TREMS_CASE(92, float)
+        RUN_TREMS_CASE(93, float)
+        RUN_TREMS_CASE(94, float)
+        RUN_TREMS_CASE(95, float)
+        RUN_TREMS_CASE(96, float)
+        RUN_TREMS_CASE(97, float)
+        RUN_TREMS_CASE(98, float)
+        RUN_TREMS_CASE(99, float)
+        RUN_TREMS_CASE(100, float)
         default:
             break;
     }
@@ -485,6 +505,16 @@ INST_TREMS_IP(65)
 INST_TREMS_IP(88)
 INST_TREMS_IP(89)
 INST_TREMS(90)
+INST_TREMS(91)
+INST_TREMS(92)
+INST_TREMS(93)
+INST_TREMS(94)
+INST_TREMS(95)
+INST_TREMS(96)
+INST_TREMS(97)
+INST_TREMS(98)
+INST_TREMS(99)
+INST_TREMS(100)
 
 template <uint32_t caseId>
 void launchTREMSDisjTestCase(void* out, void* src, float scalar, aclrtStream stream);
@@ -530,7 +560,7 @@ INST_TREMS(86)
 INST_TREMS(87)
 
 // ===== HP exactness repro (4580025 % -7.25 returned -3.25 before the
-// compensated final iteration; see HpFusedSub in TRem.hpp) =====
+// exact step; see HpExactSub in TRem.hpp) =====
 // One 1x64 row through TREMS and TREM in both precision modes; out rows:
 // 0 TREMS DEFAULT | 1 TREMS HP | 2 TREM DEFAULT | 3 TREM HP.
 extern "C" __global__ AICORE void runTREMHpExactRepro(
@@ -544,8 +574,8 @@ extern "C" __global__ AICORE void runTREMHpExactRepro(
 
     using Row64 = Tile<TileType::Vec, float, 1, 64, BLayout::RowMajor, -1, -1>;
     using TmpDef = Tile<TileType::Vec, float, 1, 80, BLayout::RowMajor, -1, -1>;
-    using TmpHpS = Tile<TileType::Vec, float, 1, 848, BLayout::RowMajor, -1, -1>; // 128 + 8 + 8 + 64 + 640
-    using TmpHpV = Tile<TileType::Vec, float, 1, 912, BLayout::RowMajor, -1, -1>; // 192 + 8 + 8 + 64 + 640
+    using TmpHpS = Tile<TileType::Vec, float, 1, 848, BLayout::RowMajor, -1, -1>; // >= 128 + 8 + 8 + 64 + 512
+    using TmpHpV = Tile<TileType::Vec, float, 1, 912, BLayout::RowMajor, -1, -1>; // >= 192 + 8 + 8 + 64 + 512
 
     Row64 src0Tile(1, 64), src1Tile(1, 64);
     Row64 dstSDef(1, 64), dstSHp(1, 64), dstVDef(1, 64), dstVHp(1, 64);

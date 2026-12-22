@@ -76,7 +76,7 @@ def golden_int(x, s):
     return _sat_i32(np.trunc(r_f)).astype(np.int32)  # vconv_f322s32z
 
 
-def corner_pool(scalar, dtype):
+def corner_pool(scalar, dtype, hp=False):
     if np.issubdtype(dtype, np.integer):
         s = int(scalar)
         pool = [0, -1, 1, 2, -2, s, -s, 2 * s, 3 * s, -3 * s, 2 * s + 1, 2 * s - 1, -2 * s - 1,
@@ -93,6 +93,21 @@ def corner_pool(scalar, dtype):
             f32(np.nextafter(f32(2 * s), np.float32(np.inf))),
             f32(np.nextafter(f32(2 * s), np.float32(-np.inf))),
             f32(1e30), f32(-1e30), f32(123.456), f32(-123.456)]
+    if hp:
+        # issue #968: quotients far above 2^24. Exact multiples of the scalar at 2^16 / 2^40 / 2^60
+        # (the corner dividends above supply FLT_MAX / 1e30), with one ulp on either side so the
+        # true remainder is a single ulp of the dividend next to an exact zero.
+        for k in (16, 40, 60):
+            m = f32(np.ldexp(f32(scalar), k))
+            pool += [m, -m, f32(np.nextafter(m, np.float32(np.inf))), f32(np.nextafter(m, np.float32(-np.inf))),
+                     f32(np.nextafter(-m, np.float32(np.inf))), f32(np.nextafter(-m, np.float32(-np.inf)))]
+        m7 = f32(np.ldexp(f32(scalar), 144))
+        if np.isfinite(m7):
+            # |scalar| < 2^-16 lets the plain rung 7 act inside the contract: its divisor is b7 = scalar*2^144
+            # and the dividend sits on it, one to three ulps around it, and just below 2*b7
+            down1 = f32(np.nextafter(m7, np.float32(-np.inf)))
+            pool += [m7, f32(np.nextafter(m7, np.inf)), down1, f32(np.nextafter(down1, np.float32(-np.inf))),
+                     f32(1.5 * m7), f32(np.nextafter(f32(2.0 * m7), np.float32(-np.inf)))]
     return np.array(pool, dtype=np.float32)
 
 
@@ -117,7 +132,7 @@ def gen_golden_data(param):
 
     # weave the corner pool: fill the first row first, then scatter (every 97th
     # element) so every 64-element repeat window contains corners
-    pool = corner_pool(scalar, dtype)
+    pool = corner_pool(scalar, dtype, hp=getattr(param, 'hp', False))
     flat = input_arr.reshape(-1)
     n = len(flat)
     pos = 0
@@ -232,7 +247,7 @@ if __name__ == "__main__":
         TREMSParams("TREMSTest.ip_hp_float_8x448", np.float32, 8, 448, 8, 448, hp=True),
         TREMSParams("TREMSTest.ip_hp_float_32x64", np.float32, 32, 64, 32, 64, hp=True),
         TREMSParams("TREMSTest.ctrl_disj_def_float_33x64", np.float32, 33, 64, 33, 64, scalar=-7.25),
-        # HP size matrix (compensated final iteration): staged row counts,
+        # HP size matrix (exact rungs 6 to 1): staged row counts,
         # the 48-vector gate +-1, tails, capVecs/mask seams, strided dst,
         # in-place staged fallback, thin-many-rows, and the max width
         TREMSParams("TREMSTest.hp_sz_2x448", np.float32, 2, 448, 2, 448, hp=True),
@@ -253,12 +268,30 @@ if __name__ == "__main__":
         TREMSParams("TREMSTest.hp_sz_1x576", np.float32, 1, 576, 1, 576, hp=True),
         TREMSParams("TREMSTest.hp_sz_1x4096", np.float32, 1, 4096, 1, 4096, hp=True),
         TREMSParams("TREMSTest.hp_sz_1x6400", np.float32, 1, 6400, 1, 6400, hp=True),
-        TREMSParams("TREMSTest.hp_sz_1x10880", np.float32, 1, 10880, 1, 10880, hp=True),
+        TREMSParams("TREMSTest.hp_sz_1x10112", np.float32, 1, 10112, 1, 10112, hp=True),
         TREMSParams("TREMSTest.hp_sz_str_2x256_192", np.float32, 2, 256, 2, 192, hp=True),
         TREMSParams("TREMSTest.hp_sz_str_4x128_65", np.float32, 4, 128, 4, 72, valid_col=65, hp=True),
         TREMSParams("TREMSTest.ip_hp_2x2048", np.float32, 2, 2048, 2, 2048, hp=True),
         TREMSParams("TREMSTest.ip_hp_49x64", np.float32, 49, 64, 49, 64, hp=True),
         TREMSParams("TREMSTest.hp_sz_6x640", np.float32, 6, 640, 6, 640, hp=True),
+        TREMSParams("TREMSTest.hp_sz_2047x8", np.float32, 2047, 8, 2047, 8, hp=True),  # issue #968
+        # issue #968: rich scalars (full mantissas); the corner pool pairs them with the
+        # FLT_MAX / 1e30 dividends and with exact multiples at large quotients
+        TREMSParams("TREMSTest.hp_sz_rich_49x64", np.float32, 49, 64, 49, 64, scalar=75.59, hp=True),
+        TREMSParams("TREMSTest.hp_sz_rich_2x2048", np.float32, 2, 2048, 2, 2048, scalar=1.0000673, hp=True),
+        TREMSParams("TREMSTest.hp_sz_rich_3x65", np.float32, 3, 72, 3, 72, scalar=-65.93, valid_col=65, hp=True),
+        TREMSParams("TREMSTest.hp_sz_rich_8x457", np.float32, 8, 464, 8, 464, scalar=3.1415927, valid_col=457, hp=True),
+        # issue #968 follow-up: for a dividend of FLT_MAX the rounded quotient can push the digit one
+        # past the true floor and digit * divisor then overflows FLT_MAX (15 percent of the divisors in
+        # the binade that rung 6 sees). One overshooting scalar per staged organization: per-vector
+        # (overshoot at rung 5), C = 7 with tails (rung 4), C = 32 with chunking (rung 2).
+        TREMSParams("TREMSTest.hp_sz_fmax_4x64", np.float32, 4, 64, 4, 64, scalar=256.22974, hp=True),
+        TREMSParams("TREMSTest.hp_sz_fmax_8x457", np.float32, 8, 464, 8, 464, valid_col=457, scalar=4298821632.0, hp=True),
+        TREMSParams("TREMSTest.hp_sz_fmax_2x2048", np.float32, 2, 2048, 2, 2048, scalar=1.2100107e24, hp=True),
+        # issue #968 follow-up: scalars below 2^-16, where the plain rung 7 acts inside the contract
+        # (staged path); one normal and one subnormal scalar
+        TREMSParams("TREMSTest.hp_sz_rung7_4x64", np.float32, 4, 64, 4, 64, scalar=1.5 * 2.0 ** -40, hp=True),
+        TREMSParams("TREMSTest.hp_sz_rung7_sub_2x256", np.float32, 2, 256, 2, 256, scalar=5e-40, hp=True),
     ]
 
     for case in case_params_list:

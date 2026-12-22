@@ -90,9 +90,11 @@ PTO_INST RecordEvent TREM(TileDataDst &dst, TileDataSrc0 &src0, TileDataSrc1 &sr
 - **每遍重载除数**：每一遍从原始 tile 重新读取 `|src1|`（`vabs` 到暂存的 `div` 区域），因为缩放过的除数不能喂给下一遍。
 - **逐元素的次正规区间**：标量除数时“除数是否次正规”是宿主侧常量；此处第 1 次迭代逐元素判定 —— 在 `|src1| <= minNormal` 的通道上把除数与状态同乘 $2^{24}$（打包掩码比较 + 选择），后处理再精确地对这些通道乘回 $2^{-24}$。
 - **异常修正为逐元素选择**：`src1 = ±inf → src0`；随后（必须在其后）`src0 = ±inf ∧ src1 = ±inf → NaN`；然后除数在保证域内时 `src0 = ±0 → src0`。
-- **多一个暂存区域**：未缩放的 `|src1|` 行跨该遍的全部迭代存活，因此 TREM 的 tmp 基于 $192C$（$C=1$ 时 912 个 float，含 640 float 的补偿窗口；更宽的行按 $\min(C,8)$ 增长），而 TREMS 为 $128C$ —— 见 [TREMS](TREMS.md#tmp-占用) 的 `tmpCols` 分段方程。
+- **多一个暂存区域**：未缩放的 `|src1|` 行跨该遍的全部迭代存活，因此 TREM 的 tmp 基于 $192C$（$C=1$ 时 784 个 float，含 512 float 的精确步暂存窗口；更宽的行按 $\min(C,16)$ 增长），而 TREMS 为 $128C$ —— 见 [TREMS](TREMS.md#tmp-占用) 的 `tmpCols` 分段方程。
 
-**除数域**：`src1` 元素须非零且非 NaN。$\pm\infty$ 没问题（遵循向下取整语义，见 [TREMS 特殊值表](TREMS.md)）。保证域是 $|y| \ge 1$（或 $\pm\infty$）：余数符号修正探测 $r \cdot y$，当 $|r \cdot y| < 2^{-149}$ 时下溢为 $\pm 0$ 从而漏掉修正 —— 这是自 A5 实现继承的限制。更小的除数遵循 A5 迭代算术及该限制。
+**除数域**：`src1` 元素须非零且非 NaN。$\pm\infty$ 没问题（遵循向下取整语义，见 [TREMS 特殊值表](TREMS.md)）。结果契约与 [TREMS](TREMS.md) 相同：对有限的 $x$ 和满足 $|x/y| < 2^{145}$ 的有限 $y \ne 0$ 结果精确，$|y| \ge 1$ 时覆盖任意有限的 $x$。保证域保持为 $|y| \ge 1$（或 $\pm\infty$）。更小的除数同样精确：高精度后处理的余数符号修正改为比较 $r$ 与 $y$ 的符号，而不是探测乘积 $r \cdot y$ —— 该乘积在 $|r \cdot y| < 2^{-150}$ 时下溢为 $\pm 0$，从而漏掉修正（这是自 A5 继承的限制，已随 issue #968 去除；见 TREMS 附录 A.6 第 5 步）。
+
+**如何在 `DEFAULT` 与 `HIGH_PRECISION` 之间选择（A2/A3）**：*(注：A5 使用独立的寄存器级 FMA 实现且不使用 `tmp`。)* 在 A2/A3 上，`DEFAULT` 执行单遍 `x - floor(x/y) * y`，在商较小时最快（$|x/y| \ge 2^{24}$ 后不可靠）；`HIGH_PRECISION` 对有限 $x$ 与有限 $y \ne 0$ 且 $|x/y| < 2^{145}$ 保证与 NumPy `float32 %` **按位精确**。在 A2/A3 上，`HIGH_PRECISION` 通过范围自适应跳阶使常规输入（$|x/y| < 2^{23}$）的 SIMD 开销约为 `DEFAULT` 的 **3–4×**，极端大商激活全部阶时约为 **6–8×**。
 
 ## 支持的 Tile 尺寸（A2/A3）
 
@@ -103,23 +105,23 @@ $$
 \begin{cases}
 R+8\lceil R/256\rceil+8, & \text{DEFAULT},\ \texttt{float} \\[2pt]
 3R+8\lceil R/256\rceil+8, & \text{DEFAULT},\ \texttt{int32\_t} \\[2pt]
-272+640, & \text{HIGH\_PRECISION},\ C=1 \\[2pt]
-192C+8\lceil C/4\rceil+8+640\min(C,8), & \text{HIGH\_PRECISION},\ C\ge 2
+272+512, & \text{HIGH\_PRECISION},\ C=1 \\[2pt]
+192C+8\lceil C/4\rceil+8+512\min(C,16), & \text{HIGH\_PRECISION},\ C\ge 2
 \end{cases}
 $$
 
-HIGH_PRECISION 的 $C=1$ 分支含 64 float 的逐向量状态缓冲；$640\min(C,8)$ 项为末次迭代精确化的分批补偿窗口（8 位 Veltkamp 拆分、结果有限性守护，详见 TREMS.md）。192 KB 预算与 `validCols/64 <= 255` 下各行的最宽合法 `N`：
+HIGH_PRECISION 的 $C=1$ 分支含 64 float 的逐向量状态缓冲；$512\min(C,16)$ 项为第 6 至 1 次迭代精确梯级的暂存窗口（每个分批向量七个临时向量加一个拆分掩码，详见 TREMS.md）。192 KB 预算与 `validCols/64 <= 255` 下各行的最宽合法 `N`：
 
 | 行数 | TREM float | TREM int32 | TREM HP |
 |---|---|---|---|
-| 1 | 12160 | 8128 | 7296 |
-| 2 | 6976 | 5440 | 4864 |
-| 4 | 3712 | 3264 | 2880 |
-| 8 | 1920 | 1792 | 1600 |
+| 1 | 12160 | 8128 |6784 |
+| 2 | 6976 | 5440 |4480 |
+| 4 | 3712 | 3264 |2688 |
+| 8 | 1920 | 1792 |1472 |
 | 16 | 960 | 960 | 832 |
 | 32 | 448 | 448 | 448 |
 
-更宽的 tile 需拆分为多次调用。两种精度模式均支持原地 `dst == src0`（`src1` 必须保持不重叠）。
+在 **A5（256 KB UB）** 上不使用 `tmp`，UB 上限为 `3 * sizeof(T) * rows * cols <= 262144` 字节（单 tile 最多约 21,845 个 `float`）。更宽的 tile 需拆分为多次调用。两种精度模式均支持原地 `dst == src0`（`src1` 必须保持不重叠）。
 
 ## 约束
 
@@ -160,21 +162,21 @@ void example() {
   TREM(dst, src0, src1, tmp);
 
   // 高精度（仅 float）：tmp 按 TREMS 切分预算取宽，
-  // 例如 8x448 tile -> C = 7, tmpCols = 192*7 + 8*ceil(7/4) + 8 + 640*7 = 5848
+  // 例如 8x448 tile -> C = 7, tmpCols = 192*7 + 8*ceil(7/4) + 8 + 512*7 = 4952
   Tile<TileType::Vec, float, 8, 448> hpDst, hpSrc0, hpSrc1;
-  Tile<TileType::Vec, float, 1, 5848> hpTmp;
+  Tile<TileType::Vec, float, 1, 4952> hpTmp;
   TREM<RemAlgorithm::HIGH_PRECISION>(hpDst, hpSrc0, hpSrc1, hpTmp);
 }
 ```
 
 ## 附录：向量除数下的 TREM（A2/A3）<a name="section_trem_appendix"></a>
 
-共享高精度核心的数学规范 —— 语义与定义域、以 $2^{24}$ 为基的数字剥离梯、精确补偿的末次迭代、有限性守卫、次正规区间与后处理 —— 见 [TREMS 附录](TREMS.md#section_hp_appendix)，此处不再重复。本附录说明除数为张量时的差异。
+共享高精度核心的数学规范 —— 语义与定义域、以 $2^{24}$ 为基的数字剥离梯、含普通梯级（第 11 至 7 次）与精确梯级（第 6 至 1 次）的数字剥离阶梯、次正规区间与后处理 —— 见 [TREMS 附录](TREMS.md#section_hp_appendix)，此处不再重复。本附录说明除数为张量时的差异。
 
-- **每遍重载除数。** 每一遍都从*原始* tile 重读除数 $b_i = \mathrm{RN}(|\mathit{src1}| \cdot 2^{e(i)})$（`vabs` + 2 的幂缩放），绝不复用上一遍的缩放缓冲：梯级的每一级都必须是 $|y|$ 本身的精确缩放，复用缩放过的除数会使缩放因子复合、破坏 A.2 的梯。因此未缩放的 $|\mathit{src1}|$ 行跨整遍存活，这就是 TREM 的 tmp 基于 $192C$（对比 TREMS 的 $128C$）多出的那一个暂存区域。
+- **每遍重载除数。** 每一遍都从*原始* tile 重读除数（`vabs` 到暂存区 `div`），再由它经 2 的幂缩放形成 $b_i = \mathit{div} \cdot 2^{e(i)}$，绝不复用上一遍的缩放缓冲：梯级的每一级都必须是 $|y|$ 本身的精确缩放，复用缩放过的除数会使缩放因子复合、破坏 A.2 的梯。因此未缩放的 $|\mathit{src1}|$ 行跨整遍存活，这就是 TREM 的 tmp 基于 $192C$（对比 TREMS 的 $128C$）多出的那一个暂存区域。对于精确阶 6 至 1，分阶段循环反转为 `row -> chunk -> rung 6..1`，使 `vabs` 每行仅执行一次、`HpSplit12` 每块仅执行一次。
 
 - **逐元素次正规区间。** 除数是否次正规在此是逐通道性质而非宿主常量：第 1 次迭代仅在 $|\mathit{src1}| \le \mathit{minNormal}$ 的通道上施加 TREMS 附录（A.5）的 $2^{24}$ 提升（打包掩码比较 + 选择），后处理仅对这些通道乘回 $2^{-24}$。
 
-- **后处理顺序。** TREMS 附录（A.6）的链逐元素执行、除数读自 $\mathit{src1}$：符号恢复 → 次正规缩回 → $|\mathit{src1}| = \pm\infty$ 选择 $x$ → 双无穷选择 NaN → $x = \pm 0$ 选择 $x$ → 余数符号修正（$r \cdot y < 0 \Rightarrow r + y$）→ $|y| = \pm\infty$ 通道上的向下取整无穷选择（同号 $x$、异号 $x + y$、$\pm 0$ 保持 $x$）→ $|x| = \pm\infty$ 上重施加 NaN。NaN 重施加放在最后，否则向下取整无穷选择会用被除数覆盖双无穷 NaN 通道。
+- **后处理顺序。** TREMS 附录（A.6）的链逐元素执行、除数读自 $\mathit{src1}$：符号恢复 → 次正规缩回 → $x = \pm 0$ 选择 $x$ → 余数符号修正（$r \ne 0$ 且 $r$、$y$ 异号 $\Rightarrow r + y$；探测值为 $\operatorname{sign}(y) \cdot r$，其中 $y$ 的符号由一次比较和一次选择得到，TREMS 则直接取自主机端标量）→ $|y| = \pm\infty$ 通道上的向下取整无穷选择（同号 $x$、异号 $x + y$、$\pm 0$ 保持 $x$）→ $|x| = \pm\infty$ 上重施加 NaN。NaN 重施加放在最后，否则向下取整无穷选择会用被除数覆盖双无穷 NaN 通道。
 
 - **逐通道等价。** 与 TREMS 附录（A.7）相同，逐向量、staged 与分块调度求值同一张逐通道就近舍入数据流图，各组织产出按位一致的逐通道结果。

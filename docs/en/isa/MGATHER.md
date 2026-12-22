@@ -19,7 +19,7 @@
 
 ## Introduction
 
-`MGATHER` reads data from a GM `GlobalTensor` into a UB destination tile through a UB index tile. The operating mode is selected explicitly through the `Coalesce` template parameter:
+`MGATHER` gathers data from a GM `GlobalTensor` into an on-chip tile. The operating mode is selected explicitly through the `Coalesce` template parameter:
 
 - **`Coalesce::Row`** (default) — gather full rows from `table[idx[r], :]` into `dst[r, :]`. The index tile is 1-D (`[1, R]` row-major; on A5 also `[R, 1]` column-major). `R = 1` is allowed.
 - **`Coalesce::Elem`** — element-wise gather from a linearized `table` into `dst[R, C]` through `idx[R, C]`. The index tile must have the same valid shape as the destination. The degenerate `(1, 1)` case is allowed.
@@ -33,6 +33,7 @@ Per-target dispatch summary:
 - **CPU Simulator** — pure C++ reference. The implementation walks `validRow * validCol` and reads `table[idx[i, j]]` (Elem semantics); the CPU sim does not have a separate Row coalesce path. Row iteration uses `pto::cpu::parallel_for_rows`, which by default runs sequentially in row-major order because `PTO_CPU_MAX_THREADS` defaults to `1u`. No destination collision is possible for gather, so the iteration order is observationally irrelevant.
 - **A2/A3 VEC-CORE** — single-threaded scalar / MTE2 walk driven from the scalar pipe. Row mode issues one wide `copy_gm_to_ubuf_align_b*` DMA per row through `tablePtr + safeIdx * tableRowStride` (where `tableRowStride = table.GetStride(DIM_3)` and `tableRows = ∏ Shape[0..3]`); Elem mode performs a scalar GM→UB copy per element (DMA bursts cannot satisfy per-element UB-destination 32-byte alignment). Supports ND-GM with ND-UB **and** NZ-GM with NZ-UB tile pairs.
 - **A5 SIMT** — SIMT launch through `cce::async_invoke` with up to `dim3{32, 32}` (1024 threads). Row mode uses warp-parallel lane reads that the SIMT hardware coalesces into 128 B GM bursts when consecutive; Elem mode maps one lane to one element with per-lane scalar GM loads. The Row kernel computes `srcRow = table + safeIdx * validCols`, so the GM table is treated as **packed ND with row stride = `validCols`** — `MGatherCheck` enforces `GlobalTable::staticShape[4] == TileDst::ValidCol` at compile time, and `tableRows = Shape[3]`. NZ block-stride layouts are not implemented on A5. The `(1, 1)` Elem case bypasses the SIMT launch and runs `MGatherScalarImpl` on the AIV vector core.
+- **A5 MTE2** — vector-core copies driven by [row IDs, byte offsets or DMA pair metadata](#a5-dma) in manual and auto modes.
 
 ## Math Interpretation
 
@@ -66,7 +67,9 @@ enum class GatherOOB : uint8_t {
 - `Undefined`: caller guarantees `idx < capacity`; no remap is applied.
 - `Clamp`: `idx = min(idx, capacity - 1)` before access.
 - `Wrap`: `idx = idx % capacity` before access.
-- `Zero`: out-of-bounds destinations receive `static_cast<T>(0)`. In Row mode the OOB row is filled with `T(0)` (A2/A3 ND fills inline on the scalar pipe; A2/A3 NZ pre-zeros the whole tile once before the DMA loop; A5 SIMT does the substitution inline per lane). In Elem mode the OOB lane writes `T(0)` inline through the same store. All dtypes are supported under every `GatherOOB` value.
+- `Zero`: out-of-bounds destinations receive `static_cast<T>(0)`. In Row mode the OOB row is filled with `T(0)` (A2/A3 ND fills inline on the scalar pipe; A2/A3 NZ pre-zeros the whole tile once before the DMA loop; A5 SIMT does the substitution inline per lane). In Elem mode the OOB lane writes `T(0)` inline through the same store.
+
+The [A5 DMA forms](#a5-dma) support only `GatherOOB::Undefined`.
 
 ## C++ Intrinsic
 
@@ -79,20 +82,21 @@ PTO_INST RecordEvent MGATHER(TileDst &dst, GlobalData &src, TileInd &indexes, Wa
 ```
 <!-- end-public-api -->
 
-Call this dispatcher from kernels. The `src` / `indexes` parameter names are the public API spelling; do not rely on backend implementation names. Per-target `PTO_INTERNAL` entry points are documented separately under [Backend implementation signatures](#backend-implementation-signatures).
+Call the public `MGATHER` dispatcher from kernels. See [Backend implementation signatures](#backend-implementation-signatures) for the per-target entry points.
 
-Template forms (same parameter list as the base form above):
-
-- GM → UB: `MGATHER<CMode>`, `MGATHER<CMode, Mode>`; A2/A3 additionally accepts `MGATHER<CMode, Mode, Sync>`
-- GM → L1 (4 operands): `MGATHER<CMode>`, `MGATHER<CMode, Mode>`; Ascend 950PR/Ascend 950DT additionally accepts `MGATHER<CMode, Mode, Exec>`
+- GM → UB supports `MGATHER<CMode>` and `MGATHER<CMode, Mode>`. A2/A3 also supports `MGATHER<CMode, Mode, Sync>`.
+- [A5 GM → UB DMA](#a5-dma) uses `MGATHER<Coalesce::Row, GatherOOB::Undefined, Mode>` with a `GatherMode` value. The optional fourth template argument selects `OffsetSyncEventId` for manual `DmaVector` (default `EVENT_ID0`) or `AllActive` for `DmaPaired` (default `false`).
+- GM → L1 supports `MGATHER<CMode>` and `MGATHER<CMode, Mode>`. Row takes three operands. Elem adds a fourth operand for GM scratch and on A5 also accepts `MGATHER<CMode, Mode, Exec>`.
 
 ### Parameters (public dispatcher)
 
 - `dst` — destination tile: a UB `Tile` (`TileType::Vec`) for GM → UB, or an L1 `Mat` tile for GM → L1.
 - `src` — source GM `GlobalTensor`. `GlobalTensor::DType` must be `__gm__ T` matching the destination element type.
-- `indexes` — index operand: a UB `Tile` for GM → UB, or a GM `GlobalTensor` for GM → L1.
-- `scratch` — GM `GlobalTensor` workspace, only on the 4-operand Elem GM → L1 overload.
-- `events` (`WaitEvents&...`) — optional trailing event pack. Each event is a producer dependency that must be satisfied before the gather reads its sources: pass the `RecordEvent` handle returned by the instruction that produced `src` (GM write) or `indexes` (UB write). The dispatcher emits the corresponding `wait_flag`/`set_flag` (or equivalent) on the target backend and returns a new `RecordEvent` representing the completion of this `MGATHER`. Omit the pack when the sources are already ordered by an earlier barrier, and on the GM → L1 form (the cube core does not join the AIV event pipeline).
+- `indexes` — a UB index tile for GM → UB or a GM index tensor for GM → L1.
+- `idx` — the third operand of the A5 DMA forms. `DmaScalar` reads row IDs from UB or GM. `DmaVector` reads row IDs from UB. `DmaOffsets` and `DmaPaired` read byte offsets and pair descriptors, respectively, from UB.
+- `tmp` — an `int64_t` UB tile for computed offsets, required as the fourth operand of `DmaVector`.
+- `scratch` — a GM `GlobalTensor` workspace for GM → L1 Elem only.
+- `events` (`WaitEvents&...`) — optional GM → UB dependencies. Initialize each `Event<SrcOp, DstOp>` from the producer's `RecordEvent` and pass it to `MGATHER`. The dispatcher waits for these events and returns a `RecordEvent` for downstream consumers.
 
 ### Enums
 
@@ -136,6 +140,8 @@ The kernel iterates over `TileDst::ValidRow * TileDst::ValidCol` logical positio
 
 ### A5 Form (`include/pto/npu/a5/MGather.hpp`)
 
+For GM → UB, the following signature selects the SIMT path. The [DMA forms](#a5-dma) dispatch to `MGATHER_DMA_IMPL`.
+
 ```cpp
 template <Coalesce Mode = Coalesce::Row, GatherOOB Oob = GatherOOB::Undefined,
           typename TileDst, typename GlobalTable, typename TileIdx>
@@ -156,7 +162,7 @@ PTO_INTERNAL void MGATHER_IMPL(TileDst& dst, GlobalTable& table, IdxSrc& indices
                                GlobalScratch& scratch);
 ```
 
-The implementation launches `simt_mgather_row_kernel` or `simt_mgather_elem_kernel` through `cce::async_invoke<…>(cce::dim3{mgather_cfg::WARP_SIZE, launchWarps}, …)`. UB addressing inside the SIMT kernel goes through `tile_offset_2d<TileX>(r, c)`, which makes the kernel layout-agnostic for UB tiles. The degenerate Elem `(1, 1)` case bypasses the SIMT launch and runs `MGatherScalarImpl` on the AIV vector core.
+The GM → UB SIMT path launches `simt_mgather_row_kernel` or `simt_mgather_elem_kernel` through `cce::async_invoke<…>(cce::dim3{mgather_cfg::WARP_SIZE, launchWarps}, …)`. UB addressing inside the SIMT kernel goes through `tile_offset_2d<TileX>(r, c)`, which makes the kernel layout-agnostic for UB tiles. The degenerate Elem `(1, 1)` case bypasses the SIMT launch and runs `MGatherScalarImpl` on the AIV vector core.
 
 ### Parameters (backend forms)
 
@@ -231,7 +237,7 @@ The constraints below are split into target-specific sections so each backend li
 - For `Coalesce::Elem`, each index is treated as a **linear element index** into the flat 5-D table (`tableSize = ∏ shape[0..4]`). For NZ the kernel splits the linear index into `(logicalRow = idx / nLogicalCols, logicalCol = idx % nLogicalCols)` and applies the NZ block-stride translation through `MGatherNZGmOffset`.
 - OOB handling follows the `GatherOOB` template parameter (`Undefined` / `Clamp` / `Wrap` / `Zero`); see the Out-of-Bounds subsection above.
 
-### Tile Constraints (A5)
+### Tile Constraints (A5 SIMT)
 
 **Supported data types:**
 
@@ -259,7 +265,7 @@ The constraints below are split into target-specific sections so each backend li
 - For `Coalesce::Elem`, each index is treated as a **linear element index** into the flat 5-D table (`tableSize = ∏ shape[0..4]`); the kernel reads `table[safeIdx]`.
 - OOB handling follows the `GatherOOB` template parameter (`Undefined` / `Clamp` / `Wrap` / `Zero`); see the Out-of-Bounds subsection above.
 
-### Dynamic Runtime Shapes (A2/A3 and A5)
+### Dynamic Runtime Shapes (A2/A3 and A5 SIMT)
 
 `MGATHER` accepts both compile-time and runtime-dynamic shapes:
 
@@ -301,11 +307,13 @@ A2/A3:
   Coalesce::Row  : Idx.ValidRow == 1 && Idx.ValidCol == Dst.ValidRow
   Coalesce::Elem : Idx.ValidRow == Dst.ValidRow && Idx.ValidCol == Dst.ValidCol
 
-A5:
+A5 SIMT:
   Coalesce::Row  : (Idx.ValidRow == 1 && Idx.ValidCol == Dst.ValidRow) ||
                    (Idx.ValidRow == Dst.ValidRow && Idx.ValidCol == 1)
   Coalesce::Elem : (Idx.ValidRow == Dst.ValidRow) && (Idx.ValidCol == Dst.ValidCol)
 ```
+
+Select the [A5 DMA row gather](#a5-dma) with a `GatherMode` template argument.
 
 On the CPU reference path, no mode parameter exists; the implementation always walks element-wise.
 
@@ -313,7 +321,7 @@ On the CPU reference path, no mode parameter exists; the implementation always w
 
 UB addressing is computed from each tile's `Rows` / `Cols` plus (on A2/A3 NZ) an optional fractal block-col stride; GM addressing is driven from `GlobalTensor::GetStride(DIM_*)`. The matrix below summarises what each backend accepts.
 
-| Tile / Tensor | CPU | A2/A3 | A5 |
+| Tile / Tensor | CPU | A2/A3 | A5 SIMT |
 |---------------|-----|-------|----|
 | `TileDst` (UB) — ND | `BLayout::RowMajor + SLayout::NoneBox` only | `BLayout::RowMajor + SLayout::NoneBox` | `BLayout::RowMajor` or `ColMajor`, `SLayout::NoneBox` (Elem mode walks both via `tile_offset_2d`) |
 | `TileDst` (UB) — NZ | not supported | `BLayout::ColMajor + SLayout::RowMajor + SFractalSize == 512` (paired with NZ GM table) | **not supported** |
@@ -344,7 +352,7 @@ A5 does not face this constraint: the SIMT lane issues per-thread loads instead 
 
 ## Aligned vs Unaligned Tile Shapes
 
-The kernel does **not** care whether the tile's logical shape is "aligned" — it walks all `ValidRow * ValidCol` positions. The 32-byte alignment of the contiguous dim is enforced upstream by the `Tile` system because every `TLOAD` / `TSTORE` issues 32 B GM↔UB bursts.
+The A2/A3 and A5 SIMT kernels walk all `ValidRow * ValidCol` positions. For A5 DMA, see the [record and stride alignment requirements](#a5-dma). The 32-byte alignment of the contiguous dim is enforced upstream by the `Tile` system because every `TLOAD` / `TSTORE` issues 32 B GM↔UB bursts.
 
 - **Row mode (A2/A3 ND).** per-row DMA `lenBurst = validCol * sizeof(T)`; `Tile::RowStride * sizeof(T)` is forced 32-byte aligned by the `Tile` system, so subsequent rows always start on a 32 B burst boundary.
 - **Row mode (A2/A3 NZ).** one multi-burst transfer per logical row × outer-batch; `lenBurst = kC0 * sizeof(T) = 32 B` is fixed by the fractal layout, so per-row alignment is automatic. `validRow` does not have to be a multiple of `kFRow`.
@@ -355,7 +363,7 @@ Callers handle "unaligned valid region" by padding the tile up to the nearest 32
 
 ### Minimum Tile Shape
 
-The minimum padded inner dim is set by the upstream `TLOAD` / `TSTORE` burst-alignment rule; `MGATHER` itself accepts any `(ValidRow, ValidCol) >= (1, 1)`.
+The minimum padded inner dim is set by the upstream `TLOAD` / `TSTORE` burst-alignment rule; the A2/A3 and A5 SIMT paths accept any `(ValidRow, ValidCol) >= (1, 1)`.
 
 **A2/A3** — row-major tile only (NZ paths use fractal `[16, kC0]` blocks instead):
 
@@ -365,7 +373,7 @@ The minimum padded inner dim is set by the upstream `TLOAD` / `TSTORE` burst-ali
 | `int16` / `uint16` / `half` / `bfloat16` | 16 |
 | `int32` / `uint32` / `float` | 8 |
 
-**A5** — row-major or column-major tile (the contiguous dim must satisfy the 32 B rule):
+**A5 SIMT** — row-major or column-major tile (the contiguous dim must satisfy the 32 B rule):
 
 | `T` | Min `Cols` (`RowMajor`) | Min `Rows` (`ColMajor`) |
 |-----|-------------------------|-------------------------|
@@ -403,7 +411,7 @@ The A5 implementation hides almost the entire pipe model behind `cce::async_invo
 | Body (SIMT Row / Elem) | `cce::async_invoke<simt_mgather_*_kernel>(dim3{32, kLaunchWarps}, …)` | The SIMT launch handles all per-lane GM loads and UB stores internally; no caller-visible flags. |
 | Post-amble (scalar fallback) | `set_flag(PIPE_S, PIPE_V)` / `wait_flag(PIPE_S, PIPE_V)` | Release the scalar UB write to downstream vector ops. |
 
-**Caller responsibility on A5.** The same `TLOAD` post-load `set_flag(PIPE_MTE2, PIPE_V)` / `wait_flag(PIPE_MTE2, PIPE_V)` pair is required before `MGATHER` so the index tile is observable on the vector pipe by the time the SIMT launch begins. Downstream consumers (`TSTORE`, vector ops on the destination) only need their normal V↔MTE3 / V↔V handshake — the SIMT launch is treated as a vector-pipe producer.
+**Caller responsibility on A5 SIMT.** The same `TLOAD` post-load `set_flag(PIPE_MTE2, PIPE_V)` / `wait_flag(PIPE_MTE2, PIPE_V)` pair is required before `MGATHER` so the index tile is observable on the vector pipe by the time the SIMT launch begins. Downstream consumers (`TSTORE`, vector ops on the destination) only need their normal V↔MTE3 / V↔V handshake — the SIMT launch is treated as a vector-pipe producer.
 
 ## UB Memory Budget
 
@@ -417,7 +425,7 @@ No UB — the implementation runs in host memory. Tile sizes are bounded by the 
 
 The AIV vector core has the standard CANN 192KB UB layout. `MGATHER` does not allocate any UB scratch from inside the kernel — the only UB consumers are the caller-allocated destination tile (`R * C * sizeof(T)`, padded up to the 32-byte burst alignment) and index tile (`R * C * sizeof(TIdx)`, same padding rule). A2/A3 has no `dynUBufSize` knob; the working set must fit in the caller's static UB budget.
 
-### A5
+### A5 SIMT
 
 A5 SIMT kernels run on the AIV vector core. All user tiles must fit inside the AIV's 256KB Unified Buffer alongside two fixed runtime reservations: an 8KB reserved region (AscendC / TBE bookkeeping) and the Data Cache (32KB minimum, sized at launch time). The UB layout is:
 
@@ -473,9 +481,9 @@ runMGATHER_kernel<<<numBlocks, kDynUbBytes, stream>>>(out, table, indices);
 
 The current MGATHER ST suite does not include extended-UB cases — every existing case fits in the default budget — but workloads that exceed 128KB should follow this pattern (see `MSCATTER.md` for worked examples that push the destination + index footprint up to 216KB).
 
-## Runtime Dispatch Requirement (A5)
+## Runtime Dispatch Requirement (A5 SIMT)
 
-`MGATHER` on A5 uses `cce::async_invoke<simt_mgather_*_kernel>(cce::dim3{32, kLaunchWarps}, …)` internally to fan a per-warp / per-lane workload out across up to 1024 threads. `async_invoke` consumes runtime state (TID registers, warp / lane configuration, vector-pipe scheduling) that the **launch path** must install before the kernel function is entered. The standard CANN launch (`rtKernelLaunchWithHandleV2`, used by the `<<<numBlocks, dynUBufSize, stream>>>` syntax) installs this state correctly.
+The A5 SIMT path uses `cce::async_invoke<simt_mgather_*_kernel>(cce::dim3{32, kLaunchWarps}, …)` internally to fan a per-warp / per-lane workload out across up to 1024 threads. `async_invoke` consumes runtime state (TID registers, warp / lane configuration, vector-pipe scheduling) that the **launch path** must install before the kernel function is entered. The standard CANN launch (`rtKernelLaunchWithHandleV2`, used by the `<<<numBlocks, dynUBufSize, stream>>>` syntax) installs this state correctly.
 
 A runtime variant that dispatches kernels as a direct C function-pointer call is fine for SPMD ops (`TLOAD`, `TSTORE`, `TADD`, …) but skips the SIMT context init, so the first `async_invoke` inside `MGATHER` has no warp scheduler to dispatch into and hangs. Use the standard launch syntax for any SIMT kernel.
 
@@ -490,7 +498,7 @@ A runtime variant that dispatches kernels as a direct C function-pointer call is
 5. **OOB cost.** `Undefined` is free; `Clamp` / `Wrap` add a single arithmetic remap per lane; `Zero` writes `T(0)` inline (Elem) or pre-zeros the tile and skips DMAs for OOB rows (Row).
 6. **Single-pass dispatch.** `MGATHER` is a regular AIV function call from the kernel (no async-launch or cross-core orchestration). Concurrency comes from DMA engine pipelining behind the scalar issue loop, not from multiple worker threads.
 
-### A5
+### A5 SIMT
 
 1. **Shape-adaptive launch.** The SIMT grid is sized as `dim3{32, kLaunchWarps}` from the resolved `validRows` / `validCols`. Small tiles do not pay the cost of 1024 idle threads.
     - **Row.** `kRowWarps = min(validRows, 32)` warps own rows; `kWarpsPerRow = min(32 / kRowWarps, ceil(validCols / 32))` cooperate on each row's column chunks. When consecutive lanes in a warp read consecutive `col` values from the same `srcRow`, the SIMT hardware coalesces them into a 128 B GM burst.
@@ -638,6 +646,153 @@ AICORE void example_scalar(__gm__ float* tablePtr, __gm__ int32_t* idxPtr)
     MGATHER<Coalesce::Elem>(dst, tableGM, idx);
 }
 ```
+
+## A5 GM → UB DMA gather <a id="a5-dma"></a>
+
+On an A5 vector core, select a `GatherMode` to gather full physical rows via
+MTE2. The DMA forms require `Coalesce::Row` and `GatherOOB::Undefined`.
+
+```cpp
+enum class GatherMode : uint8_t { DmaScalar, DmaVector, DmaOffsets, DmaPaired };
+```
+
+| Mode | Call with optional wait events |
+| --- | --- |
+| Scalar row IDs | `MGATHER<Coalesce::Row, GatherOOB::Undefined, GatherMode::DmaScalar>(dst, table, idx, events...)` |
+| Vector row ID conversion | `MGATHER<Coalesce::Row, GatherOOB::Undefined, GatherMode::DmaVector>(dst, table, idxUb, tmpUb, events...)` |
+| Precomputed byte offsets | `MGATHER<Coalesce::Row, GatherOOB::Undefined, GatherMode::DmaOffsets>(dst, table, offsetsUb, events...)` |
+| Precomputed DMA pairs | `MGATHER<Coalesce::Row, GatherOOB::Undefined, GatherMode::DmaPaired>(dst, table, metaUb, events...)` |
+
+### DMA table and tile requirements
+
+The table is ND with shape `[1, 1, 1, tableRows, recordCols]` and unit inner
+stride. The row count can be dynamic. The record width and source row stride
+are static, and the row stride may include padding. The source and destination
+use the same element type. Specify tensor strides and tile widths in logical
+elements. DMA lengths and strides are measured in bytes after packing. For
+example, a `float4_e2m1x2_t` record with 64 logical elements occupies 32 bytes,
+and a GM row stride of 192 elements spans 96 bytes.
+
+The record length must be a positive multiple of 32 bytes below 2¹⁷. The GM base,
+source row stride, UB base and destination row stride must be 32-byte aligned.
+The source row stride must be at least the record length and the destination
+row stride must fit in 21 bits.
+
+The destination is a row-major, unboxed `TileType::Vec` with static valid
+dimensions. Its valid columns can match `recordCols`, with one record per
+valid tile row and optional trailing padding per row. A one-row tile can hold
+several contiguous records when its valid columns are a multiple of
+`recordCols`. Below, `R` is the total number of destination records. Align UB
+inputs and temporary storage to 32 bytes and keep them disjoint from `dst`.
+Keep `tmpUb` disjoint from `idxUb` as well. The destination fixes `R` at
+compile time. Any positive count that fits the tiles is valid, including
+odd counts. For example, 65 IDs need at least 72 physical 32-bit slots
+and 68 physical 64-bit scratch slots in UB. Both valid lengths are 65.
+
+### Row IDs and byte offsets
+
+- `DmaScalar` reads valid physical row IDs on the scalar pipe from a standard
+  ND GM `GlobalTensor` or an unboxed UB `TileType::Vec`. The values are
+  `int32_t` or `uint32_t`. Use a contiguous `[1, R]` or `[R, 1]` view.
+  In UB these are row-major and column-major respectively.
+- `DmaVector` takes the same row IDs in `idxUb`. A vector function converts
+  them to byte offsets by multiplying by the physical source row stride in
+  bytes. Supply a row-major, unboxed `int64_t` UB vector tile `tmpUb` with
+  valid shape `[1, R]` for those offsets. Each converted offset must fit in
+  `int64_t`.
+- `DmaOffsets` takes a row-major, unboxed `int64_t` UB vector tile `offsetsUb`
+  with valid shape `[1, R]`. Each offset is relative to `table.data()` and must
+  be a nonnegative multiple of the physical source row stride in bytes that
+  points to a row within the table. Offset zero selects the first row.
+
+These three modes preserve request order and copy every entry, including
+duplicates. They consider fixed adjacent pairs `(0, 1), (2, 3), …`. A pair
+in nondecreasing source address order uses one two-burst DMA if the
+nonnegative byte distance fits in 40 bits. Each other pair uses two
+single-burst copies. An unpaired last record uses one single-burst copy.
+
+### Precomputed pairs
+
+> **Pair order.** `DmaPaired` copies each complete pair in nondecreasing source
+> address order. For example, a request for rows `[62, 4]` produces `[4, 62]` in UB.
+> MGATHER does not restore the requested order. If order matters, the metadata
+> producer should set `GATHER_PAIR_REVERSED` (bit 62) for each reversed pair
+> so the consumer can swap the two records back.
+>
+> **Manual synchronisation.** When a vector function writes the descriptors to UB,
+> the caller must synchronise V → S before the first scalar read. `DmaPaired` does
+> not insert this synchronisation. Calls that reuse the same descriptors need
+> no further V → S synchronisation until the vector function rewrites them.
+
+`DmaPaired` reads two rows of a row-major, unboxed `uint64_t` UB vector tile
+`metaUb` with valid shape `[2, ceil(R / 2)]`. Column `i` describes destination
+records `2 * i` and `2 * i + 1`. The first row holds the byte offset to the
+first source record, relative to `table.data()`. The second row holds the
+corresponding DMA control word. The second row starts at the tile's physical
+column count in `uint64_t` words. Set this pitch to the distance between
+existing offset and control banks to reuse a slice without repacking it.
+
+| Bits | Field |
+| --- | --- |
+| 0–39 | Nonnegative byte distance to the second source record. Zero duplicates the first record. |
+| 40–60 | Destination byte stride. For a complete pair this must match the destination record stride. |
+| 61 | Reserved. |
+| 62 | `GATHER_PAIR_REVERSED`, available to the producer and consumer to track logical order. |
+| 63 | `GATHER_PAIR_ACTIVE`, enables the descriptor. |
+
+For each active descriptor, the first offset and, for a complete pair,
+the first offset plus the distance must point to row starts within the
+source table. An inactive descriptor leaves its destination records untouched.
+With odd `R`, the final descriptor copies only its first source record if active.
+If every descriptor is active, including any odd tail, use the optional fourth
+template argument `true` in
+`MGATHER<Coalesce::Row, GatherOOB::Undefined, GatherMode::DmaPaired, true>`
+to skip the activity checks. This argument defaults to `false` and is
+available only for `DmaPaired`.
+
+In `_DEBUG` builds, MGATHER validates the entire selection before issuing
+the first payload DMA. Depending on the mode, it checks row IDs, computed or
+supplied byte offsets, or active pair descriptors. A failed check triggers
+an assertion and stops the gather.
+
+### Synchronisation
+
+In manual mode, supply events or equivalent pipe ordering for the input
+producer, destination reuse and downstream consumers. Use `Op::SCALAR` as
+the destination for row-ID or metadata readiness events in `DmaScalar`,
+`DmaOffsets` and `DmaPaired`. If several calls reuse a bank of precomputed
+offsets or pairs, synchronize with the producer once before the first read.
+Subsequent calls can reuse the bank until it is overwritten.
+
+For `DmaVector`, order the index load from MTE2 to V and finish any prior
+access to `tmpUb` before the vector function writes it. One vector function
+converts all `R` IDs, including any partial vector. In manual mode, the
+instruction sets and waits on one V → S event before the scalar pipe reads
+the offsets. It uses `EVENT_ID0` by default.
+
+Keep the selected V → S slot free on the calling vector core during the
+call, including when mixing PTO events and raw flags. If another V → S
+event already occupies slot 0, pass a free ID as the fourth template
+argument. The example below uses `EVENT_ID6`. Consecutive calls can reuse
+the same slot.
+
+Use `Op::MGATHER_VEC_DMA` as the source for gather completion events and as
+the destination for reuse events. It maps to MTE2. When interleaving raw
+GM-to-UB DMA with the burst-copy paths, keep the DMA loop counts at one.
+
+```cpp
+Event<Op::TLOAD, Op::VECTOR> idxReady = TLOAD(idxUb, gmIdx);
+Event<Op::MGATHER_VEC_DMA, Op::TSTORE_VEC> gatherDone =
+    MGATHER<Coalesce::Row, GatherOOB::Undefined, GatherMode::DmaVector, EVENT_ID6>(
+        dst, table, idxUb, tmpUb, idxReady);
+TSTORE(output, dst, gatherDone);
+```
+
+In auto mode, omit `TASSIGN` for compiler-allocated tiles and omit the
+manual event ID. Supply a separate `tmpUb` for `DmaVector`. The instruction
+uses one `PIPE_ALL` barrier before scalar reads of UB inputs in `DmaScalar`
+with UB IDs, `DmaVector` (reading `tmpUb`), `DmaOffsets` and `DmaPaired`.
+`DmaScalar` with GM IDs skips this metadata barrier.
 
 ## GM → L1 Gather (`TileType::Mat` destination)
 

@@ -26,19 +26,23 @@ constexpr uint32_t FMOD_ITERATION_NUM_MAX_A2A3 = 11;
 constexpr float FMOD_HP_SUBNORMAL = 1.1754944e-38f; // min normal, same threshold as A5
 constexpr float FMOD_HP_MAXVALUE = 3.4028235e38f;
 
-// Scaling schedule identical to the A5 implementation (a5/TRem.hpp).
-constexpr float FMOD_HP_SCALE1[FMOD_ITERATION_NUM_MAX_A2A3] = {16777216.0f, 16777216.0f, 2.8147e14f, 4.7224e21f,
-                                                               7.9228e28f,  1.3292e36f,  1.3292e36f, 1.3292e36f,
-                                                               1.3292e36f,  1.3292e36f,  1.3292e36f};
-constexpr float FMOD_HP_SCALE2[FMOD_ITERATION_NUM_MAX_A2A3] = {
-    1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 16777216.0f, 2.8147e14f, 4.7224e21f, 7.9228e28f, 1.3292e36f};
+// Scaling schedule of the A5 implementation (a5/TRem.hpp) as exact powers of two (hex float
+// literals): rung i divides the state by |y| * SCALE1[i-1] * SCALE2[i-1] = |y| * 2^(24*(i-1)).
+// Applied as two exact steps, the upper rungs overflow to inf, where the digit is 0.
+constexpr float FMOD_HP_SCALE1[FMOD_ITERATION_NUM_MAX_A2A3] = {
+    0x1p24f, 0x1p24f, 0x1p48f, 0x1p72f, 0x1p96f, 0x1p120f, 0x1p120f, 0x1p120f, 0x1p120f, 0x1p120f, 0x1p120f};
+constexpr float FMOD_HP_SCALE2[FMOD_ITERATION_NUM_MAX_A2A3] = {1.0f,    1.0f,    1.0f,    1.0f,    1.0f,    1.0f,
+                                                               0x1p24f, 0x1p48f, 0x1p72f, 0x1p96f, 0x1p120f};
 constexpr float FMOD_HP_POST_SCALE = 5.9604645e-8f; // 2^-24
-// Compensation batching of the final peel iteration (HpFusedSub): the staged
-// final pass advances this many vectors per batched call; 1 reproduces the
-// per-vector behavior. The comp scratch scales with it (512 floats per
-// vector pair - see HpScratchRequiredColsV).
+// Rungs 1..FMOD_HP_EXACT_RUNGS_A2A3 subtract the exact product k * b (HpExactSub). The rungs above
+// it take the plain rounded product; their lowest scaled divisor is |y| * 2^144, which exceeds
+// every finite |x| once |y| >= 2^-16, so for such divisors their digit is 0 and they are no-ops.
+constexpr int32_t FMOD_HP_EXACT_RUNGS_A2A3 = 6;
+// Batching of the exact rungs in the staged passes: each batched call advances this many vectors
+// of a row; 1 reproduces the per-vector behavior. The comp scratch scales with it (see
+// HpExactWindowFloats).
 #ifndef TREM_HP_FUSED_CHUNK_A2A3_OVERRIDE
-constexpr uint32_t TREM_HP_FUSED_CHUNK_A2A3 = 8;
+constexpr uint32_t TREM_HP_FUSED_CHUNK_A2A3 = 16;
 #else
 constexpr uint32_t TREM_HP_FUSED_CHUNK_A2A3 = TREM_HP_FUSED_CHUNK_A2A3_OVERRIDE;
 #endif
@@ -53,6 +57,8 @@ constexpr uint32_t TREM_HP_FUSED_CHUNK_A2A3 = TREM_HP_FUSED_CHUNK_A2A3_OVERRIDE;
 //   [+maskF, +8)    addrBuf 64-bit cmpmask address buffer
 //   cap == 1 only: [+8, +72) state across the 11 iterations (staged passes
 //                  keep state in dst; sign handling is compare+select on t)
+//   then HpExactWindowFloats(C): the exact-step window, HP_EXACT_TEMPS_A2A3
+//   vectors per batched vector, and the split mask
 struct HpScratchA2A3 {
     __ubuf__ float* bTmp;
     __ubuf__ float* k; // quotient and post-quotient temp share this region
@@ -60,7 +66,11 @@ struct HpScratchA2A3 {
     __ubuf__ uint32_t* addrBuf;
     __ubuf__ float* state; // per-vector path (cap == 1) only
     __ubuf__ float* div;   // TREM only: |src1| row, live through one pass
-    __ubuf__ float* comp;  // 5 vectors: final-iteration compensated subtract
+    __ubuf__ float* comp;  // exact-step window (see HpExactSub)
+    __ubuf__ float* mask;  // one vector per batched vector: the split mask, after the window
+    __ubuf__ float* dup;   // TREMS per-vector path only: broadcast unscaled divisor
+    __ubuf__ float* dH;    // per-vector path only: 12/12 split of the divisor, hoisted out of rungs 6..2
+    __ubuf__ float* dL;
 };
 
 PTO_INTERNAL unsigned HpScratchMaskFloats(unsigned capVecs)
@@ -69,16 +79,53 @@ PTO_INTERNAL unsigned HpScratchMaskFloats(unsigned capVecs)
     return ((maskBytes + BLOCK_BYTE_SIZE - 1) / BLOCK_BYTE_SIZE) * (BLOCK_BYTE_SIZE / 4);
 }
 
+// Exact-step window (HpExactSub): HP_EXACT_TEMPS_A2A3 vectors of 64 floats per
+// batched vector, sized by the chunk (clamped to the row's vector count), and
+// the split mask, which vand addresses per repeat like any operand and which
+// therefore spans the chunk as well.
+constexpr uint32_t HP_EXACT_TEMPS_A2A3 = 7;
+
+PTO_INTERNAL unsigned HpExactChunk(unsigned capVecs)
+{
+    return capVecs < TREM_HP_FUSED_CHUNK_A2A3 ? capVecs : TREM_HP_FUSED_CHUNK_A2A3;
+}
+
+PTO_INTERNAL unsigned HpExactWindowFloats(unsigned capVecs)
+{
+    return (HP_EXACT_TEMPS_A2A3 + 1) * 64 * HpExactChunk(capVecs);
+}
+
 // TREM (vector divisor) scratch: the |src1| row stays live through a whole
 // pass, adding one more 64C region ahead of the TREMS layout:
 //   [0, 64C) div, [64C, 128C) bTmp, [128C, 192C) k, then cmpMask/addrBuf,
-//   and state (cap == 1 only) after them.
+//   state (cap == 1 only) and the exact-step window after them.
 PTO_INTERNAL unsigned HpScratchRequiredColsV(unsigned capVecs)
 {
-    // + the compensation window of the final-iteration HpFusedSub: eight
-    // vectors per batched chunk (clamped to the row's vector count)
-    unsigned chunk = capVecs < TREM_HP_FUSED_CHUNK_A2A3 ? capVecs : TREM_HP_FUSED_CHUNK_A2A3;
-    return 192 * capVecs + HpScratchMaskFloats(capVecs) + 8 + (capVecs == 1 ? 64 : 0) + 10 * 64 * chunk;
+    return 192 * capVecs + HpScratchMaskFloats(capVecs) + 8 + (capVecs == 1 ? 64 : 0) + HpExactWindowFloats(capVecs);
+}
+
+// Shared tail of the TREM and TREMS layouts: s.comp is set on entry.
+PTO_INTERNAL void HpScratchInitWindow(HpScratchA2A3& s, unsigned capVecs)
+{
+    s.mask = s.comp + HP_EXACT_TEMPS_A2A3 * 64 * HpExactChunk(capVecs);
+    s.dup = capVecs == 1 ? s.comp + 4 * 64 : nullptr;
+    s.dH = capVecs == 1 ? s.comp + 5 * 64 : nullptr;
+    s.dL = capVecs == 1 ? s.comp + 6 * 64 : nullptr;
+    // split mask: keep the top 11 mantissa bits of every lane (0xFFFFF000 per 32-bit word; vand
+    // sees the lanes as int16 pairs 0xF000 / 0xFFFF)
+    set_mask_norm();
+    set_vector_mask(-1, -1);
+    vector_dup(
+        reinterpret_cast<__ubuf__ int32_t*>(s.mask), static_cast<int32_t>(0xFFFFF000u),
+        static_cast<uint8_t>(HpExactChunk(capVecs)), 1, 1, 8, 8);
+    // Write the 64-bit cmpMask address into addrBuf once for this scratch layout
+    // (addrBuf is never overwritten), avoiding per-HpSelect V<->S syncs.
+    set_flag(PIPE_V, PIPE_S, EVENT_ID0);
+    wait_flag(PIPE_V, PIPE_S, EVENT_ID0);
+    *(reinterpret_cast<__ubuf__ uint64_t*>(s.addrBuf)) = static_cast<uint64_t>(reinterpret_cast<int64_t>(s.cmpMask));
+    set_flag(PIPE_S, PIPE_V, EVENT_ID0);
+    wait_flag(PIPE_S, PIPE_V, EVENT_ID0);
+    pipe_barrier(PIPE_V);
 }
 
 PTO_INTERNAL void HpScratchInitV(HpScratchA2A3& s, __ubuf__ float* tmp, unsigned capVecs)
@@ -91,17 +138,13 @@ PTO_INTERNAL void HpScratchInitV(HpScratchA2A3& s, __ubuf__ float* tmp, unsigned
     s.addrBuf = reinterpret_cast<__ubuf__ uint32_t*>(tmp + 3 * v + HpScratchMaskFloats(capVecs));
     s.state = reinterpret_cast<__ubuf__ float*>(s.addrBuf + BIT_TO_BYTE);
     s.comp = s.state + (capVecs == 1 ? 64 : 0);
+    HpScratchInitWindow(s, capVecs);
 }
 
-// set_cmpmask dereferences a full 64-bit address (see TRemS.hpp): scalar UB
-// store with V<->S flags; the caller already produced s.cmpMask.
+// set_cmpmask dereferences the 64-bit address stored once in s.addrBuf by
+// HpScratchInitWindow; the caller already produced s.cmpMask.
 PTO_INTERNAL void HpSetCmpMask(const HpScratchA2A3& s)
 {
-    set_flag(PIPE_V, PIPE_S, EVENT_ID0);
-    wait_flag(PIPE_V, PIPE_S, EVENT_ID0);
-    *(reinterpret_cast<__ubuf__ uint64_t*>(s.addrBuf)) = static_cast<uint64_t>(reinterpret_cast<int64_t>(s.cmpMask));
-    set_flag(PIPE_S, PIPE_V, EVENT_ID0);
-    wait_flag(PIPE_S, PIPE_V, EVENT_ID0);
     set_cmpmask(s.addrBuf);
     pipe_barrier(PIPE_V);
 }
@@ -137,184 +180,132 @@ PTO_INTERNAL float HpNan()
     return *reinterpret_cast<float*>(&bits);
 }
 
-// k = roundToInt(k) as float (A5's vtrc: a2a3 converts through int32, which
-// saturates far outside the algorithm's quotient range).
+// k = roundToInt(k) as float in a single vector op (f32 -> f32 floor/trunc).
 template <bool isFmod>
 PTO_INTERNAL void HpRoundToInt(__ubuf__ float* k, unsigned rep)
 {
-    __ubuf__ int32_t* ki = reinterpret_cast<__ubuf__ int32_t*>(k);
     if constexpr (isFmod) {
-        vconv_f322s32z(ki, k, rep, 1, 1, 8, 8);
+        vconv_f322f32z(k, k, rep, 1, 1, 8, 8);
     } else {
-        vconv_f322s32f(ki, k, rep, 1, 1, 8, 8);
+        vconv_f322f32f(k, k, rep, 1, 1, 8, 8);
     }
-    pipe_barrier(PIPE_V);
-    vconv_s322f32(k, ki, rep, 1, 1, 8, 8);
     pipe_barrier(PIPE_V);
 }
 
-// Compensated `state -= k * bTmp` for the FINAL peel iteration (single
-// rounding): exact k*bTmp via a 257-split of bTmp and 8-bit digits of k,
-// Sterbenz subtract, finiteness-guarded with a plain fallback. Details in
-// docs/en/isa/TREM.md appendix. Needs s.comp (10 vectors) live.
-PTO_INTERNAL void HpFusedSub(
-    __ubuf__ float* state, __ubuf__ float* k, __ubuf__ float* bTmp, HpScratchA2A3& s, unsigned rep)
+// Compute the starting rung (1..11) for a tile/vector with max |x| <= maxAbsX
+// and min |y| >= minAbsY. Any rung i >= 2 with b_i = minAbsY * 2^(24*(i-1))
+// satisfying b_i == inf or maxAbsX < 0.5 * b_i has |x|/b_i < 0.5 on every lane,
+// so floor(RN(|x|/b_i)) == 0 and the rung is an exact no-op.
+PTO_INTERNAL int32_t HpComputeStartRung(float maxAbsX, float minAbsY)
 {
-    // plain locals: the bisheng variadic intrinsic checker rejects
-    // constexpr-qualified scalar operands
-    float splitC = 257.0f;              // Veltkamp constant 2^8 + 1
-    float pow2m16 = 1.52587890625e-05f; // 2^-16
-    float pow2p16 = 65536.0f;
-    float pow2m8 = 0.00390625f; // 2^-8
-    float pow2p8 = 256.0f;
-    float maxV = FMOD_HP_MAXVALUE;
-    float zeroV = 0.0f;
-    unsigned lanes = rep * REPEAT_BYTE / sizeof(float);
-    unsigned v = lanes;
+    if (!(minAbsY > 0.0f)) {
+        return FMOD_ITERATION_NUM_MAX_A2A3;
+    }
+    if (HpScalarIsInf(minAbsY)) {
+        return 1;
+    }
+    int32_t start = 1;
+    for (int32_t it = 2; it <= static_cast<int32_t>(FMOD_ITERATION_NUM_MAX_A2A3); ++it) {
+        float b = minAbsY * FMOD_HP_SCALE1[it - 1];
+        if (it > 6) {
+            b = b * FMOD_HP_SCALE2[it - 1];
+        }
+        if (HpScalarIsInf(b)) {
+            break;
+        }
+        // Only skip when maxAbsX is strictly below 0.5 * b (also false if maxAbsX is inf/NaN).
+        if (!(maxAbsX < b * 0.5f)) {
+            start = it;
+        } else {
+            break;
+        }
+    }
+    return start;
+}
 
-    // c0 bH | c1 bL | c2 k1 | c3 k2 | c4 k3 | c5 hi | c6 lo | c7 p | c8 s | c9 z/fb
-    __ubuf__ float* bH = s.comp;
-    __ubuf__ float* bL = s.comp + v;
-    __ubuf__ float* k1 = s.comp + 2 * v;
-    __ubuf__ float* k2 = s.comp + 3 * v;
-    __ubuf__ float* k3 = s.comp + 4 * v;
-    __ubuf__ float* hi = s.comp + 5 * v;
-    __ubuf__ float* lo = s.comp + 6 * v;
-    __ubuf__ float* p = s.comp + 7 * v;
-    __ubuf__ float* sc = s.comp + 8 * v;
-    __ubuf__ float* z = s.comp + 9 * v;
-
-    // Veltkamp split of bTmp: bH + bL == bTmp exactly, bH <= 8 bits
-    vmuls(sc, bTmp, splitC, rep, 1, 1, 8, 8);
-    pipe_barrier(PIPE_V);
-    vsub(z, sc, bTmp, rep, 1, 1, 1, 8, 8, 8);
-    pipe_barrier(PIPE_V);
-    vsub(bH, sc, z, rep, 1, 1, 1, 8, 8, 8);
-    pipe_barrier(PIPE_V);
-    vsub(bL, bTmp, bH, rep, 1, 1, 1, 8, 8, 8);
-    pipe_barrier(PIPE_V);
-
-    // k (< 2^24) into three exact 8-bit digits k1*2^16 + k2*2^8 + k3
-    vmuls(k1, k, pow2m16, rep, 1, 1, 8, 8);
-    pipe_barrier(PIPE_V);
-    HpRoundToInt<false>(k1, rep);
-    vmuls(sc, k1, pow2p16, rep, 1, 1, 8, 8);
-    pipe_barrier(PIPE_V);
-    vsub(z, k, sc, rep, 1, 1, 1, 8, 8, 8); // z = krem
-    pipe_barrier(PIPE_V);
-    vmuls(k2, z, pow2m8, rep, 1, 1, 8, 8);
-    pipe_barrier(PIPE_V);
-    HpRoundToInt<false>(k2, rep);
-    vmuls(sc, k2, pow2p8, rep, 1, 1, 8, 8);
-    pipe_barrier(PIPE_V);
-    vsub(k3, z, sc, rep, 1, 1, 1, 8, 8, 8);
-    pipe_barrier(PIPE_V);
-
-    // six exact partial products, streamed into (hi, lo) via TwoSums
-    vmul(hi, k1, bH, rep, 1, 1, 1, 8, 8, 8);
-    pipe_barrier(PIPE_V);
-    vmuls(hi, hi, pow2p16, rep, 1, 1, 8, 8);
-    pipe_barrier(PIPE_V);
-    vector_dup(lo, zeroV, rep, 1, 1, 8, 8);
-    pipe_barrier(PIPE_V);
-
-    // p = k1*bL*2^16
-    vmul(p, k1, bL, rep, 1, 1, 1, 8, 8, 8);
-    pipe_barrier(PIPE_V);
-    vmuls(p, p, pow2p16, rep, 1, 1, 8, 8);
-    pipe_barrier(PIPE_V);
-    vadd(sc, hi, p, rep, 1, 1, 1, 8, 8, 8);
-    pipe_barrier(PIPE_V);
-    vsub(z, sc, hi, rep, 1, 1, 1, 8, 8, 8);
-    pipe_barrier(PIPE_V);
-    vsub(p, p, z, rep, 1, 1, 1, 8, 8, 8);
-    pipe_barrier(PIPE_V);
-    vadd(lo, lo, p, rep, 1, 1, 1, 8, 8, 8);
-    pipe_barrier(PIPE_V);
-    vadds(hi, sc, zeroV, rep, 1, 1, 8, 8);
-    pipe_barrier(PIPE_V);
-
-    // p = k2*bH*2^8
-    vmul(p, k2, bH, rep, 1, 1, 1, 8, 8, 8);
-    pipe_barrier(PIPE_V);
-    vmuls(p, p, pow2p8, rep, 1, 1, 8, 8);
-    pipe_barrier(PIPE_V);
-    vadd(sc, hi, p, rep, 1, 1, 1, 8, 8, 8);
-    pipe_barrier(PIPE_V);
-    vsub(z, sc, hi, rep, 1, 1, 1, 8, 8, 8);
-    pipe_barrier(PIPE_V);
-    vsub(p, p, z, rep, 1, 1, 1, 8, 8, 8);
-    pipe_barrier(PIPE_V);
-    vadd(lo, lo, p, rep, 1, 1, 1, 8, 8, 8);
-    pipe_barrier(PIPE_V);
-    vadds(hi, sc, zeroV, rep, 1, 1, 8, 8);
-    pipe_barrier(PIPE_V);
-
-    // p = k2*bL*2^8
-    vmul(p, k2, bL, rep, 1, 1, 1, 8, 8, 8);
-    pipe_barrier(PIPE_V);
-    vmuls(p, p, pow2p8, rep, 1, 1, 8, 8);
-    pipe_barrier(PIPE_V);
-    vadd(sc, hi, p, rep, 1, 1, 1, 8, 8, 8);
-    pipe_barrier(PIPE_V);
-    vsub(z, sc, hi, rep, 1, 1, 1, 8, 8, 8);
-    pipe_barrier(PIPE_V);
-    vsub(p, p, z, rep, 1, 1, 1, 8, 8, 8);
-    pipe_barrier(PIPE_V);
-    vadd(lo, lo, p, rep, 1, 1, 1, 8, 8, 8);
-    pipe_barrier(PIPE_V);
-    vadds(hi, sc, zeroV, rep, 1, 1, 8, 8);
-    pipe_barrier(PIPE_V);
-
-    // p = k3*bH
-    vmul(p, k3, bH, rep, 1, 1, 1, 8, 8, 8);
-    pipe_barrier(PIPE_V);
-    vadd(sc, hi, p, rep, 1, 1, 1, 8, 8, 8);
-    pipe_barrier(PIPE_V);
-    vsub(z, sc, hi, rep, 1, 1, 1, 8, 8, 8);
-    pipe_barrier(PIPE_V);
-    vsub(p, p, z, rep, 1, 1, 1, 8, 8, 8);
-    pipe_barrier(PIPE_V);
-    vadd(lo, lo, p, rep, 1, 1, 1, 8, 8, 8);
-    pipe_barrier(PIPE_V);
-    vadds(hi, sc, zeroV, rep, 1, 1, 8, 8);
-    pipe_barrier(PIPE_V);
-
-    // p = k3*bL
-    vmul(p, k3, bL, rep, 1, 1, 1, 8, 8, 8);
-    pipe_barrier(PIPE_V);
-    vadd(sc, hi, p, rep, 1, 1, 1, 8, 8, 8);
-    pipe_barrier(PIPE_V);
-    vsub(z, sc, hi, rep, 1, 1, 1, 8, 8, 8);
-    pipe_barrier(PIPE_V);
-    vsub(p, p, z, rep, 1, 1, 1, 8, 8, 8);
-    pipe_barrier(PIPE_V);
-    vadd(lo, lo, p, rep, 1, 1, 1, 8, 8, 8);
-    pipe_barrier(PIPE_V);
-    vadds(hi, sc, zeroV, rep, 1, 1, 8, 8);
-    pipe_barrier(PIPE_V);
-
-    // r1 = state - hi (Sterbenz-exact); r = r1 - lo rounds once
-    vsub(sc, state, hi, rep, 1, 1, 1, 8, 8, 8);
-    pipe_barrier(PIPE_V);
-    vsub(sc, sc, lo, rep, 1, 1, 1, 8, 8, 8); // compensated r in sc
-    pipe_barrier(PIPE_V);
-
-    // fallback fb = state - RN(k*bTmp)
-    vmul(z, k, bTmp, rep, 1, 1, 1, 8, 8, 8);
-    pipe_barrier(PIPE_V);
-    vsub(z, state, z, rep, 1, 1, 1, 8, 8, 8);
-    pipe_barrier(PIPE_V);
-
-    // finiteness guard: |r| <= FLT_MAX (NaN compares false) picks r; the
-    // rest takes the fallback
-    vabs(p, sc, rep, 1, 1, 8, 8);
-    pipe_barrier(PIPE_V);
+// 12/12 split of a divisor vector by bit mask: dH keeps the top 12 significant
+// bits (the leading 1 and mantissa bits 22..12), dL = d - dH is exact and holds
+// the remaining 12, so dH + dL == d exactly. vand sees the lanes as int16 pairs,
+// hence the 0xFFFFF000 pattern of s.mask. Stale lanes beyond a tail's count are
+// split too; they never reach dst.
+PTO_INTERNAL void HpSplit12(__ubuf__ float* dH, __ubuf__ float* dL, __ubuf__ float* d, HpScratchA2A3& s, unsigned rep)
+{
     set_mask_norm();
     set_vector_mask(-1, -1);
-    vcmpvs_le(s.cmpMask, p, maxV, rep, 1, 1, 8, 8);
+    vand(
+        reinterpret_cast<__ubuf__ uint16_t*>(dH), reinterpret_cast<__ubuf__ uint16_t*>(d),
+        reinterpret_cast<__ubuf__ uint16_t*>(s.mask), static_cast<uint8_t>(rep), 1, 1, 1, 8, 8, 8);
     pipe_barrier(PIPE_V);
-    HpSelect(state, sc, z, s, rep, lanes); // finite ? compensated : fallback
+    vsub(dL, d, dH, rep, 1, 1, 1, 8, 8, 8);
+    pipe_barrier(PIPE_V);
+}
+
+// Exact `state -= k * d * scale` for one peel rung: a single rounding, and
+// none at all whenever the remainder is representable (it always is here).
+// Dekker's error-free product. d is the unscaled divisor with its 12/12 split
+// dH + dL, scale the rung's power of two (1 for the final rung), k the integer
+// digit with |k| < 2^24. Every partial product holds at most 24 bits:
+//   kH*dH, kH*dL, kL*dH, kL*dL  with  k = kH + kL  (kH = top 12 bits of k)
+// and with p = RN(k*d), clamped to FLT_MAX/scale, the product error e = k*d - p
+// comes out exact as ((kH*dH - p) + kH*dL + kL*dH) + kL*dL. Then state - p*scale
+// is exact by Sterbenz and subtracting e*scale rounds once. Proof and conditions
+// in docs/en/isa/TREMS.md appendix A. Needs s.comp: four vectors per batched
+// vector, plus d/dH/dL outside them (window slots 4..6).
+PTO_INTERNAL void HpExactSub(
+    __ubuf__ float* state, __ubuf__ float* k, __ubuf__ float* d, __ubuf__ float* dH, __ubuf__ float* dL, float scale,
+    HpScratchA2A3& s, unsigned rep)
+{
+    unsigned v = rep * REPEAT_BYTE / sizeof(float);
+    // c0 kH -> A -> e | c1 kL -> D | c2 p -> p*scale | c3 C = kL*dH;
+    // B = kH*dL takes k's place once the split is done
+    __ubuf__ float* kH = s.comp;
+    __ubuf__ float* kL = s.comp + v;
+    __ubuf__ float* p = s.comp + 2 * v;
+    __ubuf__ float* c = s.comp + 3 * v;
+
+    set_mask_norm();
+    set_vector_mask(-1, -1);
+    // Stage 1: kH and p both read k, write disjoint kH, p
+    vand(
+        reinterpret_cast<__ubuf__ uint16_t*>(kH), reinterpret_cast<__ubuf__ uint16_t*>(k),
+        reinterpret_cast<__ubuf__ uint16_t*>(s.mask), static_cast<uint8_t>(rep), 1, 1, 1, 8, 8, 8);
+    vmul(p, k, d, rep, 1, 1, 1, 8, 8, 8); // p = RN(k*d)
+    pipe_barrier(PIPE_V);
+    // Stage 2: kL = k - kH and clamp p to FLT_MAX/scale (disjoint kL, p)
+    float pMax = FMOD_HP_MAXVALUE / scale;
+    vsub(kL, k, kH, rep, 1, 1, 1, 8, 8, 8);
+    vmins(p, p, pMax, rep, 1, 1, 8, 8);
+    pipe_barrier(PIPE_V);
+    // Stage 3: B = kH*dL (into k) and C = kL*dH (into c)
+    vmul(k, kH, dL, rep, 1, 1, 1, 8, 8, 8);
+    vmul(c, kL, dH, rep, 1, 1, 1, 8, 8, 8);
+    pipe_barrier(PIPE_V);
+    // Stage 4: A = kH*dH (into kH) and D = kL*dL (into kL)
+    vmul(kH, kH, dH, rep, 1, 1, 1, 8, 8, 8);
+    vmul(kL, kL, dL, rep, 1, 1, 1, 8, 8, 8);
+    pipe_barrier(PIPE_V);
+    // Stage 5: A - p
+    vsub(kH, kH, p, rep, 1, 1, 1, 8, 8, 8);
+    pipe_barrier(PIPE_V);
+    // Stage 6: + B, and in parallel scale p (p no longer read by e)
+    vadd(kH, kH, k, rep, 1, 1, 1, 8, 8, 8);
+    if (scale != 1.0f) {
+        vmuls(p, p, scale, rep, 1, 1, 8, 8);
+    }
+    pipe_barrier(PIPE_V);
+    // Stage 7: + C, and in parallel state -= p*scale (exact by Sterbenz)
+    vadd(kH, kH, c, rep, 1, 1, 1, 8, 8, 8);
+    vsub(state, state, p, rep, 1, 1, 1, 8, 8, 8);
+    pipe_barrier(PIPE_V);
+    // Stage 8: + D -> e = k*d - p, exact
+    vadd(kH, kH, kL, rep, 1, 1, 1, 8, 8, 8);
+    pipe_barrier(PIPE_V);
+    if (scale != 1.0f) {
+        vmuls(kH, kH, scale, rep, 1, 1, 8, 8);
+        pipe_barrier(PIPE_V);
+    }
+    vsub(state, state, kH, rep, 1, 1, 1, 8, 8, 8); // - e*scale: exact
+    pipe_barrier(PIPE_V);
 }
 
 // ---- TREM (vector divisor) variants ----
@@ -324,9 +315,12 @@ PTO_INTERNAL void HpFusedSub(
 // region is free before the quotient, so it backs the lift temporaries.
 
 // One SolveScale iteration over `rep` batched vectors with a vector divisor.
-// `div` holds |src1| for the same lanes; state is updated in place.
+// `div` holds |src1| for the same lanes; state is updated in place. dH/dL is
+// scratch for the divisor split of this rung (64*rep floats each; the
+// per-vector path passes its hoisted split of div, which rung 1 overwrites).
 template <bool isFmod, int32_t iterationNum>
-PTO_INTERNAL void HpSolveScaleV(__ubuf__ float* state, __ubuf__ float* div, HpScratchA2A3& s, unsigned rep)
+PTO_INTERNAL void HpSolveScaleV(
+    __ubuf__ float* state, __ubuf__ float* div, __ubuf__ float* dH, __ubuf__ float* dL, HpScratchA2A3& s, unsigned rep)
 {
     // plain locals: the bisheng variadic intrinsic checker rejects
     // constexpr-qualified scalar operands
@@ -354,7 +348,7 @@ PTO_INTERNAL void HpSolveScaleV(__ubuf__ float* state, __ubuf__ float* div, HpSc
     } else {
         vmuls(s.bTmp, div, scale1, rep, 1, 1, 8, 8);
         pipe_barrier(PIPE_V);
-        if constexpr (iterationNum > 5) {
+        if constexpr (iterationNum > 6) {
             vmuls(s.bTmp, s.bTmp, scale2, rep, 1, 1, 8, 8);
             pipe_barrier(PIPE_V);
         }
@@ -363,16 +357,21 @@ PTO_INTERNAL void HpSolveScaleV(__ubuf__ float* state, __ubuf__ float* div, HpSc
     vdiv(s.k, state, s.bTmp, rep, 1, 1, 1, 8, 8, 8);
     pipe_barrier(PIPE_V);
     HpRoundToInt<isFmod>(s.k, rep);
-    if constexpr (iterationNum != 1) {
+
+    if constexpr (iterationNum <= FMOD_HP_EXACT_RUNGS_A2A3) {
+        // state -= k * div * scale, exact. The split divisor never feeds a
+        // product with bTmp = inf (k is 0 there): the products use div.
+        if constexpr (iterationNum == 1) {
+            // the effective divisor is bTmp (lifted per lane)
+            HpSplit12(dH, dL, s.bTmp, s, rep);
+            HpExactSub(state, s.k, s.bTmp, dH, dL, 1.0f, s, rep);
+        } else {
+            HpExactSub(state, s.k, div, dH, dL, scale1, s, rep);
+        }
+    } else {
         // not necessary to check for inf in the final iteration
         vmins(s.bTmp, s.bTmp, maxValue, rep, 1, 1, 8, 8);
         pipe_barrier(PIPE_V);
-    }
-
-    if constexpr (iterationNum == 1) {
-        // final iteration: compensated single-rounding subtract (HpFusedSub)
-        HpFusedSub(state, s.k, s.bTmp, s, rep);
-    } else {
         // state -= k * bTmp (positive k; see HpSolveScaleS)
         vmul(s.k, s.k, s.bTmp, rep, 1, 1, 1, 8, 8, 8);
         pipe_barrier(PIPE_V);
@@ -394,13 +393,17 @@ PTO_INTERNAL void HpSolveScaleV(__ubuf__ float* state, __ubuf__ float* div, HpSc
     }
 }
 
-// Full iteration chain 11 -> 1 on one state buffer (per-vector TREM path).
+// Full iteration chain startRung -> 1 on one state buffer (per-vector TREM path).
 template <bool isFmod, int32_t iterationNum>
-PTO_INTERNAL void HpSolveScaleSeqV(__ubuf__ float* state, __ubuf__ float* div, HpScratchA2A3& s, unsigned rep)
+PTO_INTERNAL void HpSolveScaleSeqV(
+    __ubuf__ float* state, __ubuf__ float* div, __ubuf__ float* dH, __ubuf__ float* dL, HpScratchA2A3& s, unsigned rep,
+    int32_t startRung)
 {
-    HpSolveScaleV<isFmod, iterationNum>(state, div, s, rep);
+    if (iterationNum <= startRung) {
+        HpSolveScaleV<isFmod, iterationNum>(state, div, dH, dL, s, rep);
+    }
     if constexpr (iterationNum > 1) {
-        HpSolveScaleSeqV<isFmod, iterationNum - 1>(state, div, s, rep);
+        HpSolveScaleSeqV<isFmod, iterationNum - 1>(state, div, dH, dL, s, rep, startRung);
     }
 }
 
@@ -424,28 +427,13 @@ PTO_INTERNAL void HpPostV(
     HpSelect(state, s.k, state, s, rep, lanes);
 
     // per-element subnormal rescale: state *= 2^-24 where |src1| <= min normal
+    set_mask_norm();
+    set_vector_mask(-1, -1);
     vabs(s.k, src1, rep, 1, 1, 8, 8);
     pipe_barrier(PIPE_V);
     vcmpvs_le(s.cmpMask, s.k, subNormal, rep, 1, 1, 8, 8);
     pipe_barrier(PIPE_V);
     vmuls(s.k, state, postScale, rep, 1, 1, 8, 8);
-    pipe_barrier(PIPE_V);
-    HpSelect(state, s.k, state, s, rep, lanes);
-
-    // exception: src1 = +-inf -> src0
-    vabs(s.k, src1, rep, 1, 1, 8, 8);
-    pipe_barrier(PIPE_V);
-    vcmpvs_eq(s.cmpMask, s.k, HpInf(), rep, 1, 1, 8, 8);
-    pipe_barrier(PIPE_V);
-    HpSelect(state, src0, state, s, rep, lanes);
-
-    // exception: both dividend and divisor +-inf -> NaN (must run after the
-    // src1-inf select, which would otherwise leave the dividend there)
-    vabs(s.k, src0, rep, 1, 1, 8, 8);
-    pipe_barrier(PIPE_V);
-    vcmpvs_eq(s.cmpMask, s.k, HpInf(), rep, 1, 1, 8, 8);
-    pipe_barrier(PIPE_V);
-    vector_dup(s.k, HpNan(), rep, 1, 1, 8, 8);
     pipe_barrier(PIPE_V);
     HpSelect(state, s.k, state, s, rep, lanes);
 
@@ -456,38 +444,49 @@ PTO_INTERNAL void HpPostV(
     pipe_barrier(PIPE_V);
     HpSelect(state, src0, state, s, rep, lanes);
 
-    // remainder sign correction: if state * src1 < 0, state += src1
-    vmul(s.k, state, src1, rep, 1, 1, 1, 8, 8, 8);
-    pipe_barrier(PIPE_V);
+    // remainder sign correction: if state and src1 have opposite signs, state += src1.
+    // The probe is state * sign(src1), built from the sign of src1 by a compare and a
+    // select. The former probe state * src1 underflows to zero for a small remainder
+    // and a small divisor and the correction was then skipped, so the lane kept the
+    // sign of x (issue #968). A zero state gives a zero probe: no correction.
     set_mask_norm();
     set_vector_mask(-1, -1);
-    vcmpvs_lt(s.cmpMask, s.k, 0.0f, rep, 1, 1, 8, 8);
+    vmuls(s.k, state, -1.0f, rep, 1, 1, 8, 8);
+    vcmpvs_lt(s.cmpMask, src1, 0.0f, rep, 1, 1, 8, 8);
     pipe_barrier(PIPE_V);
+    HpSelect(s.bTmp, s.k, state, s, rep, lanes); // probe operand: sign(src1) * state
+    set_mask_norm();
+    set_vector_mask(-1, -1);
+    vcmpvs_lt(s.cmpMask, s.bTmp, 0.0f, rep, 1, 1, 8, 8);
     vadd(s.k, state, src1, rep, 1, 1, 1, 8, 8, 8);
     pipe_barrier(PIPE_V);
     HpSelect(state, s.k, state, s, rep, lanes);
     // inf-divisor lanes -> floored semantics: same-sign x -> x, opposite
-    // sign -> x + y; zero lanes keep x (0*inf probe is NaN). The candidate
-    // lives in s.div: 64C-wide and dead in the post pass (s.comp only holds
-    // the min(C,8)-sized HpFusedSub window). See appendix.
+    // sign -> x + y. The candidate lives in s.div: 64C-wide and dead in the
+    // post pass (s.comp only holds the exact-step window of min(C, chunk)
+    // vectors). See appendix.
+    set_mask_norm();
+    set_vector_mask(-1, -1);
     vmul(s.k, src0, src1, rep, 1, 1, 1, 8, 8, 8);
-    pipe_barrier(PIPE_V);
     vadd(s.div, src0, src1, rep, 1, 1, 1, 8, 8, 8); // candidate x + y
     pipe_barrier(PIPE_V);
     vcmpvs_lt(s.cmpMask, s.k, 0.0f, rep, 1, 1, 8, 8); // opposite-sign lanes
     pipe_barrier(PIPE_V);
     HpSelect(s.bTmp, s.div, src0, s, rep, lanes); // selA = opp ? x+y : x
+    set_mask_norm();
+    set_vector_mask(-1, -1);
     vabs(s.k, src1, rep, 1, 1, 8, 8);
     pipe_barrier(PIPE_V);
     vcmpvs_eq(s.cmpMask, s.k, HpInf(), rep, 1, 1, 8, 8);
     pipe_barrier(PIPE_V);
     HpSelect(state, s.bTmp, state, s, rep, lanes); // inf-div ? selA : state
-    // re-apply the both-inf NaN clobbered by that select
+    // exception: any +-inf dividend -> NaN (must run after the inf-divisor select)
+    set_mask_norm();
+    set_vector_mask(-1, -1);
     vabs(s.k, src0, rep, 1, 1, 8, 8);
+    vector_dup(s.bTmp, HpNan(), rep, 1, 1, 8, 8);
     pipe_barrier(PIPE_V);
     vcmpvs_eq(s.cmpMask, s.k, HpInf(), rep, 1, 1, 8, 8);
-    pipe_barrier(PIPE_V);
-    vector_dup(s.bTmp, HpNan(), rep, 1, 1, 8, 8);
     pipe_barrier(PIPE_V);
     HpSelect(state, s.bTmp, state, s, rep, lanes);
     set_mask_norm();
@@ -530,7 +529,7 @@ PTO_INTERNAL bool TRemVStagedEligibleA2A3(
                dst, TileDataDst::Rows * TileDataDst::Cols, src1, TileDataSrc1::Rows * TileDataSrc1::Cols);
 }
 
-// One 64-lane vector through all iterations + post (tails and fallback).
+// One 64-lane vector through active iterations + post (tails and fallback).
 template <bool isFmod, unsigned dstRowStride, unsigned src0RowStride, unsigned src1RowStride>
 PTO_INTERNAL void TRemVHpVector(
     __ubuf__ float* dstVec, __ubuf__ float* src0Vec, __ubuf__ float* src1Vec, HpScratchA2A3& s, unsigned count)
@@ -538,11 +537,25 @@ PTO_INTERNAL void TRemVHpVector(
     set_mask_count();
     set_vector_mask(0, count);
     vabs(s.state, src0Vec, 1, 1, 1, 8, 8);
+    vabs(s.div, src1Vec, 1, 1, 1, 8, 8);
     pipe_barrier(PIPE_V);
-    vabs(s.div, src1Vec, 1, 1, 1, 8, 8); // full-lane; masked lanes never reach dst
-    pipe_barrier(PIPE_V);
+    // Reduce max(|x|) and min(|y|) over the active lanes to skip dead upper rungs.
+    vcmax(s.k, s.state, 1, 1, 1, 8, ONLY_VALUE);
+    vcmin(s.bTmp, s.div, 1, 1, 1, 8, ONLY_VALUE);
+    set_flag(PIPE_V, PIPE_S, EVENT_ID0);
+    wait_flag(PIPE_V, PIPE_S, EVENT_ID0);
+    float maxAbsX = s.k[0];
+    float minAbsY = s.bTmp[0];
+    set_flag(PIPE_S, PIPE_V, EVENT_ID0);
+    wait_flag(PIPE_S, PIPE_V, EVENT_ID0);
+    int32_t startRung = HpComputeStartRung(maxAbsX, minAbsY);
 
-    HpSolveScaleSeqV<isFmod, FMOD_ITERATION_NUM_MAX_A2A3>(s.state, s.div, s, 1);
+    if (startRung >= 2) {
+        // divisor split hoisted out of rungs 6..2 (rung 1 splits its lifted divisor)
+        HpSplit12(s.dH, s.dL, s.div, s, 1);
+    }
+
+    HpSolveScaleSeqV<isFmod, FMOD_ITERATION_NUM_MAX_A2A3>(s.state, s.div, s.dH, s.dL, s, 1, startRung);
     HpPostV(s.state, src0Vec, src1Vec, s, 1);
 
     set_mask_count();
@@ -583,46 +596,24 @@ PTO_INTERNAL void TRemVHpRegister(
     set_vector_mask(-1, -1);
 }
 
-// One iteration over every row's full vectors: reload |src1| per pass, then
-// run the iteration with the state staged in dst rows.
-template <bool isFmod, int32_t iterationNum, unsigned dstRowStride, unsigned src0RowStride, unsigned src1RowStride>
-PTO_INTERNAL void TRemVStageSeqV(
-    __ubuf__ float* dst, __ubuf__ float* src0, __ubuf__ float* src1, HpScratchA2A3& s, unsigned validRows,
-    unsigned fullPerRow)
+// Plain upper rungs (11..7) over all rows (only executed if startRung >= 7).
+template <bool isFmod, int32_t iterationNum, unsigned dstRowStride, unsigned src1RowStride>
+PTO_INTERNAL void TRemVStagePlainSeqV(
+    __ubuf__ float* dst, __ubuf__ float* src1, HpScratchA2A3& s, unsigned validRows, unsigned fullPerRow,
+    int32_t startRung)
 {
-    (void)src0;
-    constexpr unsigned elemsPerRepeat = REPEAT_BYTE / sizeof(float);
-    if constexpr (iterationNum == 1) {
-        // final iteration: the compensated subtract runs in chunks of
-        // TREM_HP_FUSED_CHUNK_A2A3 vectors (its scratch window scales with
-        // the chunk; see HpFusedSub). The chunk selects leave a count mask
-        // behind; restore the full mask before each row's batched vabs.
-        for (unsigned row = 0; row < validRows; ++row) {
-            set_mask_norm();
-            set_vector_mask(-1, -1);
-            vabs(s.div, src1 + row * src1RowStride, fullPerRow, 1, 1, 8, 8);
-            pipe_barrier(PIPE_V);
-            for (unsigned j = 0; j < fullPerRow; j += TREM_HP_FUSED_CHUNK_A2A3) {
-                unsigned rep = fullPerRow - j;
-                if (rep > TREM_HP_FUSED_CHUNK_A2A3) {
-                    rep = TREM_HP_FUSED_CHUNK_A2A3;
-                }
-                // the previous chunk's selects leave a count mask behind;
-                // dup/vmuls would be clipped to it, so restore the full mask
-                set_mask_norm();
-                set_vector_mask(-1, -1);
-                HpSolveScaleV<isFmod, 1>(
-                    dst + row * dstRowStride + j * elemsPerRepeat, s.div + j * elemsPerRepeat, s, rep);
-            }
-        }
-    } else {
+    if (iterationNum <= startRung) {
+        set_mask_norm();
+        set_vector_mask(-1, -1);
         for (unsigned row = 0; row < validRows; ++row) {
             vabs(s.div, src1 + row * src1RowStride, fullPerRow, 1, 1, 8, 8);
             pipe_barrier(PIPE_V);
-            HpSolveScaleV<isFmod, iterationNum>(dst + row * dstRowStride, s.div, s, fullPerRow);
+            HpSolveScaleV<isFmod, iterationNum>(dst + row * dstRowStride, s.div, nullptr, nullptr, s, fullPerRow);
         }
-        TRemVStageSeqV<isFmod, iterationNum - 1, dstRowStride, src0RowStride, src1RowStride>(
-            dst, src0, src1, s, validRows, fullPerRow);
+    }
+    if constexpr (iterationNum > FMOD_HP_EXACT_RUNGS_A2A3 + 1) {
+        TRemVStagePlainSeqV<isFmod, iterationNum - 1, dstRowStride, src1RowStride>(
+            dst, src1, s, validRows, fullPerRow, startRung);
     }
 }
 
@@ -642,14 +633,63 @@ PTO_INTERNAL void TRemVStagedA2A3(
     HpScratchA2A3 s;
     HpScratchInitV(s, tmp, fullPerRow);
 
-    // seed: dst = |src0| over every row's full vectors
+    // Seed dst = |src0| and simultaneously fold max(|src0|) and min(|src1|) into 64-float accumulators.
+    set_mask_norm();
+    set_vector_mask(-1, -1);
+    __ubuf__ float* accMax = s.bTmp;
+    __ubuf__ float* accMin = s.k;
+    vector_dup(accMax, 0.0f, 1, 1, 1, 8, 8);
+    vector_dup(accMin, HpInf(), 1, 1, 1, 8, 8);
+    pipe_barrier(PIPE_V);
     for (unsigned row = 0; row < validRows; ++row) {
-        vabs(dst + row * dstRowStride, src0 + row * src0RowStride, fullPerRow, 1, 1, 8, 8);
+        __ubuf__ float* dstRow = dst + row * dstRowStride;
+        vabs(dstRow, src0 + row * src0RowStride, fullPerRow, 1, 1, 8, 8);
+        vabs(s.div, src1 + row * src1RowStride, fullPerRow, 1, 1, 8, 8);
+        pipe_barrier(PIPE_V);
+        vmax(accMax, accMax, dstRow, fullPerRow, 1, 1, 1, 0, 0, 8);
+        vmin(accMin, accMin, s.div, fullPerRow, 1, 1, 1, 0, 0, 8);
         pipe_barrier(PIPE_V);
     }
+    vcmax(accMax, accMax, 1, 1, 1, 8, ONLY_VALUE);
+    vcmin(accMin, accMin, 1, 1, 1, 8, ONLY_VALUE);
+    set_flag(PIPE_V, PIPE_S, EVENT_ID0);
+    wait_flag(PIPE_V, PIPE_S, EVENT_ID0);
+    float maxAbsX = accMax[0];
+    float minAbsY = accMin[0];
+    set_flag(PIPE_S, PIPE_V, EVENT_ID0);
+    wait_flag(PIPE_S, PIPE_V, EVENT_ID0);
+    int32_t startRung = HpComputeStartRung(maxAbsX, minAbsY);
 
-    TRemVStageSeqV<isFmod, FMOD_ITERATION_NUM_MAX_A2A3, dstRowStride, src0RowStride, src1RowStride>(
-        dst, src0, src1, s, validRows, fullPerRow);
+    if (startRung > FMOD_HP_EXACT_RUNGS_A2A3) {
+        TRemVStagePlainSeqV<isFmod, FMOD_ITERATION_NUM_MAX_A2A3, dstRowStride, src1RowStride>(
+            dst, src1, s, validRows, fullPerRow, startRung);
+    }
+
+    // Exact rungs (min(startRung, 6) -> 1): loop-inverted so vabs(|src1|) runs ONCE per row
+    // and HpSplit12 runs ONCE per chunk across rungs 6..2.
+    int32_t exactStart = startRung < FMOD_HP_EXACT_RUNGS_A2A3 ? startRung : FMOD_HP_EXACT_RUNGS_A2A3;
+    for (unsigned row = 0; row < validRows; ++row) {
+        set_mask_norm();
+        set_vector_mask(-1, -1);
+        vabs(s.div, src1 + row * src1RowStride, fullPerRow, 1, 1, 8, 8);
+        pipe_barrier(PIPE_V);
+        for (unsigned j = 0; j < fullPerRow; j += TREM_HP_FUSED_CHUNK_A2A3) {
+            unsigned rep = fullPerRow - j;
+            if (rep > TREM_HP_FUSED_CHUNK_A2A3) {
+                rep = TREM_HP_FUSED_CHUNK_A2A3;
+            }
+            set_mask_norm();
+            set_vector_mask(-1, -1);
+            __ubuf__ float* div = s.div + j * elementsPerRepeat;
+            __ubuf__ float* stateChunk = dst + row * dstRowStride + j * elementsPerRepeat;
+            __ubuf__ float* dH = s.comp + 5 * 64 * rep;
+            __ubuf__ float* dL = s.comp + 6 * 64 * rep;
+            if (exactStart >= 2) {
+                HpSplit12(dH, dL, div, s, rep);
+            }
+            HpSolveScaleSeqV<isFmod, FMOD_HP_EXACT_RUNGS_A2A3>(stateChunk, div, dH, dL, s, rep, exactStart);
+        }
+    }
 
     // postprocessing pass
     for (unsigned row = 0; row < validRows; ++row) {

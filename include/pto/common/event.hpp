@@ -1,5 +1,5 @@
 /**
-Copyright (c) 2025 Huawei Technologies Co., Ltd.
+Copyright (c) 2026 Huawei Technologies Co., Ltd.
 This program is free software, you can redistribute it and/or modify it under the terms and conditions of
 CANN Open Software License Agreement Version 2.0 (the "License").
 Please refer to the License for details. You may not use this file except in compliance with the License.
@@ -149,7 +149,10 @@ enum class Op : uint16_t {
     THISTOGRAM,
     TINTERLEAVE,
     TDEINTERLEAVE,
-    OP_COUNT, // The Total number of operations, please add new operations before OP_COUNT
+    OP_COUNT, // Add new operation values before OP_COUNT.
+
+    // GM-to-UB DMA gather uses the same event pipe as GM-to-L1 gather.
+    MGATHER_VEC_DMA = MGATHER_MAT,
 };
 
 template <Op Op_>

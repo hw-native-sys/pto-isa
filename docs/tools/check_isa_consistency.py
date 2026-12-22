@@ -95,8 +95,14 @@ def check_zh_page(instr: str, page: Path) -> List[str]:
     return errors
 
 
-def run_index_check() -> List[str]:
-    cmd = [sys.executable, str(REPO_ROOT / "docs" / "tools" / "gen_isa_indexes.py"), "--check"]
+def run_index_check(manifest: Path) -> List[str]:
+    cmd = [
+        sys.executable,
+        str(REPO_ROOT / "docs" / "tools" / "gen_isa_indexes.py"),
+        "--check",
+        "--manifest",
+        str(manifest),
+    ]
     proc = subprocess.run(cmd, check=False, capture_output=True, text=True)
     if proc.returncode == 0:
         return []
@@ -158,7 +164,7 @@ def main() -> int:
         if zh_page.exists():
             errors.extend(check_zh_page(instr, zh_page))
 
-    errors.extend(run_index_check())
+    errors.extend(run_index_check(args.manifest))
 
     if errors:
         print("ISA consistency check failed:")

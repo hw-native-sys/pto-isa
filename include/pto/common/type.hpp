@@ -492,6 +492,8 @@ enum class Coalesce : uint8_t { Row = 0, Elem = 1 };
 
 enum class GatherSync : uint8_t { Default = 0, Async = 1 };
 
+enum class GatherMode : uint8_t { DmaScalar, DmaVector, DmaOffsets, DmaPaired };
+
 struct MrgSortExecutedNumList {
     uint16_t mrgSortList0;
     uint16_t mrgSortList1;

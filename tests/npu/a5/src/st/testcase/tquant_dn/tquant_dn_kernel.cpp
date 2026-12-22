@@ -577,4 +577,85 @@ template void LaunchTQuantDN_MXFP4_fp16_nd_only<64, 480, 480>(
     uint16_t*, uint8_t*, uint8_t*, uint8_t*, uint16_t*, void*);
 template void LaunchTQuantDN_MXFP4_nv_bf16<128, 128, 128, true>(
     uint16_t*, uint8_t*, uint8_t*, uint8_t*, uint16_t*, void*);
+
+// Multi-size / multi-dtype unaligned-validRows DN tests (stale 1024.0f in inactive tail rows).
+template <typename T, MxQuantAlg Alg, int StaticRows, int StaticCols, int ValidRows, int ValidCols>
+__global__ AICORE void runTQuantDNUnalignedFP8(
+    __gm__ T __in__* src_gm, __gm__ int8_t __out__* dst_gm, __gm__ uint8_t __out__* exp_gm)
+{
+    constexpr int expRows = (StaticRows + 31) / 32;
+    constexpr int dstCols = PTO_CEIL(StaticCols, 32);
+    using SrcTile = Tile<
+        TileType::Vec, T, StaticRows, StaticCols, BLayout::RowMajor, -1, -1, SLayout::NoneBox, 512, PadValue::Zero>;
+    using DstTile = Tile<
+        TileType::Vec, int8_t, StaticRows, dstCols, BLayout::RowMajor, -1, -1, SLayout::NoneBox, 512, PadValue::Zero>;
+    using ExpTile = Tile<
+        TileType::Vec, uint8_t, expRows, dstCols, BLayout::RowMajor, -1, -1, SLayout::NoneBox, 512, PadValue::Zero>;
+    using MaxTile =
+        Tile<TileType::Vec, T, expRows, StaticCols, BLayout::RowMajor, -1, -1, SLayout::NoneBox, 512, PadValue::Zero>;
+    using SrcGlobal = GlobalTensor<T, Shape<1, 1, 1, StaticRows, StaticCols>, pto::Stride<1, 1, 1, StaticCols, 1>>;
+    using DstGlobal = GlobalTensor<int8_t, Shape<1, 1, 1, StaticRows, dstCols>, pto::Stride<1, 1, 1, dstCols, 1>>;
+    using ExpGlobal = GlobalTensor<uint8_t, Shape<1, 1, 1, expRows, dstCols>, pto::Stride<1, 1, 1, dstCols, 1>>;
+
+    constexpr uint32_t srcBytes = PTO_CEIL(StaticRows * StaticCols * sizeof(T), 32);
+    constexpr uint32_t dstBytes = PTO_CEIL(StaticRows * dstCols, 32);
+    constexpr uint32_t expBytes = PTO_CEIL(expRows * dstCols, 32);
+    constexpr uint32_t maxBytes = PTO_CEIL(expRows * StaticCols * sizeof(T), 32);
+
+    SrcTile srcTile(StaticRows, StaticCols);
+    DstTile dstTile(ValidRows, ValidCols);
+    ExpTile expTile(expRows, ValidCols);
+    MaxTile maxTile(expRows, ValidCols);
+    MaxTile scalingTile(expRows, ValidCols);
+    TASSIGN(srcTile, 0);
+    TASSIGN(dstTile, srcBytes);
+    TASSIGN(expTile, srcBytes + dstBytes);
+    TASSIGN(maxTile, srcBytes + dstBytes + expBytes);
+    TASSIGN(scalingTile, srcBytes + dstBytes + expBytes + maxBytes);
+
+    SrcGlobal srcG(src_gm);
+    TLOAD(srcTile, srcG);
+    set_flag(PIPE_MTE2, PIPE_V, EVENT_ID0);
+    wait_flag(PIPE_MTE2, PIPE_V, EVENT_ID0);
+    srcTile.SetValidRow(ValidRows);
+    srcTile.SetValidCol(ValidCols);
+
+    TQUANT<0, Alg, false>(dstTile, srcTile, &expTile, &maxTile, &scalingTile);
+    set_flag(PIPE_V, PIPE_MTE3, EVENT_ID0);
+    wait_flag(PIPE_V, PIPE_MTE3, EVENT_ID0);
+
+    dstTile.SetValidRow(StaticRows);
+    dstTile.SetValidCol(dstCols);
+    expTile.SetValidRow(expRows);
+    expTile.SetValidCol(dstCols);
+    DstGlobal dstG(dst_gm);
+    ExpGlobal expG(exp_gm);
+    TSTORE(dstG, dstTile);
+    TSTORE(expG, expTile);
+}
+
+void LaunchUnalignedFP32_64x32_v33x32(float* src, int8_t* dst, uint8_t* exp, void* stream)
+{
+    runTQuantDNUnalignedFP8<float, MxQuantAlg::OcpMxFp8E4M3, 64, 32, 33, 32><<<1, nullptr, stream>>>(src, dst, exp);
+}
+void LaunchUnalignedBF16_40x64_v35x24(uint16_t* src, int8_t* dst, uint8_t* exp, void* stream)
+{
+    runTQuantDNUnalignedFP8<bfloat16_t, MxQuantAlg::OcpMxFp8E4M3, 40, 64, 35, 24>
+        <<<1, nullptr, stream>>>((bfloat16_t*)src, dst, exp);
+}
+void LaunchUnalignedFP16_64x128_v47x100(uint16_t* src, int8_t* dst, uint8_t* exp, void* stream)
+{
+    runTQuantDNUnalignedFP8<half, MxQuantAlg::OcpMxFp8E4M3, 64, 128, 47, 100>
+        <<<1, nullptr, stream>>>((half*)src, dst, exp);
+}
+
+void LaunchUnalignedFP32_512x32_v481x32(float* src, int8_t* dst, uint8_t* exp, void* stream)
+{
+    runTQuantDNUnalignedFP8<float, MxQuantAlg::OcpMxFp8E4M3, 512, 32, 481, 32><<<1, nullptr, stream>>>(src, dst, exp);
+}
+void LaunchUnalignedFP32_64x512_v33x512(float* src, int8_t* dst, uint8_t* exp, void* stream)
+{
+    runTQuantDNUnalignedFP8<float, MxQuantAlg::OcpMxFp8E4M3, 64, 512, 33, 512><<<1, nullptr, stream>>>(src, dst, exp);
+}
+
 } // namespace TQuantDNTest

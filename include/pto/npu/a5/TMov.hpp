@@ -258,9 +258,11 @@ __tf__ AICORE void TMovCcToUb(
     }
     uint32_t srcStride = GetTmovAccSrcStride<SrcTileData>(validRow);
     if constexpr (enableNz2Nd) {
+#if defined(PTO_NPU_ARCH_A6) || defined(PTO_NPU_ARCH_A6R2)
         // validCol is an element count. if enable nz2nd, copy_matrix_cc_to_ub requires the moved
-        // column width to be 32-byte aligned, so round it up to C0 elements.
+        // column width to be 32-byte aligned in A6, so round it up to C0 elements.
         validCol = CeilDivision(validCol, c0Size) * c0Size;
+#endif
         SetLoop3Para();
     } else if constexpr (enableNz2Dn) {
         // validRow is an element count. if enable nz2dn, copy_matrix_cc_to_ub

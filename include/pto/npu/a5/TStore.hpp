@@ -149,6 +149,7 @@ PTO_INTERNAL void storeFlatVec(
 
     // A flat transfer needs neither outer stride. Reset both counts even for an empty transfer.
     set_loop_size_ubtoout(1ULL << 21 | 1ULL);
+
     const auto bursts = isND ? dstRows : dstCols;
     // A dynamic destination with one row uses the ordinary valid width, just like a static one.
     const bool split = singleRow && dstRows > 1;
@@ -263,21 +264,24 @@ PTO_INTERNAL void TStoreVecND(
     uint32_t loop2SrcStride = GetByteSize<typename TileData::DType>(gShape2 * gShape3 * TileData::Cols);
     uint32_t loop2DstStride = GetByteSize<typename TileData::DType>(gStride1);
 
-    uint64_t loopSizeConfig = 0;
-    uint64_t loop1Size = gShape2 & 0x1FFFFF;
-    loopSizeConfig |= loop1Size;
-    uint64_t loop2Size = (static_cast<uint64_t>(gShape1) & 0x3FFFFF) << 21;
-    loopSizeConfig |= loop2Size;
-    set_loop_size_ubtoout(loopSizeConfig);
+    if (gShape2 != 1 || gShape1 != 1) {
+        uint64_t loopSizeConfig = 0;
+        uint64_t loop1Size = gShape2 & 0x1FFFFF;
+        loopSizeConfig |= loop1Size;
+        uint64_t loop2Size = (static_cast<uint64_t>(gShape1) & 0x3FFFFF) << 21;
+        loopSizeConfig |= loop2Size;
+        set_loop_size_ubtoout(loopSizeConfig);
 
-    uint64_t loop1Config = 0;
-    loop1Config |= ((uint64_t)loop1SrcStride) << 40;
-    loop1Config |= (uint64_t)loop1DstStride;
-    set_loop1_stride_ubtoout(loop1Config);
-    uint64_t loop2Config = 0;
-    loop2Config |= ((uint64_t)loop2SrcStride) << 40;
-    loop2Config |= (uint64_t)loop2DstStride;
-    set_loop2_stride_ubtoout(loop2Config);
+        uint64_t loop1Config = 0;
+        loop1Config |= ((uint64_t)loop1SrcStride) << 40;
+        loop1Config |= (uint64_t)loop1DstStride;
+        set_loop1_stride_ubtoout(loop1Config);
+        uint64_t loop2Config = 0;
+        loop2Config |= ((uint64_t)loop2SrcStride) << 40;
+        loop2Config |= (uint64_t)loop2DstStride;
+        set_loop2_stride_ubtoout(loop2Config);
+    }
+
     uint64_t srcStride0 = gShape1 * gShape2 * gShape3 * TileData::Cols;
     if constexpr (caps::IsFP4<typename TileData::DType>()) {
         srcStride0 = srcStride0 >> 1; // fp4 srcAddr offset need divide 2 as use b8 to move
@@ -294,7 +298,9 @@ PTO_INTERNAL void TStoreVecND(
         TStoreInstr<TileData, GlobalData, l2Control>(
             dstGlobalAddr, srcTileAddr, nBurst, lenBurst, burstDstStride, burstSrcStride);
     }
-    set_loop_size_ubtoout(1 << 21 | 1); // resume to normal mode
+    if (gShape2 != 1 || gShape1 != 1) {
+        set_loop_size_ubtoout(1 << 21 | 1); // resume to normal mode
+    }
 }
 
 template <typename GlobalData, typename TileData, TStoreL2Hint l2Control>
@@ -325,22 +331,23 @@ PTO_INTERNAL void TStoreVecDN(
     uint32_t loop2SrcStride = GetByteSize<typename TileData::DType>(gShape2 * TileData::Rows * gShape4);
     uint32_t loop2DstStride = GetByteSize<typename TileData::DType>(gStride1);
 
-    uint64_t loop1Config = 0;
-    loop1Config |= ((uint64_t)loop1SrcStride) << 40;
-    loop1Config |= (uint64_t)loop1DstStride;
-    set_loop1_stride_ubtoout(loop1Config);
-    uint64_t loop2Config = 0;
-    loop2Config |= ((uint64_t)loop2SrcStride) << 40;
-    loop2Config |= (uint64_t)loop2DstStride;
-    set_loop2_stride_ubtoout(loop2Config);
+    if (gShape2 != 1 || gShape1 != 1) {
+        uint64_t loop1Config = 0;
+        loop1Config |= ((uint64_t)loop1SrcStride) << 40;
+        loop1Config |= (uint64_t)loop1DstStride;
+        set_loop1_stride_ubtoout(loop1Config);
+        uint64_t loop2Config = 0;
+        loop2Config |= ((uint64_t)loop2SrcStride) << 40;
+        loop2Config |= (uint64_t)loop2DstStride;
+        set_loop2_stride_ubtoout(loop2Config);
 
-    uint64_t loopSizeConfig = 0;
-    uint64_t loop1Size = gShape2 & 0x1FFFFF;
-    loopSizeConfig |= loop1Size;
-    uint64_t loop2Size = (static_cast<uint64_t>(gShape1) & 0x3FFFFF) << 21;
-    loopSizeConfig |= loop2Size;
-    set_loop_size_ubtoout(loopSizeConfig);
-
+        uint64_t loopSizeConfig = 0;
+        uint64_t loop1Size = gShape2 & 0x1FFFFF;
+        loopSizeConfig |= loop1Size;
+        uint64_t loop2Size = (static_cast<uint64_t>(gShape1) & 0x3FFFFF) << 21;
+        loopSizeConfig |= loop2Size;
+        set_loop_size_ubtoout(loopSizeConfig);
+    }
     uint64_t srcStride0 = gShape1 * gShape2 * gShape4 * TileData::Rows;
     uint32_t nBurst = gShape4;
     uint32_t lenBurst = GetByteSize<typename TileData::DType>(validRow);
@@ -357,7 +364,9 @@ PTO_INTERNAL void TStoreVecDN(
         TStoreInstr<TileData, GlobalData, l2Control>(
             dstGlobalAddr, srcTileAddr, nBurst, lenBurst, burstDstStride, burstSrcStride);
     }
-    set_loop_size_ubtoout(1 << 21 | 1); // resume to normal mode
+    if (gShape2 != 1 || gShape1 != 1) {
+        set_loop_size_ubtoout(1 << 21 | 1); // resume to normal mode
+    }
 }
 
 template <

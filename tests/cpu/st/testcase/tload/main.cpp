@@ -13,6 +13,7 @@ See LICENSE in the root of the software repository for the full text of the Lice
 #include "test_common.h"
 #include <gtest/gtest.h>
 #include <filesystem>
+#include <cstring>
 
 using namespace std;
 using namespace PtoTestCommon;
@@ -210,6 +211,120 @@ TEST_F(TLOADTest, case_float4_e1m2x2_GT_128_128_VT_128_128_BLK1) { tload_test<17
 TEST_F(TLOADTest, case_float4_e1m2x2_GT_2_2_2_256_64_VT_256_64_BLK8) { tload_test<18, float4_e1m2x2_t, 8>(); }
 
 TEST_F(TLOADTest, case_float4_e1m2x2_GT_128_127_VT_128_128_BLK1_PADMAX) { tload_test<19, float4_e1m2x2_t, 1>(); }
+
+// HIF4_SCALE_ND stores one hif4_scale element as four raw bytes.
+// TLOAD must expand each source element into four uint8_t values
+// without changing their representation.
+TEST_F(TLOADTest, Hif4ScaleNdExpandsElementsAndRespectsRowStride)
+{
+    pto::NPU_MEMORY_INIT(pto::NPUArch::A5);
+    pto::NPU_MEMORY_CLEAR();
+
+    constexpr int kRows = 16;
+    constexpr int kScaleCols = 3;
+    constexpr int kBytesPerScale = 4;
+    constexpr int kRowStride = 5;
+    constexpr int kValidCols = kScaleCols * kBytesPerScale;
+    constexpr int kTileCols = 32;
+
+    using SrcShape = pto::Shape<1, 1, 1, kRows, kScaleCols>;
+    using SrcStride = pto::Stride<kRows * kRowStride, kRows * kRowStride, kRows * kRowStride, kRowStride, 1>;
+    using SrcGlobal = pto::GlobalTensor<pto::hif4_scale, SrcShape, SrcStride, pto::Layout::HIF4_SCALE_ND>;
+    using DstTile = pto::Tile<
+        pto::TileType::Mat, uint8_t, kRows, kTileCols, pto::BLayout::RowMajor, kRows, kValidCols,
+        pto::SLayout::RowMajor, 32>;
+
+    static_assert(sizeof(pto::hif4_scale) == kBytesPerScale);
+
+    // Keep source storage initialized with a recognizable byte pattern.
+    std::vector<pto::hif4_scale> src(kRows * kRowStride);
+
+    for (int row = 0; row < kRows; ++row) {
+        for (int col = 0; col < kScaleCols; ++col) {
+            const uint8_t rawBytes[kBytesPerScale] = {
+                static_cast<uint8_t>(row + 1), static_cast<uint8_t>(col + 17), static_cast<uint8_t>(row * 3 + col + 31),
+                static_cast<uint8_t>(row * 7 + col + 63)};
+
+            std::memcpy(&src[row * kRowStride + col], rawBytes, kBytesPerScale);
+        }
+    }
+
+    SrcGlobal srcGlobal(
+        src.data(), SrcShape(), SrcStride(kRows * kRowStride, kRows * kRowStride, kRows * kRowStride, kRowStride, 1));
+    DstTile dst;
+    pto::TASSIGN(dst, 4096);
+    pto::TLOAD(dst, srcGlobal);
+
+    for (int row = 0; row < kRows; ++row) {
+        for (int scaleCol = 0; scaleCol < kScaleCols; ++scaleCol) {
+            const auto* expectedBytes = reinterpret_cast<const uint8_t*>(&src[row * kRowStride + scaleCol]);
+            for (int byte = 0; byte < kBytesPerScale; ++byte) {
+                const int dstCol = scaleCol * kBytesPerScale + byte;
+                EXPECT_EQ(dst.GetElement(row, dstCol), expectedBytes[byte])
+                    << "row=" << row << " scaleCol=" << scaleCol << " byte=" << byte;
+            }
+        }
+    }
+}
+
+TEST_F(TLOADTest, Hif4ScaleNdLoadsOnlyValidColumns)
+{
+    pto::NPU_MEMORY_INIT(pto::NPUArch::A5);
+    pto::NPU_MEMORY_CLEAR();
+
+    constexpr int kRows = 16;
+    constexpr int kScaleCols = 3;
+    constexpr int kBytesPerScale = 4;
+    constexpr int kRowStride = 5;
+    constexpr int kTileCols = 32;
+    constexpr int kValidCols = kBytesPerScale;
+    constexpr uint8_t kSentinel = 0xEE;
+
+    using SrcShape = pto::Shape<1, 1, 1, kRows, kScaleCols>;
+    using SrcStride = pto::Stride<kRows * kRowStride, kRows * kRowStride, kRows * kRowStride, kRowStride, 1>;
+    using SrcGlobal = pto::GlobalTensor<pto::hif4_scale, SrcShape, SrcStride, pto::Layout::HIF4_SCALE_ND>;
+    using DstTile = pto::Tile<
+        pto::TileType::Mat, uint8_t, kRows, kTileCols, pto::BLayout::RowMajor, kRows, kValidCols,
+        pto::SLayout::RowMajor, 32>;
+
+    std::vector<pto::hif4_scale> src(kRows * kRowStride);
+
+    for (int row = 0; row < kRows; ++row) {
+        for (int col = 0; col < kScaleCols; ++col) {
+            const uint8_t rawBytes[kBytesPerScale] = {
+                static_cast<uint8_t>(row + 1), static_cast<uint8_t>(col + 17), static_cast<uint8_t>(row * 3 + col + 31),
+                static_cast<uint8_t>(row * 7 + col + 63)};
+
+            std::memcpy(&src[row * kRowStride + col], rawBytes, kBytesPerScale);
+        }
+    }
+
+    SrcGlobal srcGlobal(
+        src.data(), SrcShape(), SrcStride(kRows * kRowStride, kRows * kRowStride, kRows * kRowStride, kRowStride, 1));
+    DstTile dst;
+    pto::TASSIGN(dst, 4096);
+
+    for (int row = 0; row < kRows; ++row) {
+        for (int col = 0; col < kTileCols; ++col) {
+            dst.SetElement(row, col, kSentinel);
+        }
+    }
+
+    pto::TLOAD(dst, srcGlobal);
+    for (int row = 0; row < kRows; ++row) {
+        const auto* expectedBytes = reinterpret_cast<const uint8_t*>(&src[row * kRowStride]);
+
+        // Only the first hif4_scale element (four bytes) must be loaded.
+        for (int byte = 0; byte < kValidCols; ++byte) {
+            EXPECT_EQ(dst.GetElement(row, byte), expectedBytes[byte]) << "row=" << row << " byte=" << byte;
+        }
+
+        // Everything outside the valid column range must remain unchanged.
+        for (int col = kValidCols; col < kTileCols; ++col) {
+            EXPECT_EQ(dst.GetElement(row, col), kSentinel) << "row=" << row << " col=" << col;
+        }
+    }
+}
 
 TEST_F(TLOADTest, MatNzRowViewsPreservePreviouslyLoadedRows)
 {

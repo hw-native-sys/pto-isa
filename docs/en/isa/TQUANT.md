@@ -51,6 +51,8 @@ For a tile $x \in \mathbb{R}^{M \times N}$ grouped along axis `grp_axis` (ND: ax
 
 No group structure; `scale` is a per-tile FP32 multiplier (normally the reciprocal of the quantization step), and asymmetric `offset` is a per-tile FP32 scalar/vector. To avoid double-rounding on A2/A3, the cast chain is `FP32 → S32 → FP16 → INT8`; A5 uses native broadcast + cast (no `tmp`). Input must be **FP32**. On A2/A3 every intermediate — the scale/offset broadcast, the scaled FP32 block and the cast chain — lives in `tmp`; `src` is never written, so the caller is free to reuse it (see the INT8 `tmp` budget below).
 
+For example, with `x = 2` and `scale = 0.5`, the symmetric result before clipping is `round(2 * 0.5) = 1`; `scale` is not a divisor.
+
 ## C++ Intrinsics
 
 Declared in `include/pto/common/pto_instr.hpp`.

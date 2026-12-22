@@ -488,7 +488,9 @@ TEST(A5MetadataInputs, ComparisonsWithoutNativeCodegenEvidenceAreUnsupported)
     ctx.npu_arch = perf_sim::kAscend950Arch;
     CheckUnidentifiedNativeComparison<float, true>();
     CheckUnidentifiedNativeComparison<int32_t, true>();
+#if defined(PTO_COSTMODEL_NATIVE_BFLOAT16)
     CheckUnidentifiedNativeComparison<bfloat16_t, true>();
+#endif
     CheckUnidentifiedNativeComparison<int8_t, false>();
     CheckUnidentifiedNativeComparison<uint8_t, false>();
     CheckUnidentifiedNativeComparison<uint16_t, false>();
@@ -529,6 +531,12 @@ TEST(A5MetadataInputs, BfloatTypeIdentity)
     using Data = Tile<TileType::Vec, bfloat16_t, 12, 96, BLayout::RowMajor, -1, -1>;
     EXPECT_EQ(perf_sim::MapDType(mocker::CostModelTileDTypeString<Data>()), DType::BFloat16);
     ctx = saved;
+}
+#else
+TEST(A5MetadataInputs, BfloatTypeIdentity)
+{
+    GTEST_SKIP() << "bfloat16_t degrades to a _Float16 placeholder on this toolchain; BF16 type identity "
+                    "and comparison coverage need g++ >= 14 (C++23 <stdfloat>) or clang >= 15 (__bf16)";
 }
 #endif
 } // namespace

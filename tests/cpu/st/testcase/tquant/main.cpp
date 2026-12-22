@@ -826,6 +826,49 @@ TEST(TQuantCpuSimTest, MxFp8BF16NdMatchesExactBytes) { TestFP8ExactMatch<bfloat1
 TEST(TQuantCpuSimTest, MxFp8BF16NzReordersExponentsExactly) { TestFp8NzReordersExponentsExactly<bfloat16_t>(); }
 #endif
 
+TEST(TQuantCpuSimTest, MxFp8DnIgnoresInvalidTailRows)
+{
+    using SrcTile = Tile<TileType::Vec, float, 64, 32, BLayout::RowMajor, DYNAMIC, DYNAMIC>;
+    using DstTile = Tile<TileType::Vec, int8_t, 64, 32, BLayout::RowMajor, DYNAMIC, DYNAMIC>;
+    using ExpTile = Tile<TileType::Vec, uint8_t, 2, 32, BLayout::RowMajor, DYNAMIC, DYNAMIC>;
+    using AuxTile = Tile<TileType::Vec, float, 2, 32>;
+    SrcTile src(33, 32);
+    DstTile dst(33, 32);
+    ExpTile exp(2, 32);
+    AuxTile max;
+    AuxTile scaling;
+
+    size_t addr = 0;
+    TASSIGN(src, addr);
+    addr += SrcTile::Numel * sizeof(typename SrcTile::DType);
+    TASSIGN(dst, addr);
+    addr += DstTile::Numel * sizeof(typename DstTile::DType);
+    TASSIGN(exp, addr);
+    addr += ExpTile::Numel * sizeof(typename ExpTile::DType);
+    TASSIGN(max, addr);
+    addr += AuxTile::Numel * sizeof(typename AuxTile::DType);
+    TASSIGN(scaling, addr);
+
+    std::fill_n(src.data(), SrcTile::Numel, 0.0f);
+    std::fill_n(dst.data(), DstTile::Numel, static_cast<int8_t>(0x55));
+    src.data()[32 * SrcTile::Cols] = 1.0f;
+    for (int row = 33; row < SrcTile::Rows; ++row) {
+        src.data()[row * SrcTile::Cols] = 1000.0f;
+    }
+
+    TQUANT<0, MxQuantAlg::OcpMxFp8E4M3>(dst, src, &exp, &max, &scaling);
+
+    constexpr float expectedMax = 1.0f;
+    const uint8_t expectedExp = cpu_quant::ComputeMxSharedExponent<QuantType::MXFP8, QuantScaleAlg::OCP>(expectedMax);
+    const float expectedScaling =
+        cpu_quant::ComputeMxGroupScaling<QuantType::MXFP8, QuantScaleAlg::OCP>(expectedMax, expectedExp);
+    const uint8_t expectedByte = cpu_quant::EncodeE4M3Fn<QuantScaleAlg::OCP>(expectedMax * expectedScaling);
+    EXPECT_FLOAT_EQ(max.data()[32], expectedMax);
+    EXPECT_EQ(exp.data()[32], expectedExp);
+    EXPECT_FLOAT_EQ(scaling.data()[32], expectedScaling);
+    EXPECT_EQ(static_cast<uint8_t>(dst.data()[32 * SrcTile::Cols]), expectedByte);
+}
+
 TEST(TQuantCpuSimTest, MxFp8FlatExponentFloatOcp) { RunMxFlatExponentCase<float, MxQuantAlg::OcpMxFp8E4M3>(); }
 TEST(TQuantCpuSimTest, MxFp8FlatExponentFloatNv) { RunMxFlatExponentCase<float, MxQuantAlg::NvMxFp8E4M3>(); }
 TEST(TQuantCpuSimTest, MxFp8FlatExponentHalfOcp) { RunMxFlatExponentCase<half, MxQuantAlg::OcpMxFp8E4M3>(); }

@@ -125,11 +125,8 @@ stages:
           precommit_image_version: ${{ jobs.JOB_image.outputs.precommit }}
           codecheck_image_version: ${{ jobs.JOB_image.outputs.codecheck }}
       JOB_staticcheck_md_check:
-        permissions:
-          repository: read
-          id-token: write
         name: CodeCheck_staticcheck_md_check
-        uses: .gitcode/workflows/staticcheck_action.yml
+        uses: cann/.gitcode/.gitcode/workflows/staticcheck_action.yml@master
         with:
           check_type: 'md_check'
           image_version: ${{ jobs.JOB_image.outputs.staticcheck }}

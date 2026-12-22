@@ -18,7 +18,7 @@
 
 ## 简介
 
-`MGATHER` 通过UB索引Tile从GM `GlobalTensor` 中读取数据到UB目标Tile。操作模式通过 `Coalesce` 模板参数显式选择：
+`MGATHER` 从 GM `GlobalTensor` 中收集数据到片上 Tile。操作模式通过 `Coalesce` 模板参数显式选择：
 
 - **`Coalesce::Row`**（默认）——从 `table[idx[r], :]` 收集整行到 `dst[r, :]`。索引tile是1-D形式（`[1, R]` 行主序；Ascend 950PR/Ascend 950DT上也支持 `[R, 1]` 列主序）。允许 `R = 1`。
 - **`Coalesce::Elem`** ——通过 `idx[R, C]` 从一维化 `table` 收集元素到 `dst[R, C]`。索引tile必须与目标具有相同的有效形状。允许退化的 `(1, 1)` 情况。
@@ -32,6 +32,7 @@
 - **CPU模拟器** ——纯C++参考实现。遍历 `validRow * validCol` 并读取 `table[idx[i, j]]`（Elem语义）；CPU sim没有单独的Row coalesce路径。
 - **Atlas A2/A3 训练系列产品/Atlas A2/A3 推理系列产品VEC-CORE** ——标量pipe驱动的单线程 / MTE2遍历。Row模式每行通过 `tablePtr + safeIdx * tableRowStride` 发出一次宽 `copy_gm_to_ubuf_align_b*` DMA；Elem模式每元素执行标量GM→UB拷贝。支持ND-GM与ND-UB以及NZ-GM与NZ-UB tile配对。
 - **Ascend 950PR/Ascend 950DT SIMT** ——通过 `cce::async_invoke` 以 `dim3{32, 32}`（1024线程）进行SIMT启动。Row模式使用warp并行通道读取；Elem模式将每个通道映射到一个元素。Row内核将GM table视为打包ND（行步长 = `validCols`）；`MGatherCheck` 在编译时强制 `GlobalTable::staticShape[4] == TileDst::ValidCol`。Ascend 950PR/Ascend 950DT不支持NZ块步长布局。退化的Elem `(1, 1)` 情况绕过SIMT启动，在AIV向量核心上运行 `MGatherScalarImpl`。
+- **Ascend 950PR/Ascend 950DT MTE2** ——在手动和自动模式下均可使用[行索引、字节偏移或 DMA 行对元数据](#a5-dma)驱动向量核上的拷贝。
 
 ## 数学语义
 
@@ -58,6 +59,8 @@ enum class GatherOOB : uint8_t {
 };
 ```
 
+[GM → UB DMA 形式](#a5-dma)仅支持 `GatherOOB::Undefined`。
+
 ## C++内建接口
 
 声明于 `include/pto/common/pto_instr.hpp`（公共分发层）：
@@ -70,20 +73,21 @@ PTO_INST RecordEvent MGATHER(TileDst &dst, GlobalData &src, TileInd &indexes, Wa
 ```
 <!-- end-public-api -->
 
-Kernel 中请调用这个分发接口；上面的 `src` / `indexes` 是公共 API 的形参拼写，不要依赖后端实现层的命名。后端 `PTO_INTERNAL` 入口单独列在 [后端实现签名](#后端实现签名)。
+在内核中调用公共 `MGATHER` 分发接口。各平台的实现入口见[后端实现签名](#后端实现签名)。
 
-模板形式（形参列表与上面的基础形式相同）：
-
-- GM → UB：`MGATHER<CMode>`、`MGATHER<CMode, Mode>`；Atlas A2/A3 另外支持 `MGATHER<CMode, Mode, Sync>`
-- GM → L1（4 操作数）：`MGATHER<CMode>`、`MGATHER<CMode, Mode>`；Ascend 950PR/Ascend 950DT 另外支持 `MGATHER<CMode, Mode, Exec>`
+- GM → UB 支持 `MGATHER<CMode>` 和 `MGATHER<CMode, Mode>`。Atlas A2/A3 还支持 `MGATHER<CMode, Mode, Sync>`。
+- [Ascend 950PR/Ascend 950DT GM → UB DMA](#a5-dma) 使用 `MGATHER<Coalesce::Row, GatherOOB::Undefined, Mode>`，其中 `Mode` 为 `GatherMode` 枚举值。第四个模板参数可选，手动模式下的 `DmaVector` 用它指定 `OffsetSyncEventId`（默认 `EVENT_ID0`），`DmaPaired` 用它指定 `AllActive`（默认 `false`）。
+- GM → L1 支持 `MGATHER<CMode>` 和 `MGATHER<CMode, Mode>`。Row 使用三个操作数。Elem 的第四个操作数为 GM 工作区，在 Ascend 950PR/Ascend 950DT 上还支持 `MGATHER<CMode, Mode, Exec>`。
 
 ### 参数（公共分发层）
 
 - `dst` — 目标 tile：GM → UB 时为 UB `Tile`（`TileType::Vec`），GM → L1 时为 L1 `Mat` tile。
 - `src` — 源 GM `GlobalTensor`。`GlobalTensor::DType` 必须是 `__gm__ T`，与目标元素类型匹配。
-- `indexes` — 索引操作数：GM → UB 时为 UB `Tile`，GM → L1 时为 GM `GlobalTensor`。
-- `scratch` — GM `GlobalTensor` workspace，仅 4 操作数 Elem GM → L1 重载使用。
-- `events`（`WaitEvents&...`）— 可选的尾部事件包。每个事件都是 gather 读取源之前必须满足的生产者依赖：传入产生 `src`（GM 写）或 `indexes`（UB 写）的指令返回的 `RecordEvent`。分发器在目标后端发出对应的 `wait_flag`/`set_flag`（或等价操作），并返回代表本次 `MGATHER` 完成的新 `RecordEvent`。源已由更早的 barrier 排序时可省略；GM → L1 形式不接受该包（cube 核心不参与 AIV 事件流水）。
+- `indexes` — GM → UB 使用 UB 索引 tile，GM → L1 使用 GM 索引张量。
+- `idx` — GM → UB DMA 形式的第三个操作数。`DmaScalar` 从 UB 或 GM 读取行索引，`DmaVector` 从 UB 读取行索引。`DmaOffsets` 和 `DmaPaired` 分别从 UB 读取字节偏移和行对描述符。
+- `tmp` — `DmaVector` 必需的第四个操作数，使用 `int64_t` 类型的 UB tile 存放计算得到的偏移。
+- `scratch` — 仅 GM → L1 Elem 使用的 GM `GlobalTensor` 工作区。
+- `events`（`WaitEvents&...`）— GM → UB 可选的依赖事件。用生产者返回的 `RecordEvent` 初始化各个 `Event<SrcOp, DstOp>` 并传给 `MGATHER`。分发器等待这些事件并返回供下游使用的 `RecordEvent`。
 
 ### 枚举
 
@@ -124,6 +128,8 @@ PTO_INTERNAL void MGATHER_IMPL(DstTile& dst, GlobalTable& table, IdxSrc& indices
 ```
 
 ### Ascend 950PR/Ascend 950DT形式（`include/pto/npu/a5/MGather.hpp`）
+
+对于 GM → UB，以下签名使用 SIMT 路径。[DMA 形式](#a5-dma)分发到 `MGATHER_DMA_IMPL`。
 
 ```cpp
 template <Coalesce Mode = Coalesce::Row, GatherOOB Oob = GatherOOB::Undefined,
@@ -204,7 +210,7 @@ PTO_INTERNAL void MGATHER_IMPL(TileDst& dst, GlobalTable& table, IdxSrc& indices
 - 两种模式均要求 `TileDst::ValidRow >= 1` 且 `TileDst::ValidCol >= 1`。
 - NZ表额外要求 `GlobalTable::staticShape[3] == FRACTAL_NZ_ROW`（= 16）、`GlobalTable::staticShape[4] == C0_SIZE_BYTE / sizeof(T)`（= 32Byte / 元素宽度）、`TileDst::Cols % (C0_SIZE_BYTE / sizeof(T)) == 0` 且 `TileDst::Rows % FRACTAL_NZ_ROW == 0`。
 
-### Tile约束（Ascend 950PR/Ascend 950DT）
+### Tile约束（Ascend 950PR/Ascend 950DT SIMT）
 
 **支持的数据类型：**
 
@@ -226,7 +232,7 @@ PTO_INTERNAL void MGATHER_IMPL(TileDst& dst, GlobalTable& table, IdxSrc& indices
 - 对于 `Coalesce::Elem`：`TileIdx::ValidRow == TileDst::ValidRow` 且 `TileIdx::ValidCol == TileDst::ValidCol`。`TileIdx` 的 `BLayout` 与 `TileDst` 无关。
 - 两种模式均要求 `TileDst::ValidRow >= 1` 且 `TileDst::ValidCol >= 1`。Elem模式中退化的 `(1, 1)` 形状绕过SIMT启动。
 
-### 动态运行时形状（Atlas A2/A3 训练系列产品/Atlas A2/A3 推理系列产品和Ascend 950PR/Ascend 950DT）
+### 动态运行时形状（Atlas A2/A3 训练系列产品/Atlas A2/A3 推理系列产品和 Ascend 950PR/Ascend 950DT SIMT）
 
 `MGATHER` 同时接受编译时和运行时动态形状：
 
@@ -266,15 +272,17 @@ A2/A3:
   Coalesce::Row  : Idx.ValidRow == 1 && Idx.ValidCol == Dst.ValidRow
   Coalesce::Elem : Idx.ValidRow == Dst.ValidRow && Idx.ValidCol == Dst.ValidCol
 
-A5:
+A5 SIMT:
   Coalesce::Row  : (Idx.ValidRow == 1 && Idx.ValidCol == Dst.ValidRow) ||
                    (Idx.ValidRow == Dst.ValidRow && Idx.ValidCol == 1)
   Coalesce::Elem : (Idx.ValidRow == Dst.ValidRow) && (Idx.ValidCol == Dst.ValidCol)
 ```
 
+通过 `GatherMode` 模板参数选择 [DMA 行收集](#a5-dma)。
+
 ## 布局支持
 
-| Tile / Tensor | CPU | Atlas A2/A3 训练系列产品/Atlas A2/A3 推理系列产品 | Ascend 950PR/Ascend 950DT |
+| Tile / Tensor | CPU | Atlas A2/A3 训练系列产品/Atlas A2/A3 推理系列产品 | Ascend 950PR/Ascend 950DT SIMT |
 |---------------|-----|-------|----|
 | `TileDst` (UB) —ND | `BLayout::RowMajor + SLayout::NoneBox` only | `BLayout::RowMajor + SLayout::NoneBox` | `BLayout::RowMajor` 或 `ColMajor`，`SLayout::NoneBox` |
 | `TileDst` (UB) —NZ | 不支持 | `BLayout::ColMajor + SLayout::RowMajor + SFractalSize == 512` | **不支持** |
@@ -320,7 +328,7 @@ Ascend 950PR/Ascend 950DT实现将几乎整个pipe模型隐藏在 `cce::async_in
 
 AIV向量核心具有标准的CANN 192KB UB布局。`MGATHER` 不从内核内部分配任何UB scratch—唯一的UB消费者是调用者分配的目标tile和索引tile。
 
-### Ascend 950PR/Ascend 950DT
+### Ascend 950PR/Ascend 950DT SIMT
 
 Ascend 950PR/Ascend 950DT SIMT内核在AIV向量核心上运行。所有用户tile必须适应AIV的256KB Unified Buffer，加上两个固定的运行时预留：8KB保留区域和Data Cache（最少32KB）。因此最大可用为：
 
@@ -470,6 +478,124 @@ AICORE void example_scalar(__gm__ float* tablePtr, __gm__ int32_t* idxPtr)
 }
 ```
 
+## Ascend 950PR/Ascend 950DT GM → UB DMA Gather <a id="a5-dma"></a>
+
+在 Ascend 950PR/Ascend 950DT 向量核上，通过 `GatherMode` 选择模式，由 MTE2 搬运完整的
+物理行。DMA 形式要求使用 `Coalesce::Row` 和 `GatherOOB::Undefined`。
+
+```cpp
+enum class GatherMode : uint8_t { DmaScalar, DmaVector, DmaOffsets, DmaPaired };
+```
+
+| 模式 | 调用形式（可附加等待事件） |
+| --- | --- |
+| 标量读取行索引 | `MGATHER<Coalesce::Row, GatherOOB::Undefined, GatherMode::DmaScalar>(dst, table, idx, events...)` |
+| 向量转换行索引 | `MGATHER<Coalesce::Row, GatherOOB::Undefined, GatherMode::DmaVector>(dst, table, idxUb, tmpUb, events...)` |
+| 预计算字节偏移 | `MGATHER<Coalesce::Row, GatherOOB::Undefined, GatherMode::DmaOffsets>(dst, table, offsetsUb, events...)` |
+| 预计算 DMA 行对 | `MGATHER<Coalesce::Row, GatherOOB::Undefined, GatherMode::DmaPaired>(dst, table, metaUb, events...)` |
+
+### DMA 源表和 Tile 要求
+
+源表为 ND 布局，形状为 `[1, 1, 1, tableRows, recordCols]`，内层步长为 1。
+行数可以是动态值。记录宽度和源行步长为静态值，行间可留有填充空间。源表和目标 Tile
+的元素类型相同。张量步长和 Tile 宽度以逻辑元素为单位，DMA 长度和步长以打包后的字节数
+为单位。例如，对于 `float4_e2m1x2_t`，包含 64 个逻辑元素的记录占 32 字节，192 个逻辑
+元素的 GM 行步长对应 96 字节。
+
+记录长度为小于 2¹⁷ 字节的正的 32 字节倍数。GM 基地址、源行步长、
+UB 基地址和目标行步长必须 32 字节对齐。源行步长不得小于记录长度，目标行步长必须可用
+21 位表示。
+
+目标为行主序且无分形的 `TileType::Vec`，有效维度为静态值。目标 Tile 的有效列数等于
+`recordCols` 时，每个有效行存放一条记录，物理行的尾部可留有填充空间。单行 Tile 的有效
+列数为 `recordCols` 的倍数时，也可连续存放多条记录。以下用 `R` 表示目标记录总数。
+UB 输入和临时空间必须 32 字节对齐，且不得与 `dst` 重叠。`tmpUb` 也不得与 `idxUb` 重叠。
+目标 Tile 在编译时确定 `R`。只要 Tile 容量足够，`R` 可以是任意正整数，包括奇数。
+例如，收集 65 条记录时，UB 至少需要 72 个 32 位索引存储位置和 68 个 64 位临时偏移
+存储位置，两者的有效长度均为 65。
+
+### 行索引和字节偏移
+
+- `DmaScalar` 通过标量流水线从标准 ND GM `GlobalTensor` 或无分形 UB `TileType::Vec`
+  读取有效的物理行索引。索引类型为 `int32_t` 或 `uint32_t`，采用连续的 `[1, R]`
+  或 `[R, 1]` 形状。对应的 UB Tile 分别使用行主序和列主序。
+- `DmaVector` 从 `idxUb` 读取同样的行索引。向量函数将行索引乘以源表的物理行字节步长，
+  得到字节偏移。调用者提供有效形状为 `[1, R]`、行主序且无分形的 `int64_t` UB 向量 Tile
+  `tmpUb` 来存放偏移。转换得到的每个偏移必须可用 `int64_t` 表示。
+- `DmaOffsets` 使用有效形状为 `[1, R]`、行主序且无分形的 `int64_t` UB 向量 Tile
+  `offsetsUb`。每个偏移均相对于 `table.data()`，必须为物理行字节步长的非负整数倍，
+  并指向源表范围内的行首。偏移零选中首行。
+
+这三种模式均按请求顺序拷贝每个条目，允许重复。依次将相邻请求固定配对为
+`(0, 1), (2, 3), …`。若源地址非递减，且两地址之间的字节距离可用 40 位表示，则发出
+一次双 Burst DMA。其余行对使用两次单 Burst 拷贝。末尾未配对的记录使用一次单 Burst 拷贝。
+
+### 预计算行对
+
+> **行对内的顺序。** `DmaPaired` 按源地址非递减顺序拷贝每个完整行对中的两条记录。
+> 例如，请求行号为 `[62, 4]` 时，UB 中的顺序为 `[4, 62]`。MGATHER 不会自动恢复请求顺序。
+> 若需保留请求顺序，元数据生产者应为每个顺序颠倒的行对设置 `GATHER_PAIR_REVERSED`
+> （第 62 位），供消费者据此交换两条记录。
+>
+> **手动模式下的同步。** 若向量函数将描述符写入 UB，调用者必须在标量流水线首次读取
+> 描述符前完成 V→S 同步。`DmaPaired` 不会在内部执行此同步。在向量函数重新写入描述符前，
+> 后续调用可复用同一组描述符，无需重复执行 V→S 同步。
+
+`DmaPaired` 从行主序且无分形的 `uint64_t` UB 向量 Tile `metaUb` 读取元数据，
+其有效形状为 `[2, ceil(R / 2)]`。列 `i` 描述目标记录 `2 * i` 和 `2 * i + 1`。
+第一行存放首条源记录相对于 `table.data()` 的字节偏移。第二行存放相应的 DMA 控制字。
+两行起始地址之间的间距以 `uint64_t` 为单位，等于 Tile 的物理列数。
+将物理列数设为已有偏移数组与控制字数组之间的间距，即可直接使用其中的切片，无需重新打包。
+
+| 位 | 字段 |
+| --- | --- |
+| 0–39 | 到第二条源记录的非负字节距离。值为零时，重复拷贝首条记录。 |
+| 40–60 | 目标字节步长。对于完整行对，必须等于目标记录步长。 |
+| 61 | 保留。 |
+| 62 | `GATHER_PAIR_REVERSED`，供生产者和消费者记录逻辑顺序。 |
+| 63 | `GATHER_PAIR_ACTIVE`，启用描述符。 |
+
+已启用描述符的首条偏移必须指向源表范围内的行首。对于完整行对，首条偏移与字节距离
+之和也必须指向表内行首。未启用的描述符保留对应的目标记录。若 `R` 为奇数，
+最后一个描述符在启用时只拷贝首条源记录。若所有描述符均已启用（包括奇数尾项），可在
+`MGATHER<Coalesce::Row, GatherOOB::Undefined, GatherMode::DmaPaired, true>` 中传入第四个
+模板参数 `true`，跳过启用状态检查。该参数默认为 `false`，仅适用于 `DmaPaired`。
+
+启用 `_DEBUG` 后，MGATHER 在发起第一次数据搬运前，根据模式检查所有标量行索引、
+计算或传入的字节偏移，或已启用的行对描述符。检查失败时，指令触发断言并停止本次收集。
+
+### 同步
+
+手动模式下，调用者通过事件或等效的流水线同步来安排输入就绪、目标复用和下游读取。
+对于 `DmaScalar`、`DmaOffsets` 和 `DmaPaired`，行索引或元数据的就绪事件以
+`Op::SCALAR` 为目标操作。若多次调用复用同一组预计算的偏移或行对描述符，只需在首次
+读取前与生产者同步一次。在该组元数据被覆写前，后续调用均可直接复用。
+
+对于 `DmaVector`，调用者需在向量函数读取 `idxUb` 前完成索引加载的 MTE2→V 同步，
+并在向量函数写入 `tmpUb` 前确保此前对该空间的访问已完成。一次向量函数调用即可
+转换全部 `R` 个索引，包括不足一个向量的尾项。手动模式下，指令在标量流水线读取偏移前
+设置并等待一次 V→S 事件，默认使用 `EVENT_ID0`。
+
+调用期间，当前向量核上的其他 V→S 同步（包括 PTO 事件和直接设置的标志）不得占用所选
+事件 ID。若已有未完成的 V→S 事件占用 `EVENT_ID0`，可将空闲的事件 ID 作为第四个
+模板参数传入。下例使用 `EVENT_ID6`。连续调用可复用同一 ID。
+
+`Op::MGATHER_VEC_DMA` 对应 MTE2，可作为收集完成事件的源操作，也可作为目标复用事件的
+目标操作。使用 Burst 拷贝路径与直接发出的 GM 到 UB DMA 混用时，确保 DMA 循环次数为 1。
+
+```cpp
+Event<Op::TLOAD, Op::VECTOR> idxReady = TLOAD(idxUb, gmIdx);
+Event<Op::MGATHER_VEC_DMA, Op::TSTORE_VEC> gatherDone =
+    MGATHER<Coalesce::Row, GatherOOB::Undefined, GatherMode::DmaVector, EVENT_ID6>(
+        dst, table, idxUb, tmpUb, idxReady);
+TSTORE(output, dst, gatherDone);
+```
+
+自动模式下，由编译器分配 Tile 时可省略 `TASSIGN`，也无需传入手动同步事件 ID。
+`DmaVector` 需传入独立的 `tmpUb`。使用 UB 索引的 `DmaScalar`、读取 `tmpUb` 的
+`DmaVector`、`DmaOffsets` 和 `DmaPaired` 在标量流水线读取 UB 输入前执行一次
+`PIPE_ALL` 屏障。直接读取 GM 索引的 `DmaScalar` 跳过该元数据屏障。
+
 ## GM → L1 Gather（TileType::Mat目标） <a id="gm-l1-gather"></a>
 
 除上述GM → UB gather外，`MGATHER` 还支持直接收集索引选择的数据到 **L1 / cube `TileType::Mat` tile（NZ fractal布局）** 中。当 `TileDst::Loc == TileType::Mat` 时，自动选择GM → L1路径。
@@ -588,7 +714,7 @@ AICORE void example_gm2l1_elem_simt(__gm__ T* tablePtr, __gm__ int32_t* idxPtr, 
 3. **DMA成本（Row）。** ND：每行一次 `copy_gm_to_ubuf_align_b*` 调用。NZ：每个（逻辑行，批次）对一次调用。
 4. **OOB成本。** `Undefined` 免费；`Clamp`/`Wrap` 每通道增加一次算术remap；`Zero` 写入 `T(0)` 内联（Elem）或预零tile并跳过OOB行的DMA（Row）。
 
-### Ascend 950PR/Ascend 950DT
+### Ascend 950PR/Ascend 950DT SIMT
 
 1. **形状自适应启动。** SIMT网格大小根据解析的 `validRows`/`validCols` 确定。
 2. **OOB策略成本。** `Undefined`：零开销。`Clamp`/`Wrap`：每通道一次算术remap。`Zero`：每通道一次比较和选择。

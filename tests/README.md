@@ -51,6 +51,8 @@ PTO Tile Lib 的测试与示例，覆盖 CPU 仿真与 NPU（`sim` 和板上 `np
 - `validate_op_coverage.py`：算子覆盖率验证脚本
 - `validate_testcase_names.py`：用例命名规范验证脚本
 
+> **代价模型 BF16 覆盖说明：** `costmodel/st_a5_fit` 中依赖真实 `bfloat16_t` 宿主类型的断言由编译期宏 `PTO_COSTMODEL_NATIVE_BFLOAT16` 控制。该宏由 `include/pto/common/type.hpp` 按工具链能力探测定义，**该宏为唯一权威，版本号只是经验门槛**：g++ 侧要求 C++23 `std::bfloat16_t`（标准库需提供 `<stdfloat>` 且定义 `__STDCPP_BFLOAT16_T__`，通常为 g++ >= 14），clang 侧要求 `__bf16` 可用（通常为 clang >= 15）。工具链不满足时，只有 BF16 独有子块不参与编译，其余 dtype 的断言照常执行，同时会以 `GTEST_SKIP` 标记相关用例（如 `BfloatTypeIdentity`、`Bfloat16HoldoutSkippedWithoutNativeBfloat16`），在测试报告中显式标记该覆盖缺口；切换到满足上述能力探测的工具链后重新构建即可运行全部 BF16 用例。
+
 ## 前置依赖：GTest
 
 所有 ST 套件均使用 GoogleTest：

@@ -84,6 +84,44 @@ bool ResultCmpRemStrict(
     return errCount == 0;
 }
 
+// High precision comparator. Within the HP contract (finite x, finite y != 0 with |x/y| < 2^145: every
+// ladder rung whose digit can exceed 1 subtracts an exact product, see docs/en/isa/TREMS.md appendix A)
+// the result is the exact floored remainder, so those lanes are compared bit for bit; only NaN == NaN
+// and 0 == -0 are relaxed. Lanes outside the contract keep the slack rule above.
+template <typename T>
+bool ResultCmpRemExact(
+    const std::vector<T>& golden, const std::vector<T>& actual, const std::vector<T>& src0, const std::vector<T>& src1)
+{
+    size_t errCount = 0;
+    for (size_t i = 0; i < golden.size(); ++i) {
+        bool ok = golden[i] == actual[i];
+        if constexpr (std::is_same_v<T, float>) {
+            ok = ok || (std::isnan(golden[i]) && std::isnan(actual[i]));
+            if (!ok) {
+                float x = (i < src0.size()) ? src0[i] : 0.0f;
+                float y = (i < src1.size()) ? src1[i] : 0.0f;
+                bool inContract = std::isfinite(x) && std::isfinite(y) && y != 0.0f &&
+                                  std::fabs(static_cast<double>(x)) < std::fabs(static_cast<double>(y)) * 0x1p145;
+                if (!inContract) {
+                    ok = ResultCmpRemStrict<T>(
+                        std::vector<T>{golden[i]}, std::vector<T>{actual[i]}, std::vector<T>{x}, std::vector<T>{y});
+                }
+            }
+        }
+        if (!ok) {
+            if (errCount < 8) {
+                std::cout << "MISMATCH idx " << i << ": golden " << golden[i] << " vs actual " << actual[i]
+                          << std::endl;
+            }
+            ++errCount;
+        }
+    }
+    if (errCount) {
+        std::cout << "exact compare err count: " << errCount << " / " << golden.size() << std::endl;
+    }
+    return errCount == 0;
+}
+
 class TREMTest : public testing::Test {
 protected:
     void SetUp() override {}
@@ -312,7 +350,7 @@ void test_trem_hp()
     ReadFile(GetGoldenDir() + "/golden.bin", dstFileSize, golden.data(), dstFileSize);
     ReadFile(GetGoldenDir() + "/output.bin", dstFileSize, devFinal.data(), dstFileSize);
 
-    bool ret = ResultCmpRemStrict<U>(golden, devFinal, src0Vec, src1Vec);
+    bool ret = ResultCmpRemExact<U>(golden, devFinal, src0Vec, src1Vec);
     EXPECT_TRUE(ret);
     EXPECT_EQ(
         CheckInputsPreserved(
@@ -384,7 +422,12 @@ void test_trem_inplace()
     ReadFile(GetGoldenDir() + "/golden.bin", fileSize, golden.data(), fileSize);
     ReadFile(GetGoldenDir() + "/output.bin", fileSize, devFinal.data(), fileSize);
 
-    bool ret = ResultCmpRemStrict<T>(golden, devFinal, src0Vec, src1Vec);
+    bool ret;
+    if constexpr (highPrecision) {
+        ret = ResultCmpRemExact<T>(golden, devFinal, src0Vec, src1Vec);
+    } else {
+        ret = ResultCmpRemStrict<T>(golden, devFinal, src0Vec, src1Vec);
+    }
     EXPECT_TRUE(ret);
     EXPECT_EQ(
         CheckInputsPreserved(
@@ -449,7 +492,12 @@ void test_trem_disjoint()
     ReadFile(GetGoldenDir() + "/golden.bin", fileSize, golden.data(), fileSize);
     ReadFile(GetGoldenDir() + "/output.bin", fileSize, devFinal.data(), fileSize);
 
-    bool ret = ResultCmpRemStrict<T>(golden, devFinal, src0Vec, src1Vec);
+    bool ret;
+    if constexpr (highPrecision) {
+        ret = ResultCmpRemExact<T>(golden, devFinal, src0Vec, src1Vec);
+    } else {
+        ret = ResultCmpRemStrict<T>(golden, devFinal, src0Vec, src1Vec);
+    }
     EXPECT_TRUE(ret);
 }
 
@@ -509,9 +557,9 @@ TEST_F(TREMTest, case_hp_float_2x2048_2x2048_2x2048_2x2048)
 TEST_F(TREMTest, case_hp_float_5x320_5x320_5x320_5x320) { test_trem_hp<float, 5, 320, 5, 320, 5, 320, 5, 320>(); }
 TEST_F(TREMTest, case_hp_float_8x456_8x456_8x456_8x456) { test_trem_hp<float, 8, 456, 8, 456, 8, 456, 8, 456>(); }
 TEST_F(TREMTest, case_hp_float_4x136_4x136_4x136_4x136) { test_trem_hp<float, 4, 136, 4, 136, 4, 136, 4, 136>(); }
-TEST_F(TREMTest, case_hp_float_1x7296_1x7296_1x7296_1x7296)
+TEST_F(TREMTest, case_hp_float_1x6784_1x6784_1x6784_1x6784)
 {
-    test_trem_hp<float, 1, 7296, 1, 7296, 1, 7296, 1, 7296>();
+    test_trem_hp<float, 1, 6784, 1, 6784, 1, 6784, 1, 6784>();
 }
 TEST_F(TREMTest, case_hp_float_16x64_16x64_16x64_16x63) { test_trem_hp<float, 16, 64, 16, 64, 16, 64, 16, 63>(); }
 
@@ -531,12 +579,12 @@ TEST_F(TREMTest, ip_hp_float_2x2048) { test_trem_inplace<true, float, 2, 2048, 2
 TEST_F(TREMTest, ip_hp_float_5x320) { test_trem_inplace<true, float, 5, 320, 5, 320>(); }
 TEST_F(TREMTest, ip_hp_float_8x456) { test_trem_inplace<true, float, 8, 456, 8, 456>(); }
 TEST_F(TREMTest, ip_hp_float_4x136) { test_trem_inplace<true, float, 4, 136, 4, 136>(); }
-TEST_F(TREMTest, ip_hp_float_1x7296) { test_trem_inplace<true, float, 1, 7296, 1, 7296>(); }
+TEST_F(TREMTest, ip_hp_float_1x6784) { test_trem_inplace<true, float, 1, 6784, 1, 6784>(); }
 // disjoint controls validating the probe kernels on the stock layout
 TEST_F(TREMTest, ctrl_disj_def_float_33x64) { test_trem_disjoint<false, float, 33, 64, 33, 64>(); }
 TEST_F(TREMTest, ctrl_disj_hp_float_8x448) { test_trem_disjoint<true, float, 8, 448, 8, 448>(); }
 
-// ---- HP size matrix (compensated final iteration) ----
+// ---- HP size matrix (exact rungs 6 to 1) ----
 TEST_F(TREMTest, case_hp_sz_2x448) { test_trem_hp<float, 2, 448, 2, 448, 2, 448, 2, 448>(); }
 TEST_F(TREMTest, case_hp_sz_26x448) { test_trem_hp<float, 26, 448, 26, 448, 26, 448, 26, 448>(); }
 TEST_F(TREMTest, case_hp_sz_49x64) { test_trem_hp<float, 49, 64, 49, 64, 49, 64, 49, 64>(); }
@@ -555,3 +603,9 @@ TEST_F(TREMTest, case_hp_sz_str_2x256_192) { test_trem_hp<float, 2, 256, 2, 256,
 TEST_F(TREMTest, case_hp_sz_str_4x128_65) { test_trem_hp<float, 4, 128, 4, 72, 4, 72, 4, 65>(); }
 TEST_F(TREMTest, ip_hp_49x64) { test_trem_inplace<true, float, 49, 64, 49, 64>(); }
 TEST_F(TREMTest, ip_hp_100x64) { test_trem_inplace<true, float, 100, 64, 100, 64>(); }
+// Issue #968: rows narrower than one repeat send every row through the per-vector path
+TEST_F(TREMTest, case_hp_float_1536x8_1536x8_1536x8_1536x8)
+{
+    test_trem_hp<float, 1536, 8, 1536, 8, 1536, 8, 1536, 8>();
+}
+TEST_F(TREMTest, ip_hp_float_1536x8) { test_trem_inplace<true, float, 1536, 8, 1536, 8>(); }

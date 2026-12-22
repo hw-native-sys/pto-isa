@@ -239,6 +239,7 @@ set(ALL_TESTCASES
     tdequant
     trandom
     mgather
+    mgather_vec_dma
     mgather_gm2l1
     mscatter
     t_dhrystone
