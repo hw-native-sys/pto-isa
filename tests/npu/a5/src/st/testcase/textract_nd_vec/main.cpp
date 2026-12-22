@@ -125,3 +125,57 @@ TEST_F(TExtractNDVecTest, case_nd_vec_10) { testTExtractNDVecScalar<1, float>(16
 TEST_F(TExtractNDVecTest, case_nd_vec_11) { testTExtractNDVecScalar<2, uint16_t>(32, 32); }
 
 TEST_F(TExtractNDVecTest, case_nd_vec_12) { testTExtractNDVecScalar<3, int8_t>(64, 64); }
+
+template <int DstCols>
+void launchTExtractVecToMatDynamicStride(
+    int8_t* out, int8_t* src, uint32_t srcVC, uint32_t dstVR, uint32_t dstVC, uint16_t idxR, uint16_t idxC,
+    void* stream);
+
+template <int DstCols>
+void testTExtractVecToMatDynamicStride(uint32_t srcVC, uint32_t dstVR, uint32_t dstVC, uint16_t idxR, uint16_t idxC)
+{
+    const size_t dstBytes = 16 * DstCols;
+    const size_t srcBytes = dstBytes + 8 * 64;
+
+    aclInit(nullptr);
+    aclrtSetDevice(0);
+    aclrtStream stream;
+    aclrtCreateStream(&stream);
+
+    std::vector<int8_t> hSrc(srcBytes, 0x5A);
+    std::vector<int8_t> hOut(dstBytes, 0x33);
+    for (int r = 0; r < 8; ++r) {
+        for (int c = 0; c < 64; ++c) {
+            hSrc[dstBytes + r * 64 + c] = static_cast<int8_t>(r * 64 + c);
+        }
+    }
+
+    int8_t *dSrc = nullptr, *dOut = nullptr;
+    aclrtMalloc((void**)&dSrc, srcBytes, ACL_MEM_MALLOC_HUGE_FIRST);
+    aclrtMalloc((void**)&dOut, dstBytes, ACL_MEM_MALLOC_HUGE_FIRST);
+    aclrtMemcpy(dSrc, srcBytes, hSrc.data(), srcBytes, ACL_MEMCPY_HOST_TO_DEVICE);
+    aclrtMemcpy(dOut, dstBytes, hOut.data(), dstBytes, ACL_MEMCPY_HOST_TO_DEVICE);
+
+    launchTExtractVecToMatDynamicStride<DstCols>(dOut, dSrc, srcVC, dstVR, dstVC, idxR, idxC, stream);
+    EXPECT_EQ(aclrtSynchronizeStream(stream), ACL_SUCCESS);
+    aclrtMemcpy(hOut.data(), dstBytes, dOut, dstBytes, ACL_MEMCPY_DEVICE_TO_HOST);
+
+    aclrtFree(dSrc);
+    aclrtFree(dOut);
+    aclrtDestroyStream(stream);
+    aclrtResetDevice(0);
+    aclFinalize();
+
+    for (int r = 0; r < 16; ++r) {
+        for (int c = 0; c < DstCols; ++c) {
+            const bool inside = r < static_cast<int>(dstVR) && c < static_cast<int>(dstVC);
+            const int8_t expected =
+                inside ? static_cast<int8_t>((r + idxR) * 64 + (c + idxC)) : static_cast<int8_t>(0x5A);
+            ASSERT_EQ(hOut[r * DstCols + c], expected) << "r=" << r << " c=" << c;
+        }
+    }
+}
+
+TEST_F(TExtractNDVecTest, case_vec2mat_dynamic_src_stride) { testTExtractVecToMatDynamicStride<32>(32, 4, 32, 1, 0); }
+TEST_F(TExtractNDVecTest, case_vec2mat_dynamic_dst_stride) { testTExtractVecToMatDynamicStride<64>(32, 4, 32, 1, 0); }
+TEST_F(TExtractNDVecTest, case_vec2mat_zero_extent) { testTExtractVecToMatDynamicStride<64>(32, 0, 32, 0, 0); }

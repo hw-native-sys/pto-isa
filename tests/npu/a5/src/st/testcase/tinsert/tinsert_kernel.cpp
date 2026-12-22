@@ -2373,3 +2373,89 @@ template void launchTInsertNDVec<10>(uint8_t* out, uint8_t* srcIn, uint8_t* dstI
 template void launchTInsertNDVec<11>(uint8_t* out, uint8_t* srcIn, uint8_t* dstIn, void* stream);
 template void launchTInsertND<1>(uint64_t* out, uint64_t* src, void* stream);
 template void launchTInsertND<2>(uint64_t* out, uint64_t* src, void* stream);
+
+template <int ModeId, typename T>
+__global__ AICORE void runTInsertFp4OddValidCol(__gm__ uint8_t* out, __gm__ uint8_t* src, uint32_t validCol)
+{
+    constexpr uint32_t ValidRows = 16;
+    constexpr uint32_t DstRows = 32;
+    constexpr uint32_t Cols = 192;
+    constexpr uint16_t dstBurstNum = 3;
+    constexpr uint16_t dstBurstLen = 32;
+    constexpr uint16_t dstTotalBlocks = dstBurstNum * dstBurstLen;
+    constexpr uint16_t srcTotalBlocks = 3 * 16;
+
+    using SrcVecTile = Tile<
+        TileType::Vec, T, ValidRows, Cols, BLayout::ColMajor, ValidRows, DYNAMIC, SLayout::RowMajor, 512,
+        PadValue::Null, CompactMode::Null>;
+    using MatTile = Tile<TileType::Mat, T, DstRows, Cols, BLayout::ColMajor, DstRows, Cols, SLayout::RowMajor>;
+
+    SrcVecTile srcTile(validCol);
+    MatTile matTile;
+    TASSIGN(srcTile, 0x0);
+    TASSIGN(matTile, 0x0);
+
+    __ubuf__ uint8_t* ubAddr = reinterpret_cast<__ubuf__ uint8_t*>(srcTile.data());
+    __cbuf__ uint8_t* matAddr = reinterpret_cast<__cbuf__ uint8_t*>(matTile.data());
+    __gm__ uint8_t* zeroGm = src;
+    __gm__ uint8_t* dataGm = src + dstTotalBlocks * BLOCK_BYTE_SIZE;
+
+    uint8_t syncId = 0;
+    uint8_t eventIdNum = 16;
+
+#if defined(__DAV_VEC__)
+    copy_gm_to_ubuf((__ubuf__ void*)ubAddr, (__gm__ void*)zeroGm, 0, 1, dstTotalBlocks, 0, 0);
+    pipe_barrier(PIPE_ALL);
+    copy_ubuf_to_cbuf((__cbuf__ void*)matAddr, (__ubuf__ void*)ubAddr, 0, 1, dstTotalBlocks, 0, 0);
+    pipe_barrier(PIPE_ALL);
+
+    copy_gm_to_ubuf((__ubuf__ void*)ubAddr, (__gm__ void*)dataGm, 0, 1, srcTotalBlocks, 0, 0);
+    pipe_barrier(PIPE_ALL);
+
+    if constexpr (ModeId == 0) {
+        TINSERT(matTile, srcTile, static_cast<uint16_t>(0), static_cast<uint16_t>(0));
+    } else if constexpr (ModeId == 2) {
+        TINSERT<pto::TInsertMode::SPLIT2>(matTile, srcTile, static_cast<uint16_t>(0), static_cast<uint16_t>(0));
+    } else {
+        TINSERT<pto::TInsertMode::SPLIT4>(matTile, srcTile, static_cast<uint16_t>(0), static_cast<uint16_t>(0));
+    }
+    set_intra_block(PIPE_MTE3, syncId);
+#endif
+
+#if defined(__DAV_CUBE__)
+    ReadbackCbufToUbuf(
+        (__ubuf__ void*)ubAddr, (__cbuf__ void*)matAddr, dstBurstNum, dstBurstLen, 0, syncId, eventIdNum);
+#endif
+
+#if defined(__DAV_VEC__)
+    wait_intra_block(PIPE_MTE3, syncId);
+    using OutTile = Tile<
+        TileType::Vec, uint8_t, dstTotalBlocks, BLOCK_BYTE_SIZE, BLayout::RowMajor, dstTotalBlocks, BLOCK_BYTE_SIZE>;
+    using OutGlobal = GlobalTensor<
+        uint8_t, pto::Shape<1, 1, 1, dstTotalBlocks, BLOCK_BYTE_SIZE>,
+        pto::Stride<
+            dstTotalBlocks * BLOCK_BYTE_SIZE, dstTotalBlocks * BLOCK_BYTE_SIZE, dstTotalBlocks * BLOCK_BYTE_SIZE,
+            BLOCK_BYTE_SIZE, 1>>;
+    OutTile outTile;
+    TASSIGN(outTile, 0x0);
+    OutGlobal outGlobal(out);
+    TSTORE(outGlobal, outTile);
+#endif
+}
+
+template <int ModeId, int TypeId>
+void launchTInsertFp4OddValidCol(uint8_t* out, uint8_t* src, uint32_t validCol, void* stream)
+{
+    if constexpr (TypeId == 0) {
+        runTInsertFp4OddValidCol<ModeId, float4_e2m1x2_t><<<1, nullptr, stream>>>(out, src, validCol);
+    } else {
+        runTInsertFp4OddValidCol<ModeId, float4_e1m2x2_t><<<1, nullptr, stream>>>(out, src, validCol);
+    }
+}
+
+template void launchTInsertFp4OddValidCol<0, 0>(uint8_t* out, uint8_t* src, uint32_t validCol, void* stream);
+template void launchTInsertFp4OddValidCol<2, 0>(uint8_t* out, uint8_t* src, uint32_t validCol, void* stream);
+template void launchTInsertFp4OddValidCol<4, 0>(uint8_t* out, uint8_t* src, uint32_t validCol, void* stream);
+template void launchTInsertFp4OddValidCol<0, 1>(uint8_t* out, uint8_t* src, uint32_t validCol, void* stream);
+template void launchTInsertFp4OddValidCol<2, 1>(uint8_t* out, uint8_t* src, uint32_t validCol, void* stream);
+template void launchTInsertFp4OddValidCol<4, 1>(uint8_t* out, uint8_t* src, uint32_t validCol, void* stream);

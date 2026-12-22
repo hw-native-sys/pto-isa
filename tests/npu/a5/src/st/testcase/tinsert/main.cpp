@@ -520,6 +520,66 @@ TEST_F(TInsertTest, case_compact_rowplusone_tmov_bf16_idx0_16)
     testTInsertCompactTMov<4, uint16_t, 64, 48, 128, 128>(launchTInsertCompactRowPlusOneTMov<4>);
 }
 
+template <int ModeId, int TypeId>
+void launchTInsertFp4OddValidCol(uint8_t* out, uint8_t* src, uint32_t validCol, void* stream);
+
+template <int ModeId, int TypeId>
+void testTInsertFp4OddValidCols()
+{
+    constexpr size_t dstBytes = 3 * 32 * 32;
+    constexpr size_t srcPayloadBytes = 3 * 16 * 32;
+    constexpr size_t totalSrcBytes = dstBytes + srcPayloadBytes;
+
+    aclrtStream stream;
+    aclrtCreateStream(&stream);
+
+    std::vector<uint8_t> hSrc(totalSrcBytes, 0);
+    std::vector<uint8_t> hOut(dstBytes, 0xCC);
+    for (int blk = 0; blk < 3; ++blk) {
+        for (int r = 0; r < 16; ++r) {
+            for (int b = 0; b < 32; ++b) {
+                hSrc[dstBytes + blk * 512 + r * 32 + b] =
+                    static_cast<uint8_t>(0x11 + blk * 0x30 + ((r * 3 + b) % 0x2F));
+            }
+        }
+    }
+
+    uint8_t *dSrc = nullptr, *dOut = nullptr;
+    aclrtMalloc((void**)&dSrc, totalSrcBytes, ACL_MEM_MALLOC_HUGE_FIRST);
+    aclrtMalloc((void**)&dOut, dstBytes, ACL_MEM_MALLOC_HUGE_FIRST);
+    aclrtMemcpy(dSrc, totalSrcBytes, hSrc.data(), totalSrcBytes, ACL_MEMCPY_HOST_TO_DEVICE);
+
+    for (uint32_t validCol : {1u, 65u, 129u}) {
+        std::fill(hOut.begin(), hOut.end(), 0xCC);
+        aclrtMemcpy(dOut, dstBytes, hOut.data(), dstBytes, ACL_MEMCPY_HOST_TO_DEVICE);
+        launchTInsertFp4OddValidCol<ModeId, TypeId>(dOut, dSrc, validCol, stream);
+        EXPECT_EQ(aclrtSynchronizeStream(stream), ACL_SUCCESS);
+        aclrtMemcpy(hOut.data(), dstBytes, dOut, dstBytes, ACL_MEMCPY_DEVICE_TO_HOST);
+
+        const int expectedBlocks = static_cast<int>((validCol + 63) / 64);
+        for (int blk = 0; blk < 3; ++blk) {
+            for (int r = 0; r < 32; ++r) {
+                for (int b = 0; b < 32; ++b) {
+                    const uint8_t expected =
+                        (blk < expectedBlocks && r < 16) ? hSrc[dstBytes + blk * 512 + r * 32 + b] : 0;
+                    ASSERT_EQ(hOut[blk * 1024 + r * 32 + b], expected)
+                        << "validCol=" << validCol << " blk=" << blk << " r=" << r << " b=" << b;
+                }
+            }
+        }
+    }
+
+    aclrtFree(dSrc);
+    aclrtFree(dOut);
+    aclrtDestroyStream(stream);
+}
+
+TEST_F(TInsertTest, case_fp4_e2m1_nosplit_odd_validcol) { testTInsertFp4OddValidCols<0, 0>(); }
+TEST_F(TInsertTest, case_fp4_e2m1_split2_odd_validcol) { testTInsertFp4OddValidCols<2, 0>(); }
+TEST_F(TInsertTest, case_fp4_e2m1_split4_odd_validcol) { testTInsertFp4OddValidCols<4, 0>(); }
+TEST_F(TInsertTest, case_fp4_e1m2_split2_odd_validcol) { testTInsertFp4OddValidCols<2, 1>(); }
+TEST_F(TInsertTest, case_fp4_e1m2_split4_odd_validcol) { testTInsertFp4OddValidCols<4, 1>(); }
+
 int main(int argc, char** argv)
 {
     testing::InitGoogleTest(&argc, argv);

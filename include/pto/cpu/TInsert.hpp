@@ -140,7 +140,8 @@ PTO_INTERNAL void TINSERT_IMPL(DstTileData& dst, SrcTileData& src, uint16_t inde
     if constexpr (Mode == TInsertMode::SPLIT2 || Mode == TInsertMode::SPLIT4) {
         constexpr size_t ELEMENTS_PER_STORAGE_UNIT = IsTwinType<T>() ? 2 : 1;
         const size_t alignedRows = (src.GetValidRow() + FRACTAL_NZ_ROW - 1) / FRACTAL_NZ_ROW * FRACTAL_NZ_ROW;
-        const size_t colBytes = src.GetValidCol() * sizeof(T) / ELEMENTS_PER_STORAGE_UNIT;
+        const size_t logicalColBytes = src.GetValidCol() * sizeof(T);
+        const size_t colBytes = (logicalColBytes + ELEMENTS_PER_STORAGE_UNIT - 1) / ELEMENTS_PER_STORAGE_UNIT;
         const size_t indexColBytes = indexCol * sizeof(T) / ELEMENTS_PER_STORAGE_UNIT;
         const size_t blockCount = (colBytes + BLOCK_BYTE_SIZE - 1) / BLOCK_BYTE_SIZE;
         size_t srcStrideRows = alignedRows;
