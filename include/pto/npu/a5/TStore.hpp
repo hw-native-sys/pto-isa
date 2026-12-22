@@ -147,6 +147,9 @@ PTO_INTERNAL void storeFlatVec(
     constexpr bool isND = GlobalData::layout == Layout::ND;
     constexpr bool singleRow = isND && TileData::Rows == 1;
 
+    // A flat transfer needs neither outer stride. Reset both counts even for an empty transfer.
+    set_loop_size_ubtoout(1ULL << 21 | 1ULL);
+
     const auto bursts = isND ? dstRows : dstCols;
     // A dynamic destination with one row uses the ordinary valid width, just like a static one.
     const bool split = singleRow && dstRows > 1;
