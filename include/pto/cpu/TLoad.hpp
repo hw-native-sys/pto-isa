@@ -17,6 +17,7 @@ See LICENSE in the root of the software repository for the full text of the Lice
 #include <cassert>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <unistd.h>
 
 #include <pto/common/constants.hpp>
@@ -60,16 +61,70 @@ AICORE constexpr typename TileData::DType getPadValue()
 template <typename TileData, typename GlobalData>
 PTO_INLINE void CheckTileData(TileData& dst, GlobalData& src)
 {
+    constexpr bool isHif4ScaleNd = GlobalData::layout == pto::Layout::HIF4_SCALE_ND;
+    if constexpr (isHif4ScaleNd) {
+        static_assert(
+            std::is_same_v<typename GlobalData::RawDType, hif4_scale>, "HIF4_SCALE_ND source dtype must be hif4_scale");
+        static_assert(
+            std::is_same_v<typename TileData::DType, uint8_t>, "HIF4_SCALE_ND destination dtype must be uint8_t");
+        static_assert(sizeof(hif4_scale) == HIF4_SCALE_BYTES, "One hif4_scale must expand to four uint8_t elements");
+        static_assert(TileData::Loc == TileType::Mat, "HIF4_SCALE_ND destination must be a Mat tile");
+        static_assert(
+            TileData::isRowMajor && TileData::SFractal == SLayout::RowMajor,
+            "HIF4_SCALE_ND destination must use HIF4_A_ZZ layout");
+        static_assert(TileData::SFractalSize == 32, "HIF4 scale SFractalSize must be 32");
+        static_assert(TileData::Rows % HIF4_ROW_LEN == 0, "HIF4_SCALE_ND destination rows must be 16-aligned");
+        static_assert(TileData::Rows * TileData::Cols <= 512 * 1024, "HIF4 scale tile exceeds the 512KB L1 limit");
+        static_assert(
+            GlobalData::staticShape[0] == 1 || GlobalData::staticShape[0] == -1, "HIF4_SCALE_ND expects a 2D tensor");
+        static_assert(
+            GlobalData::staticShape[1] == 1 || GlobalData::staticShape[1] == -1, "HIF4_SCALE_ND expects a 2D tensor");
+        static_assert(
+            GlobalData::staticShape[2] == 1 || GlobalData::staticShape[2] == -1, "HIF4_SCALE_ND expects a 2D tensor");
+        constexpr int64_t gmRows = GlobalData::staticShape[3];
+        constexpr int64_t gmCols = GlobalData::staticShape[4];
+        static_assert(gmRows == -1 || gmRows % HIF4_ROW_LEN == 0, "HIF4_SCALE_ND rows must be 16-aligned");
+        if constexpr (gmRows > 0 && TileData::ValidRow > 0) {
+            static_assert(TileData::ValidRow <= gmRows, "HIF4 scale valid rows must not exceed GM rows");
+        }
+        if constexpr (gmCols > 0 && TileData::ValidCol > 0) {
+            static_assert(
+                TileData::ValidCol % HIF4_SCALE_BYTES == 0, "HIF4 scale valid columns must be a multiple of four");
+            static_assert(
+                TileData::ValidCol / HIF4_SCALE_BYTES <= gmCols,
+                "HIF4 scale valid columns must not exceed expanded GM columns");
+        }
+        PTO_CPU_ASSERT(
+            src.GetShape(GlobalTensorDim::DIM_0) == 1 && src.GetShape(GlobalTensorDim::DIM_1) == 1 &&
+            src.GetShape(GlobalTensorDim::DIM_2) == 1 && "HIF4_SCALE_ND expects a 2D tensor");
+        PTO_CPU_ASSERT(
+            src.GetShape(GlobalTensorDim::DIM_3) % HIF4_ROW_LEN == 0 && "HIF4_SCALE_ND rows must be 16-aligned");
+        PTO_CPU_ASSERT(
+            dst.GetValidRow() <= src.GetShape(GlobalTensorDim::DIM_3) &&
+            "HIF4_SCALE_ND valid rows must not exceed GM rows");
+
+        PTO_CPU_ASSERT(
+            dst.GetValidCol() % HIF4_SCALE_BYTES == 0 && "HIF4_SCALE_ND valid columns must be a multiple of four");
+
+        PTO_CPU_ASSERT(
+            dst.GetValidCol() / HIF4_SCALE_BYTES <= src.GetShape(GlobalTensorDim::DIM_4) &&
+            "HIF4_SCALE_ND valid columns must not exceed expanded GM columns");
+
+        PTO_CPU_ASSERT(
+            dst.GetValidRow() <= TileData::Rows && dst.GetValidCol() <= TileData::Cols &&
+            "HIF4_SCALE_ND valid shape must not exceed tile dimensions");
+    } else {
+        static_assert(
+            sizeof(typename TileData::DType) == sizeof(typename GlobalData::DType),
+            "Source dtype must be same with dst dtype");
+    }
     static_assert(
-        sizeof(typename TileData::DType) == sizeof(typename GlobalData::DType),
-        "Source dtype must be same with dst dtype");
-    static_assert(
-        GlobalData::layout == pto::Layout::ND || GlobalData::layout == pto::Layout::DN ||
+        isHif4ScaleNd || GlobalData::layout == pto::Layout::ND || GlobalData::layout == pto::Layout::DN ||
             GlobalData::layout == pto::Layout::NZ || GlobalData::layout == pto::Layout::MX_A_ND ||
             GlobalData::layout == pto::Layout::MX_A_DN || GlobalData::layout == pto::Layout::MX_A_ZZ ||
             GlobalData::layout == pto::Layout::MX_B_ND || GlobalData::layout == pto::Layout::MX_B_DN ||
             GlobalData::layout == pto::Layout::MX_B_NN,
-        "Only ND, DN, NZ and MX_* GLobal Tensors are currently supported");
+        "Only ND, DN, NZ, MX_* and HIF4_SCALE_ND GlobalTensors are currently supported");
 
     if constexpr (GlobalData::layout == pto::Layout::NZ) {
         if constexpr (
@@ -308,32 +363,50 @@ PTO_INTERNAL void TLOAD_TILE_IMPL(TileData& dst, GlobalData& src)
     const size_t validRow = dst.GetValidRow();
     const size_t validCol = dst.GetValidCol();
 
-    if constexpr (
-        GlobalData::layout == Layout::NZ && TileData::Loc == TileType::Vec && !TileData::isRowMajor &&
-        TileData::SFractal == SLayout::RowMajor) {
-        if (GetCpuSimArch() == NPUArch::A5) {
-            loadA5VecNz(dst, src);
-            return;
+    if constexpr (GlobalData::layout == Layout::HIF4_SCALE_ND) {
+        const size_t validScaleCols = validCol / HIF4_SCALE_BYTES;
+        for (size_t row = 0; row < validRow; ++row) {
+            for (size_t col = 0; col < validScaleCols; ++col) {
+                const size_t srcOffset =
+                    row * src.GetStride(GlobalTensorDim::DIM_3) + col * src.GetStride(GlobalTensorDim::DIM_4);
+                const auto scale = src.GetElement(srcOffset);
+                uint8_t scaleBytes[HIF4_SCALE_BYTES];
+                std::memcpy(scaleBytes, &scale.value, sizeof(scale.value));
+
+                for (size_t byte = 0; byte < HIF4_SCALE_BYTES; ++byte) {
+                    dst.SetElement(row, col * HIF4_SCALE_BYTES + byte, scaleBytes[byte]);
+                }
+            }
         }
-    }
-
-    const std::vector<int64_t> shapes = {
-        src.GetShape(GlobalTensorDim::DIM_0), src.GetShape(GlobalTensorDim::DIM_1),
-        src.GetShape(GlobalTensorDim::DIM_2), src.GetShape(GlobalTensorDim::DIM_3),
-        src.GetShape(GlobalTensorDim::DIM_4)};
-    const std::vector<int64_t> strides = {
-        src.GetStride(GlobalTensorDim::DIM_0), src.GetStride(GlobalTensorDim::DIM_1),
-        src.GetStride(GlobalTensorDim::DIM_2), src.GetStride(GlobalTensorDim::DIM_3),
-        src.GetStride(GlobalTensorDim::DIM_4)};
-
-    for (size_t row = 0; row < validRow; ++row) {
-        for (size_t col = 0; col < validCol; ++col) {
-            const size_t dstOffset = MapTileIndicesToGlobalOffset<GlobalData, TileData>(row, col, shapes, strides);
-            dst.SetElement(row, col, src.GetElement(dstOffset));
+    } else {
+        if constexpr (
+            GlobalData::layout == Layout::NZ && TileData::Loc == TileType::Vec && !TileData::isRowMajor &&
+            TileData::SFractal == SLayout::RowMajor) {
+            if (GetCpuSimArch() == NPUArch::A5) {
+                loadA5VecNz(dst, src);
+                return;
+            }
         }
-    }
 
-    FillTLoadPadding<TileData, GlobalData>(dst, validRow, validCol);
+        const std::vector<int64_t> shapes = {
+            src.GetShape(GlobalTensorDim::DIM_0), src.GetShape(GlobalTensorDim::DIM_1),
+            src.GetShape(GlobalTensorDim::DIM_2), src.GetShape(GlobalTensorDim::DIM_3),
+            src.GetShape(GlobalTensorDim::DIM_4)};
+
+        const std::vector<int64_t> strides = {
+            src.GetStride(GlobalTensorDim::DIM_0), src.GetStride(GlobalTensorDim::DIM_1),
+            src.GetStride(GlobalTensorDim::DIM_2), src.GetStride(GlobalTensorDim::DIM_3),
+            src.GetStride(GlobalTensorDim::DIM_4)};
+
+        for (size_t row = 0; row < validRow; ++row) {
+            for (size_t col = 0; col < validCol; ++col) {
+                const size_t dstOffset = MapTileIndicesToGlobalOffset<GlobalData, TileData>(row, col, shapes, strides);
+                dst.SetElement(row, col, src.GetElement(dstOffset));
+            }
+        }
+
+        FillTLoadPadding<TileData, GlobalData>(dst, validRow, validCol);
+    }
 }
 
 // ConvTile TLOAD copies only the destination valid box. The box is always anchored at the logical origin,
