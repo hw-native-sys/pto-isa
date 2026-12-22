@@ -135,6 +135,7 @@ AICORE inline void storeRows(__gm__ float* output, Source& src)
     - 运行时：所有 `dst.GetShape(dim)` 值和 `src.GetValidRow()/GetValidCol()` 必须 `> 0`。
     - 对于源tile位置为 `TileType::Vec` / `TileType::Mat`：
         - `TileData::DType` 必须是以下之一：`int8_t`、`uint8_t`、`int16_t`、`uint16_t`、`int32_t`、`uint32_t`、`int64_t`、`uint64_t`、`half`、`bfloat16_t`、`float`。
+        - 选择 `AtomicType::AtomicAdd` 时，`GlobalData::DType` 仅支持 `int8_t`、`int16_t`、`int32_t`、`half`、`bfloat16_t` 或 `float`，范围小于上述普通存储 dtype 列表。
         - `sizeof(TileData::DType) == sizeof(GlobalData::DType)`。
         - 布局必须匹配ND/DN/NZ（或特殊情况：`TileData::Rows == 1` 或 `TileData::Cols == 1`）。
       该特殊情况下遍历方式取自 Tile 布局而非 `GlobalTensor` 布局：向量按一次连续搬运写入，不使用另一维的跨距。
@@ -183,6 +184,8 @@ AICORE inline void storeRows(__gm__ float* output, Source& src)
           其它未列出的跨类型组合不属于支持范围。
 
         - 静态形状约束与Atlas A2/A3 训练系列产品/Atlas A2/A3 推理系列产品对于行/列的约束相同；`AtomicAdd` 额外限制目标数据类型为支持的原子类型。
+        - A5 `TileType::Vec` 存储的有效区域必须与目标视图匹配：标准 ND 映射要求 `validRow == Shape0 * Shape1 * Shape2 * Shape3` 且 `validCol == Shape4`；DN 要求 `validRow == Shape3` 且 `validCol == Shape0 * Shape1 * Shape2 * Shape4`；NZ 要求 `validRow == Shape2 * Shape3` 且 `validCol == Shape0 * Shape1 * Shape4`。
+        - A5 通过 `PTO_ASSERT` 检查这些条件，且断言只在定义 `_DEBUG` 时启用。非 debug 构建会直接把有效尺寸传给 DMA，不会按目标视图边界裁剪写入；调用方必须提供尺寸匹配的目标视图。
 - **有效区域**:
     - 实现使用 `src.GetValidRow()` / `src.GetValidCol()` 作为传输大小。
 
