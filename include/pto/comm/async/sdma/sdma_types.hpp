@@ -30,7 +30,11 @@ constexpr uint32_t kSqDepth = 2048U;
 // Smallest data-SQE count at which one SIMT launch is faster than scalar stores on A5.
 // tget_bandwidth device_baseline, queue_num=1, cards 2 and 3: post_cycles stays ahead from 64 up.
 constexpr uint32_t kSdmaSimtSqeThreshold = 64U;
-constexpr uint32_t kSdmaMaxChannel = 48U;
+#if defined(PTO_NPU_ARCH_A5)
+constexpr uint32_t kSdmaMaxChannel = kSdmaA5MaxChannels;
+#else
+constexpr uint32_t kSdmaMaxChannel = kSdmaMaxChannelGroups;
+#endif
 constexpr uint32_t kSdmaMinTransferBytes = 64U;
 constexpr uint32_t kSdmaSendWorkspaceBytes = kSdmaMaxChannel * kSdmaMinTransferBytes;
 

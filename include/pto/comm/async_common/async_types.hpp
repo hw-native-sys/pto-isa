@@ -94,9 +94,9 @@ struct SdmaRuntimeContext {
     // resumed on an existing workspace seeds it from the prefix its predecessor committed, because
     // the slots it inherits were fenced by that session rather than by this one.
     uint8_t lastPostQueueCount;
-    // Explicit stand-in for the padding the compiler would otherwise insert before
-    // usedQueueCount. Keeping it named means the layout is stated rather than implied.
-    uint8_t resv[2];
+    // Resolved once at session initialization; uses existing padding before usedQueueCount.
+    uint8_t channelCount;
+    uint8_t resv[1];
     // Cumulative queue prefix used by this session. Every Post fences these queues. A resumed session
     // starts from its predecessor's final prefix rather than zero, which keeps the prefix monotonic
     // across every session that shares one workspace. It is persisted alongside nextPostId.

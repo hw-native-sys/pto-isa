@@ -170,8 +170,8 @@ PTO_INTERNAL bool PrepareSdmaBatchSubmit(
 {
     const SdmaExecContext& execCtx = session.execCtx;
     if (execCtx.contextGm == nullptr || execCtx.baseConfig.queue_num == 0U ||
-        execCtx.baseConfig.queue_num > kSdmaMaxChannelGroups ||
-        execCtx.channelGroupIdx >= kSdmaMaxChannel / execCtx.baseConfig.queue_num ||
+        execCtx.baseConfig.queue_num > kSdmaMaxQueuesPerSession ||
+        execCtx.channelGroupIdx >= session.runtimeCtx.channelCount / execCtx.baseConfig.queue_num ||
         !IsValidTmpBuffer(execCtx.tmpBuf)) {
         ::pto::comm::detail::DiscardPendingAsyncPutBatch(asyncSession);
         PTO_ASSERT(false, "TPUT_ASYNC batch flush SDMA: invalid session resources.");
@@ -196,7 +196,8 @@ PTO_INTERNAL bool PrepareSdmaBatchSubmit(
         PTO_ASSERT(false, "TPUT_ASYNC batch flush SDMA: failed to encode the completion event.");
         return false;
     }
-    state.flagPayload = GetFlagPayloadAddr(ResolveFlagPayloadBase(execCtx), state.postId);
+    state.flagPayload =
+        GetFlagPayloadAddr(ResolveFlagPayloadBase(execCtx, session.runtimeCtx.channelCount), state.postId);
     return true;
 }
 

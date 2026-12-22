@@ -59,8 +59,6 @@ namespace sdma {
 
 namespace detail {
 
-constexpr uint32_t kSdmaMaxChan = kSdmaMaxChannelGroups;
-
 struct HostStreamInfo {
     uint64_t stream_;
     uint64_t ctx_;
@@ -72,7 +70,7 @@ struct HostStreamInfo {
     int32_t dev_id;
     uint8_t reserved[20];
 };
-static_assert(sizeof(HostStreamInfo) == 64, "HostStreamInfo must be 64 bytes");
+static_assert(sizeof(HostStreamInfo) == kSdmaHostStreamInfoBytes, "HostStreamInfo size must match the layout");
 
 struct SdmaOpResInfo {
     uint64_t size;
@@ -80,7 +78,7 @@ struct SdmaOpResInfo {
     uint64_t workspace_addr;
     uint8_t reserved[40];
 };
-static_assert(sizeof(SdmaOpResInfo) == 64, "SdmaOpResInfo must be 64 bytes");
+static_assert(sizeof(SdmaOpResInfo) == kSdmaOpResInfoBytes, "SdmaOpResInfo size must match the layout");
 
 using RtStreamGetSqidFn = int32_t (*)(const void*, uint32_t*);
 using RtStreamGetCqidFn = int32_t (*)(const void*, uint32_t*, uint32_t*);
@@ -90,23 +88,6 @@ using AclnnStatus = int32_t;
 using AclnnGetWsSizeFn = AclnnStatus (*)(const ::aclTensor*, ::aclTensor*, uint64_t*, ::aclOpExecutor**);
 using AclnnExecFn = AclnnStatus (*)(void*, uint64_t, ::aclOpExecutor*, aclrtStream);
 using AclExecutorFn = AclnnStatus (*)(::aclOpExecutor*);
-
-// Fixed workspace region; reserved fields preserve the tensor offsets and ACLNN scratch boundary.
-struct SdmaWorkspaceLayout {
-    uint8_t workspace[kSdmaWorkspaceBytes];
-    HostStreamInfo streams[kSdmaMaxChan];
-    SdmaOpResInfo opRes;
-    uint64_t input[2];
-    uint64_t reserved0[6];
-    uint64_t output;
-    uint64_t reserved1[47];
-};
-
-constexpr uint64_t kSdmaStreamsOffset = offsetof(SdmaWorkspaceLayout, streams);
-constexpr uint64_t kSdmaOpResOffset = offsetof(SdmaWorkspaceLayout, opRes);
-constexpr uint64_t kSdmaInputOffset = offsetof(SdmaWorkspaceLayout, input);
-constexpr uint64_t kSdmaOutputOffset = offsetof(SdmaWorkspaceLayout, output);
-constexpr uint64_t kSdmaScratchOffset = sizeof(SdmaWorkspaceLayout);
 
 } // namespace detail
 
@@ -128,27 +109,30 @@ public:
         if (!query.LoadDynamicSymbols()) {
             return ACL_ERROR_FEATURE_UNSUPPORTED;
         }
+        query.SelectWorkspaceLayout();
         uint64_t scratchBytes = 0;
         if (!query.QueryScratchSize(scratchBytes)) {
             return ACL_ERROR_FAILURE;
         }
-        *bytes = detail::kSdmaScratchOffset + scratchBytes;
+        *bytes = query.layout_.scratchOffset + scratchBytes;
         return ACL_SUCCESS;
     }
 
     bool Init(void* workspaceAddr, uint64_t workspaceSize)
     {
-        if (inited_) {
-            return workspaceAddr == GetWorkspaceAddr() && workspaceSize >= workspaceBytes_;
+        // Finalize streams retained by a failed initialization before retrying.
+        if (inited_ || !streams_.empty()) {
+            return inited_ && workspaceAddr == GetWorkspaceAddr() && workspaceSize >= workspaceBytes_;
         }
 
-        if (workspaceAddr == nullptr || workspaceSize < detail::kSdmaScratchOffset) {
+        SelectWorkspaceLayout();
+        if (workspaceAddr == nullptr || workspaceSize < layout_.scratchOffset) {
             return false;
         }
         if (!LoadDynamicSymbols())
             return false;
         workspaceBytes_ = workspaceSize;
-        if (!CreateStarsStreams(detail::kSdmaMaxChan))
+        if (!CreateStarsStreams(layout_.channelCount))
             return false;
         if (!BindWorkspace(workspaceAddr))
             return false;
@@ -157,6 +141,11 @@ public:
         if (!LaunchAicpuKernel(reinterpret_cast<uint64_t>(opResDevicePtr_), opResInfo_.workspace_addr))
             return false;
 
+        auto* countAddr = static_cast<uint8_t*>(workspaceAddr) + kSdmaTotalQueueNumOffset;
+        if (aclrtMemcpy(
+                countAddr, sizeof(layout_.channelCount), &layout_.channelCount, sizeof(layout_.channelCount),
+                ACL_MEMCPY_HOST_TO_DEVICE) != ACL_SUCCESS)
+            return false;
         inited_ = true;
         return true;
     }
@@ -184,6 +173,7 @@ public:
 private:
     uint8_t inited_{0};
     uint64_t workspaceBytes_{0}; // Available capacity during Init; required bytes after the execution query.
+    SdmaWorkspaceLayout layout_{kSdmaMaxChannelGroups};
     detail::SdmaOpResInfo opResInfo_{};
     void* opResDevicePtr_{nullptr};
     std::vector<detail::HostStreamInfo> streams_;
@@ -199,6 +189,32 @@ private:
     detail::AclnnExecFn pAclnnExec_{nullptr};
     detail::AclExecutorFn pAclSetExecutorRepeatable_{nullptr};
     detail::AclExecutorFn pAclDestroyExecutor_{nullptr};
+
+    void SelectWorkspaceLayout()
+    {
+        int32_t deviceId = -1;
+        int64_t arch = 0;
+        // Older SDKs without the architecture attribute use the legacy layout.
+        constexpr auto kNpuArchAttribute = detail::SdmaNpuArchAttribute<aclrtDevAttr>::value;
+        auto ret = kNpuArchAttribute == 0 ? ACL_ERROR_FEATURE_UNSUPPORTED : aclrtGetDevice(&deviceId);
+        const bool hasArch =
+            ret == ACL_SUCCESS && (ret = aclrtGetDeviceInfo(deviceId, kNpuArchAttribute, &arch)) == ACL_SUCCESS;
+        const bool isA5 = hasArch && (arch == 3101 || arch == 3510);
+        uint32_t channels = kSdmaMaxChannelGroups;
+        int64_t aivs = 0;
+        const bool hasAivs = hasArch && isA5 &&
+                             (ret = aclrtGetDeviceInfo(deviceId, ACL_DEV_ATTR_VECTOR_CORE_NUM, &aivs)) == ACL_SUCCESS &&
+                             aivs > 0 && aivs <= kSdmaA5MaxChannels;
+        if (hasAivs) {
+            channels = static_cast<uint32_t>(aivs);
+        }
+        if (!hasArch || (isA5 && !hasAivs)) {
+            PTO_HOST_LOG_WARN(
+                "SDMA", "workspace query fallback: device=" << deviceId << ", ret=" << ret << ", arch_ok=" << hasArch
+                                                            << ", aivs=" << aivs << ", fallback_channels=" << channels);
+        }
+        layout_ = SdmaWorkspaceLayout(channels);
+    }
 
     bool LoadDynamicSymbols()
     {
@@ -349,9 +365,9 @@ private:
     bool BindWorkspace(void* workspaceAddr)
     {
         opResInfo_.workspace_addr = reinterpret_cast<uint64_t>(workspaceAddr);
-        streamsDevicePtr_ = static_cast<uint8_t*>(workspaceAddr) + detail::kSdmaStreamsOffset;
-        opResDevicePtr_ = static_cast<uint8_t*>(workspaceAddr) + detail::kSdmaOpResOffset;
-        if (const auto ret = aclrtMemset(workspaceAddr, kSdmaWorkspaceBytes, 0, kSdmaWorkspaceBytes); ret != 0) {
+        streamsDevicePtr_ = static_cast<uint8_t*>(workspaceAddr) + layout_.streamsOffset;
+        opResDevicePtr_ = static_cast<uint8_t*>(workspaceAddr) + layout_.opResOffset;
+        if (const auto ret = aclrtMemset(workspaceAddr, layout_.workspaceBytes, 0, layout_.workspaceBytes); ret != 0) {
             PTO_HOST_LOG_ERROR("SDMA", "aclrtMemset workspace failed, ret=" << ret);
             return false;
         }
@@ -513,9 +529,9 @@ private:
         std::vector<uint64_t> outData = {0};
 
         auto* workspaceBase = reinterpret_cast<uint8_t*>(workspaceAddr);
-        if (!CreateAclTensor(inData, inShape, workspaceBase + detail::kSdmaInputOffset, inputGuard))
+        if (!CreateAclTensor(inData, inShape, workspaceBase + layout_.inputOffset, inputGuard))
             return false;
-        if (!CreateAclTensor(outData, outShape, workspaceBase + detail::kSdmaOutputOffset, outputGuard))
+        if (!CreateAclTensor(outData, outShape, workspaceBase + layout_.outputOffset, outputGuard))
             return false;
 
         uint64_t aclnnWsSize = 0;
@@ -526,17 +542,17 @@ private:
             return false;
         }
 
-        if (aclnnWsSize > workspaceBytes_ - detail::kSdmaScratchOffset) {
+        if (aclnnWsSize > workspaceBytes_ - layout_.scratchOffset) {
             PTO_HOST_LOG_ERROR(
                 "SDMA", "aclnn scratch size=" << aclnnWsSize << " bytes exceeds workspace capacity="
-                                              << (workspaceBytes_ - detail::kSdmaScratchOffset) << " bytes");
+                                              << (workspaceBytes_ - layout_.scratchOffset) << " bytes");
             (void)DestroyQueryExecutor(executor);
             inputGuard.Release();
             outputGuard.Release();
             return false;
         }
-        workspaceBytes_ = detail::kSdmaScratchOffset + aclnnWsSize;
-        void* aclnnWs = aclnnWsSize == 0 ? nullptr : workspaceBase + detail::kSdmaScratchOffset;
+        workspaceBytes_ = layout_.scratchOffset + aclnnWsSize;
+        void* aclnnWs = aclnnWsSize == 0 ? nullptr : workspaceBase + layout_.scratchOffset;
 
         bool ok = false;
         if (const auto ret = pAclnnExec_(aclnnWs, aclnnWsSize, executor, aicpuStream); ret != 0) {
