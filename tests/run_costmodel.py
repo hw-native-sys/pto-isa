@@ -796,7 +796,8 @@ def main() -> int:
     setup_environment(args)
     repo_root = Path(__file__).resolve().parent
 
-    cxx, cc = detect_compilers(args.cxx, args.cc)
+    building = not args.no_build or args.demo or args.demo_only
+    cxx, cc = detect_compilers(args.cxx, args.cc) if building else (None, None)
     log_build_info(args, cxx, cc)
 
     if args.demo or args.demo_only:
