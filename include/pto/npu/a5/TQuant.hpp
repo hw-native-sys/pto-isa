@@ -83,80 +83,64 @@ PTO_INTERNAL void AbsReduceMax_Naive(
     }
 }
 
+PTO_INTERNAL void Reduce4VlsF32AbsMax(
+    __ubuf__ float* srcPtr, uint32_t off, unsigned elementsPerRepeat, MaskReg& preg0, MaskReg& preg1, MaskReg& preg2,
+    MaskReg& preg3, MaskReg& pregAll, vector_f32& vreg_gp_max)
+{
+    vector_f32 vreg_in_1, vreg_in_2, vreg_in_3, vreg_in_4, vreg_max, vreg_dintlv_1, vreg_dintlv_2;
+    vlds(vreg_in_1, vreg_in_2, srcPtr, off, DINTLV_B32);
+    vabs(vreg_in_1, vreg_in_1, preg0);
+    vabs(vreg_in_2, vreg_in_2, preg1);
+    vlds(vreg_in_3, vreg_in_4, srcPtr + 2 * elementsPerRepeat, off, DINTLV_B32);
+    vabs(vreg_in_3, vreg_in_3, preg2);
+    vabs(vreg_in_4, vreg_in_4, preg3);
+    vmax(vreg_in_1, vreg_in_1, vreg_in_2, preg0);
+    vmax(vreg_in_3, vreg_in_3, vreg_in_4, preg2);
+    vdintlv(vreg_dintlv_1, vreg_dintlv_2, vreg_in_1, vreg_in_3);
+    vmax(vreg_max, vreg_dintlv_1, vreg_dintlv_2, preg0);
+    vcgmax(vreg_gp_max, vreg_max, pregAll);
+}
+
 // Assumption: input total size is a multiple of 256 elements
 PTO_INTERNAL void AbsReduceMax_f32_opt(
     __ubuf__ float* srcPtr, __ubuf__ float* maxPtr, unsigned vl_count, unsigned elementsPerRepeat,
-    unsigned total_elements_count)
+    unsigned /*total_elements_count*/)
 {
-    vector_f32 vreg_in_1, vreg_in_2, vreg_in_3, vreg_in_4, vreg_max_0, vreg_max_1, vreg_max;
-    vector_f32 vreg_dintlv_1, vreg_dintlv_2, vreg_dintlv_3, vreg_dintlv_4, vreg_gp_max;
-    vector_f32 vreg_dintlv_out_1, vreg_dintlv_out_2, vreg_dintlv_out_3, vreg_dintlv_out_4;
-    vector_align ureg_max;
-    uint32_t total_count = total_elements_count;
+    vector_f32 vreg_gp_max;
     MaskReg preg_lower8 = pset_b32(PAT_VL8);
+    MaskReg preg_all = pset_b32(PAT_ALL);
     static constexpr auto distValue =
         std::integral_constant<::DistVST, static_cast<::DistVST>(GetDistVst<float, DistVST::DIST_NORM>())>();
     uint16_t loopLimit = static_cast<uint16_t>(vl_count / 4);
     for (uint16_t i = 0; i < loopLimit; ++i) {
-        MaskReg preg_vl0 = CreatePredicate<float>(total_count);
-        MaskReg preg_vl1 = CreatePredicate<float>(total_count);
-        MaskReg preg_vl2 = CreatePredicate<float>(total_count);
-        MaskReg preg_vl3 = CreatePredicate<float>(total_count);
-        vlds(vreg_in_1, vreg_in_2, srcPtr, i * 4 * elementsPerRepeat, DINTLV_B32);
-        vlds(vreg_in_3, vreg_in_4, srcPtr + 128, i * 4 * elementsPerRepeat, DINTLV_B32);
-        vabs(vreg_in_1, vreg_in_1, preg_vl0);
-        vabs(vreg_in_3, vreg_in_3, preg_vl2);
-        vdintlv(vreg_dintlv_out_1, vreg_dintlv_out_2, vreg_in_1, vreg_in_3);
-        vabs(vreg_in_2, vreg_in_2, preg_vl1);
-        vabs(vreg_in_4, vreg_in_4, preg_vl3);
-        vdintlv(vreg_dintlv_out_3, vreg_dintlv_out_4, vreg_in_2, vreg_in_4);
-        vmax(vreg_max_0, vreg_dintlv_out_1, vreg_dintlv_out_2, preg_vl0);
-        vmax(vreg_max_1, vreg_dintlv_out_3, vreg_dintlv_out_4, preg_vl1);
-        vmax(vreg_max, vreg_max_0, vreg_max_1, preg_vl0);
-        vcgmax(vreg_gp_max, vreg_max, preg_vl0);
-        vsts(vreg_gp_max, maxPtr, i * 8, distValue, preg_lower8);
+        Reduce4VlsF32AbsMax(
+            srcPtr, (uint32_t)i * 4 * elementsPerRepeat, elementsPerRepeat, preg_all, preg_all, preg_all, preg_all,
+            preg_all, vreg_gp_max);
+        vsts(vreg_gp_max, maxPtr, (uint32_t)i * 8, distValue, preg_lower8);
     }
 }
 
 // Assumption: input total size is a multiple of 2K elements
 PTO_INTERNAL void AbsReduceMax_f32_opt_largesizes(
     __ubuf__ float* srcPtr, __ubuf__ float* maxPtr, unsigned vl_count, unsigned elementsPerRepeat,
-    unsigned total_elements_count)
+    unsigned /*total_elements_count*/)
 {
-    vector_f32 vreg_in_1, vreg_in_2, vreg_in_3, vreg_in_4, vreg_max;
-    vector_f32 vreg_gp_max, vreg_dintlv_out_1, vreg_dintlv_out_2;
+    vector_f32 vreg_gp_max;
     vector_align ureg_max;
-    uint32_t total_count = total_elements_count;
-    MaskReg preg_ALL_B32 = pset_b32(PAT_ALL);
-    static constexpr auto distValue =
-        std::integral_constant<::DistVST, static_cast<::DistVST>(GetDistVst<float, DistVST::DIST_NORM>())>();
+    MaskReg preg_all = pset_b32(PAT_ALL);
     uint16_t loopLimit = static_cast<uint16_t>(vl_count / 32);
     for (uint16_t i = 0; i < loopLimit; ++i) {
-        for (uint16_t j = 0; j < 8; ++j) { // handling 4 VLs per loop, each VL is 256 B (64 fp32)
-            MaskReg preg_vl0 = CreatePredicate<float>(total_count);
-            MaskReg preg_vl1 = CreatePredicate<float>(total_count);
-            MaskReg preg_vl2 = CreatePredicate<float>(total_count);
-            MaskReg preg_vl3 = CreatePredicate<float>(total_count);
-            vlds(vreg_in_1, vreg_in_2, srcPtr, (i * 32 + j * 4) * elementsPerRepeat, DINTLV_B32);
-            vabs(vreg_in_1, vreg_in_1, preg_vl0);
-            vabs(vreg_in_2, vreg_in_2, preg_vl1);
-            vlds(
-                vreg_in_3, vreg_in_4, srcPtr + 2 * elementsPerRepeat, (i * 32 + j * 4) * elementsPerRepeat, DINTLV_B32);
-            vabs(vreg_in_3, vreg_in_3, preg_vl2);
-            vabs(vreg_in_4, vreg_in_4, preg_vl3);
-            vmax(vreg_in_1, vreg_in_1, vreg_in_2, preg_vl0);
-            vmax(vreg_in_3, vreg_in_3, vreg_in_4, preg_vl2);
-            vdintlv(vreg_dintlv_out_1, vreg_dintlv_out_2, vreg_in_1, vreg_in_3);
-            vmax(vreg_max, vreg_dintlv_out_1, vreg_dintlv_out_2, preg_vl0);
-            vcgmax(vreg_gp_max, vreg_max, preg_ALL_B32);
+        for (uint16_t j = 0; j < 8; ++j) {
+            uint32_t off = ((uint32_t)i * 32 + (uint32_t)j * 4) * elementsPerRepeat;
+            Reduce4VlsF32AbsMax(
+                srcPtr, off, elementsPerRepeat, preg_all, preg_all, preg_all, preg_all, preg_all, vreg_gp_max);
             vstus(ureg_max, 8, vreg_gp_max, maxPtr + 64 * i + 8 * j);
         }
         vstas(ureg_max, maxPtr + 64 * i, 0);
     }
 }
 
-// See npu_skills/pto-isa/instructions/tquant-mxfp8.md for the full rationale
-// on why we branch on loop_num and how the vstus/vstas continuation works.
+// Flat 1D B16 abs-max reduction (256 elements per DINTLV_B16 window).
 template <typename T, bool fp16AsBf16ForMax = true>
 PTO_INTERNAL void AbsReduceMax_b16_ND(
     __ubuf__ T* srcPtr, __ubuf__ T* maxPtr, unsigned vl_count, unsigned total_elem_count)
@@ -168,92 +152,80 @@ PTO_INTERNAL void AbsReduceMax_b16_ND(
         std::integral_constant<::DistVST, static_cast<::DistVST>(GetDistVst<T, DistVST::DIST_NORM>())>();
     uint16_t loop_num = CeilDivision(vl_count, 2);
     RegTensor<T> vb16_max;
+    RegTensor<uint16_t> vu16_abs_mask;
+    vbr(vu16_abs_mask, (uint16_t)0x7FFF);
+    uint32_t even_count = (total_elem_count + 1u) / 2u;
+    uint32_t odd_count = total_elem_count / 2u;
 
     // loop_num==1: single window writes only 16 B of BF16 abs maxima. Using
     // vstus+vstas would leave 16 B pending and trip VSTAI. Use predicated
     // vsts directly at maxPtr (always 32-B aligned).
     if (loop_num == 1) {
-        uint32_t remaining = (total_elem_count < elements_per_dintlv) ? total_elem_count : elements_per_dintlv;
-        uint32_t out_count = CeilDivision(remaining, 32u);
+        uint32_t out_count = CeilDivision(total_elem_count, 32u);
         MaskReg preg_out = CreatePredicate<T>(out_count);
-        AbsReduceMax_b16_DintlvWindow<T, fp16AsBf16ForMax>(srcPtr, 0u, remaining, vb16_max);
+        MaskReg preg_vl0 = CreatePredicate<T>(even_count);
+        MaskReg preg_vl1 = CreatePredicate<T>(odd_count);
+        AbsReduceMax_b16_DintlvMask<T, fp16AsBf16ForMax>(srcPtr, 0u, preg_vl0, preg_vl1, vu16_abs_mask, vb16_max);
         vsts(vb16_max, maxPtr, 0, distValue, preg_out);
         return;
     }
     // loop_num>=2: stream via vstus, then vstas flushes st_align remainder
     // at the continuation addr (maxPtr + loop_num*grps_per_dintlv).
-    // Board: stores within a loop may not be ordered w.r.t. one another;
-    // VST_VST forces each iter's vstus to commit before the next iter's.
     vector_align ureg_max;
     for (uint16_t i = 0; i < loop_num; ++i) {
-        uint32_t offset = i * elements_per_dintlv;
-        uint32_t remaining = (total_elem_count > offset) ? (total_elem_count - offset) : 0;
-        if (remaining > elements_per_dintlv)
-            remaining = elements_per_dintlv;
-        AbsReduceMax_b16_DintlvWindow<T, fp16AsBf16ForMax>(srcPtr, offset, remaining, vb16_max);
-        vstus(ureg_max, blks_per_vl, vb16_max, maxPtr + i * grps_per_dintlv);
+        MaskReg preg_vl0 = CreatePredicate<T>(even_count);
+        MaskReg preg_vl1 = CreatePredicate<T>(odd_count);
+        AbsReduceMax_b16_DintlvMask<T, fp16AsBf16ForMax>(
+            srcPtr, (uint32_t)i * elements_per_dintlv, preg_vl0, preg_vl1, vu16_abs_mask, vb16_max);
+        vstus(ureg_max, blks_per_vl, vb16_max, maxPtr + (uint32_t)i * grps_per_dintlv);
     }
-    vstas(ureg_max, maxPtr + loop_num * grps_per_dintlv, 0);
+    vstas(ureg_max, maxPtr + (uint32_t)loop_num * grps_per_dintlv, 0);
 }
 
-// 2D version of AbsReduceMax_b16: iterates row-by-row, respecting a physical row
-// stride (srcCols) distinct from the valid element count per row (validCols).
-// Use when the dynamic valid width differs from the static (padded) tile width so
-// rows are NOT contiguous in UB. Assumes pad columns [validCols, srcCols) of the
-// source tile have been zero-filled (e.g. by ZeroPadSourceTile) so that pad groups
-// produce a zero group-max naturally through vmax/vcgmax.
-//
-// Max buffer layout: per-row stride = srcCols / 32 (groups per row), matching the
-// flattened layout used by the downstream ExtractB8ExponentAndScaling pass.
+// 2D B16 abs-max reduction for padded rows (validCols != srcCols); assumes pad
+// columns are zero-filled. Writes max with per-row stride srcCols / 32.
 template <typename T, bool fp16AsBf16ForMax = true>
 PTO_INTERNAL void AbsReduceMax_b16_ND_2D(
-    __ubuf__ T* srcPtr, __ubuf__ T* maxPtr, unsigned validRows, unsigned validCols, unsigned srcCols)
+    __ubuf__ T* srcPtr, __ubuf__ T* maxPtr, unsigned validRows, unsigned /*validCols*/, unsigned srcCols)
 {
-    RegTensor<T> vb16_max_1;
-    vector_align ureg_max;
-    constexpr uint32_t grp_size = 32;
-    constexpr uint32_t elements_per_vl = CCE_VL / sizeof(T);             // 128
-    constexpr uint32_t elements_per_dintlv = 2 * elements_per_vl;        // 256
-    constexpr uint32_t grps_per_dintlv = elements_per_dintlv / grp_size; // 8 group maxes per DINTLV
-    uint32_t groupsPerRow = srcCols / grp_size;                          // srcCols is always 32-aligned
-    uint16_t loop_num_per_row = CeilDivision(srcCols, elements_per_dintlv);
-    // Max buffer is packed contiguously across rows (row N's maxes sit right after row N-1's).
-    // Stream the stores through a single alignment register with POST_UPDATE so the hardware
-    // tracks its own position; a single vstas at the end drains the residual.
+    constexpr uint32_t kElemsPerDintlv = 2u * (CCE_VL / sizeof(T));
+    constexpr uint32_t kGrpsPerDintlv = kElemsPerDintlv / 32u;
+    uint32_t groupsPerRow = srcCols / 32u;
+    uint16_t fullWindows = static_cast<uint16_t>(groupsPerRow / kGrpsPerDintlv);
+    uint32_t tailGrps = groupsPerRow - (uint32_t)fullWindows * kGrpsPerDintlv;
+    uint16_t tailWindows = static_cast<uint16_t>(CeilDivision(groupsPerRow, kGrpsPerDintlv) - fullWindows);
+    uint32_t tailHalf = tailGrps * 16u;
+    MaskReg pregAll = pset_b16(PAT_ALL);
+    MaskReg pregTail = CreatePredicate<T>(tailHalf);
+    RegTensor<uint16_t> vu16AbsMask;
+    vbr(vu16AbsMask, (uint16_t)0x7FFF);
+
+    RegTensor<T> vb16Max;
+    vector_align uregMax;
     __ubuf__ T* writePtr = maxPtr;
     for (uint16_t row = 0; row < (uint16_t)validRows; ++row) {
-        uint32_t src_row_off = row * srcCols;
-        for (uint16_t i = 0; i < loop_num_per_row; ++i) {
-            // Predicates reflect per-DINTLV-register valid element count, computed
-            // against the padded srcCols (source pad lanes are zero → safe for max).
-            uint32_t col_offset = i * elements_per_dintlv;
-            uint32_t remaining = (srcCols > col_offset) ? (srcCols - col_offset) : 0;
-            if (remaining > elements_per_dintlv)
-                remaining = elements_per_dintlv;
-            AbsReduceMax_b16_DintlvWindow<T, fp16AsBf16ForMax>(srcPtr, src_row_off + col_offset, remaining, vb16_max_1);
-            // Clamp store width to the groups actually present in this row; writing a
-            // full grps_per_dintlv (=8) would overshoot into the next row's max slots
-            // when groupsPerRow < 8 (e.g. srcCols=32 → 1 group/row).
-            uint32_t grps_written_in_row = (uint32_t)i * grps_per_dintlv;
-            uint32_t grps_remaining = (groupsPerRow > grps_written_in_row) ? (groupsPerRow - grps_written_in_row) : 0;
-            uint32_t grps_this_iter = (grps_remaining > grps_per_dintlv) ? grps_per_dintlv : grps_remaining;
-            vstus(ureg_max, grps_this_iter, vb16_max_1, writePtr, POST_UPDATE);
+        __ubuf__ T* srcRow = srcPtr + (uint32_t)row * srcCols;
+        for (uint16_t w = 0; w < fullWindows; ++w) {
+            AbsReduceMax_b16_DintlvMask<T, fp16AsBf16ForMax>(
+                srcRow, (uint32_t)w * kElemsPerDintlv, pregAll, pregAll, vu16AbsMask, vb16Max);
+            vstus(uregMax, kGrpsPerDintlv, vb16Max, writePtr, POST_UPDATE);
+        }
+        for (uint16_t t = 0; t < tailWindows; ++t) {
+            AbsReduceMax_b16_DintlvMask<T, fp16AsBf16ForMax>(
+                srcRow, (uint32_t)fullWindows * kElemsPerDintlv, pregTail, pregTail, vu16AbsMask, vb16Max);
+            vstus(uregMax, tailGrps, vb16Max, writePtr, POST_UPDATE);
         }
     }
-    vstas(ureg_max, writePtr, 0, POST_UPDATE);
-    (void)validCols; // padded source makes validCols implicit; retained for API symmetry
+    vstas(uregMax, writePtr, 0, POST_UPDATE);
 }
 // Constants and registers shared by all fp32 OCP exponent/scaling extraction variants.
 // Call InitF32OcpQuantCtx() inside a __VEC_SCOPE__ before use.
 struct F32OcpQuantCtx {
-    vector_s32 vb32_b8_nan, vb32_f32_nan, vb32_b8_emax, vb32_exp_mask, vb32_mantissa_mask, vb32_exp_max;
-    vector_s32 vb32_recip_min_scale, vb32_zero;
-    vector_bool preg_special, preg_nan, preg_min_scale;
-    static constexpr uint32_t kExpMask = 0x7F800000u;
-    static constexpr uint32_t kMantissaMask = 0x007FFFFFu;
+    vector_s32 vb32_b8_nan, vb32_f32_nan, vb32_b8_emax, vb32_exp_max;
+    vector_bool preg_nan;
+    static constexpr uint32_t kInfBits = 0x7F800000u;
     static constexpr int32_t kExpMax = 0xFE;
     static constexpr uint32_t kF32Nan = 0x7FC00000u;
-    static constexpr uint32_t kRecipMinScale = 0x7F000000u;
     static constexpr int32_t kExpNan = OcpMxFp8E4M3Spec::expNan;
     static constexpr int32_t f32Emax = OcpMxFp8E4M3Spec::f32Emax;
     static constexpr int shr = 23;
@@ -261,35 +233,27 @@ struct F32OcpQuantCtx {
 
 PTO_INTERNAL void InitF32OcpQuantCtx(F32OcpQuantCtx& ctx)
 {
-    vbr(ctx.vb32_exp_mask, ctx.kExpMask);
-    vbr(ctx.vb32_mantissa_mask, ctx.kMantissaMask);
     vbr(ctx.vb32_b8_nan, ctx.kExpNan);
     vbr(ctx.vb32_f32_nan, ctx.kF32Nan);
     vbr(ctx.vb32_exp_max, ctx.kExpMax);
     vbr(ctx.vb32_b8_emax, ctx.f32Emax);
-    vbr(ctx.vb32_recip_min_scale, ctx.kRecipMinScale);
-    vbr(ctx.vb32_zero, 0);
 }
 
 // Compute exponent and scaling from one VL of max data, using a pre-initialised ctx.
-// Outputs: shared_exp written to expPtr (PK4_B32), scaling written to scalingPtr (NORM).
+// Stage 1 vabs clears bit 31 (0x00000000..0x7FFFFFFF), so NaN iff u > 0x7F800000 and
+// exponent floor is vmax(u >> 23, f32Emax) — 8 ops/VL instead of 13.
 PTO_INTERNAL void ComputeF32OcpExpAndScaling(
     F32OcpQuantCtx& ctx, vector_s32& vb32_shared_exp, vector_s32& vb32_scaling, vector_f32& vb32_max, MaskReg& preg_b32,
     __ubuf__ int32_t* maxPtrRaw, uint32_t loadOff)
 {
     vlds((vector_s32&)vb32_max, maxPtrRaw, loadOff, NORM);
-    vector_s32 vb32_exponent, vb32_mantissa;
-    vand((vector_s32&)vb32_exponent, (vector_s32&)vb32_max, ctx.vb32_exp_mask, preg_b32, MODE_ZEROING);
-    vand((vector_s32&)vb32_mantissa, (vector_s32&)vb32_max, ctx.vb32_mantissa_mask, preg_b32, MODE_ZEROING);
-    vshrs((vector_s32&)vb32_exponent, (vector_s32&)vb32_exponent, ctx.shr, preg_b32, MODE_ZEROING);
+    vector_s32 vb32_exponent;
+    vcmps_gt(ctx.preg_nan, (vector_u32&)vb32_max, ctx.kInfBits, preg_b32);
+    vshrs((vector_u32&)vb32_exponent, (vector_u32&)vb32_max, ctx.shr, preg_b32, MODE_ZEROING);
+    vmax(vb32_exponent, vb32_exponent, ctx.vb32_b8_emax, preg_b32, MODE_ZEROING);
     vsub((vector_u32&)vb32_shared_exp, (vector_u32&)vb32_exponent, (vector_u32&)ctx.vb32_b8_emax, preg_b32);
     vsub((vector_s32&)vb32_scaling, (vector_s32&)ctx.vb32_exp_max, (vector_s32&)vb32_shared_exp, preg_b32);
     vshls((vector_u32&)vb32_scaling, (vector_u32&)vb32_scaling, ctx.shr, preg_b32, MODE_ZEROING);
-    vcmps_le(ctx.preg_min_scale, (vector_s32&)vb32_exponent, ctx.f32Emax, preg_b32);
-    vsel(vb32_scaling, ctx.vb32_recip_min_scale, vb32_scaling, ctx.preg_min_scale);
-    vsel(vb32_shared_exp, ctx.vb32_zero, vb32_shared_exp, ctx.preg_min_scale);
-    vcmps_eq(ctx.preg_special, (vector_s32&)vb32_exponent, ctx.kExpNan, preg_b32);
-    vcmps_ne(ctx.preg_nan, (vector_s32&)vb32_mantissa, 0, ctx.preg_special);
     vsel(vb32_scaling, ctx.vb32_f32_nan, vb32_scaling, ctx.preg_nan);
     vsel(vb32_shared_exp, ctx.vb32_b8_nan, vb32_shared_exp, ctx.preg_nan);
 }
@@ -300,10 +264,9 @@ PTO_INTERNAL void ComputeF32OcpExpAndScaling(
 template <typename OcpFormatSpec>
 struct B16OcpQuantCtx {
     RegTensor<uint16_t> vu16_max_exp_value, vu16_scale_bias, vu16_exp_nan;
-    RegTensor<uint16_t> vu16_nan, vu16_exp_mask, vu16_mantissa_mask;
-    vector_bool preg_clamp, preg_special, preg_nan;
+    RegTensor<uint16_t> vu16_nan, vu16_exp_mask;
+    vector_bool preg_nan;
     static constexpr uint16_t kExpMask = 0x7F80;
-    static constexpr uint16_t kMantissaMask = 0x007F;
     static constexpr uint16_t kExpBias = 0x7F00;
     static constexpr uint16_t kMaxExp = OcpFormatSpec::maxExp;
     static constexpr uint16_t kExpNan = OcpFormatSpec::expNan;
@@ -319,36 +282,46 @@ PTO_INTERNAL void InitB16OcpQuantCtx(B16OcpQuantCtx<OcpFormatSpec>& ctx)
     vbr(ctx.vu16_exp_nan, ctx.kExpNan);
     vbr(ctx.vu16_nan, ctx.kB16Nan);
     vbr(ctx.vu16_exp_mask, ctx.kExpMask);
-    vbr(ctx.vu16_mantissa_mask, ctx.kMantissaMask);
 }
 
-// Compute exponent and scaling from one VL of b16 max data, using a pre-initialised ctx.
-// Outputs: shared_exp written to expPtr (PK_B16), scaling written to scalingPtr (NORM_B16).
-template <typename OcpFormatSpec, typename T>
-PTO_INTERNAL void ComputeB16OcpExpAndScalingRegs(
-    B16OcpQuantCtx<OcpFormatSpec>& ctx, __ubuf__ T* maxPtr, uint32_t off, uint32_t rem,
-    RegTensor<uint16_t>& vu16_shared_exp, RegTensor<uint16_t>& vu16_recip_scale, vector_bool& preg_b16)
+// Compute b16 OCP exponent and reciprocal scaling for one VL (unsigned NaN/floor ops).
+// When ConvertFp16Max is true for half, converts the reduced FP16 maxima to BF16 here.
+template <typename OcpFormatSpec, typename T, bool ConvertFp16Max = std::is_same<T, half>::value>
+PTO_INTERNAL void ComputeB16OcpExpAndScalingRegsWithMask(
+    B16OcpQuantCtx<OcpFormatSpec>& ctx, __ubuf__ T* maxPtr, uint32_t off, MaskReg& preg_b16,
+    RegTensor<uint16_t>& vu16_shared_exp, RegTensor<uint16_t>& vu16_recip_scale)
 {
     __ubuf__ uint16_t* maxPtr_u16 = (__ubuf__ uint16_t*)maxPtr;
-    RegTensor<uint16_t> vu16_max_abs, vu16_max_exp, vu16_mantissa;
+    RegTensor<uint16_t> vu16_max_abs, vu16_max_exp;
     RegTensor<uint16_t> vu16_scale_value;
-    preg_b16 = CreatePredicate<T>(rem);
     vlds(vu16_max_abs, maxPtr_u16, off, NORM);
+    if constexpr (ConvertFp16Max && std::is_same<T, half>::value) {
+        Fp16AbsToBf16PreserveSpecial(vu16_max_abs, preg_b16);
+    }
+    vcmps_gt(ctx.preg_nan, vu16_max_abs, ctx.kExpMask, preg_b16);
     vand(vu16_max_exp, vu16_max_abs, ctx.vu16_exp_mask, preg_b16, MODE_ZEROING);
-    vand(vu16_mantissa, vu16_max_abs, ctx.vu16_mantissa_mask, preg_b16, MODE_ZEROING);
-    vcmps_eq(ctx.preg_special, vu16_max_exp, ctx.kExpMask, preg_b16);
-    vcmps_ne(ctx.preg_nan, vu16_mantissa, 0, ctx.preg_special);
-    vcmps_le(ctx.preg_clamp, vu16_max_exp, ctx.kMaxExp, preg_b16);
-    vsel(vu16_max_exp, ctx.vu16_max_exp_value, vu16_max_exp, ctx.preg_clamp);
+    vmax(vu16_max_exp, vu16_max_exp, ctx.vu16_max_exp_value, preg_b16, MODE_ZEROING);
     vsub(vu16_shared_exp, vu16_max_exp, ctx.vu16_max_exp_value, preg_b16, MODE_ZEROING);
     vshrs(vu16_scale_value, vu16_shared_exp, ctx.expShift, preg_b16, MODE_ZEROING);
-    vsel(vu16_scale_value, ctx.vu16_exp_nan, vu16_scale_value, ctx.preg_nan);
     vsub(vu16_recip_scale, ctx.vu16_scale_bias, vu16_shared_exp, preg_b16, MODE_ZEROING);
+    vsel(vu16_scale_value, ctx.vu16_exp_nan, vu16_scale_value, ctx.preg_nan);
     vsel(vu16_recip_scale, ctx.vu16_nan, vu16_recip_scale, ctx.preg_nan);
     vu16_shared_exp = vu16_scale_value;
 }
 
-template <typename OcpFormatSpec, typename T>
+// Compute exponent and scaling from one VL of b16 max data, using a pre-initialised ctx.
+// Outputs: shared_exp written to expPtr (PK_B16), scaling written to scalingPtr (NORM_B16).
+template <typename OcpFormatSpec, typename T, bool ConvertFp16Max = std::is_same<T, half>::value>
+PTO_INTERNAL void ComputeB16OcpExpAndScalingRegs(
+    B16OcpQuantCtx<OcpFormatSpec>& ctx, __ubuf__ T* maxPtr, uint32_t off, uint32_t rem,
+    RegTensor<uint16_t>& vu16_shared_exp, RegTensor<uint16_t>& vu16_recip_scale, vector_bool& preg_b16)
+{
+    preg_b16 = CreatePredicate<T>(rem);
+    ComputeB16OcpExpAndScalingRegsWithMask<OcpFormatSpec, T, ConvertFp16Max>(
+        ctx, maxPtr, off, preg_b16, vu16_shared_exp, vu16_recip_scale);
+}
+
+template <typename OcpFormatSpec, typename T, bool ConvertFp16Max = std::is_same<T, half>::value>
 PTO_INTERNAL void ComputeB16OcpExpAndScaling(
     B16OcpQuantCtx<OcpFormatSpec>& ctx, __ubuf__ T* maxPtr, __ubuf__ uint8_t* expPtr, __ubuf__ T* scalingPtr,
     uint32_t off, uint32_t rem)
@@ -356,16 +329,13 @@ PTO_INTERNAL void ComputeB16OcpExpAndScaling(
     __ubuf__ uint16_t* scalingPtr_u16 = (__ubuf__ uint16_t*)scalingPtr;
     RegTensor<uint16_t> vu16_shared_exp, vu16_recip_scale;
     vector_bool preg_b16;
-    ComputeB16OcpExpAndScalingRegs<OcpFormatSpec, T>(
+    ComputeB16OcpExpAndScalingRegs<OcpFormatSpec, T, ConvertFp16Max>(
         ctx, maxPtr, off, rem, vu16_shared_exp, vu16_recip_scale, preg_b16);
     vsts(vu16_shared_exp, (__ubuf__ uint16_t*)expPtr, off / sizeof(T), PK_B16, preg_b16);
     vsts(vu16_recip_scale, scalingPtr_u16, off, NORM_B16, preg_b16);
 }
 
-// Shared core for fp32 OCP exponent+scaling extraction. Loads one VL from maxPtr
-// at the given element offset, computes shared exponent and reciprocal scaling,
-// and stores exponent (PK4_B32) and scaling (NORM_B32). Used by both the
-// loop-based ExtractB8ExponentAndScaling<float> and the DN-mode VL variant.
+// Single-VL FP32 OCP exponent (PK4_B32) and reciprocal scaling (NORM_B32) extraction.
 PTO_INTERNAL void ExtractF32OcpExponentAndScalingCore(
     __ubuf__ float* maxPtr, __ubuf__ uint8_t* expPtr, __ubuf__ float* scalingPtr, uint32_t off, uint32_t elemCount)
 {
@@ -385,26 +355,28 @@ PTO_INTERNAL void ExtractF32OcpExponentAndScalingCore(
 }
 
 // Shared unrolled scaling store: interleaves scaling with itself and writes two
-// NORM_B32 halves. Used by both OCP and NV unrolled f32 extraction loops.
+// NORM_B32 halves branchlessly using saturating CreatePredicate<float>(scalingRem).
 PTO_INTERNAL void StoreScalingUnrolled(
     __ubuf__ float* scalingPtr, vector_s32& vb32_scaling, uint16_t iter, unsigned elementsPerRepeat,
-    uint32_t scaling_elem_count)
+    uint32_t& scalingRem)
 {
     vector_s32 vb32_scaling_0, vb32_scaling_1;
     vintlv(vb32_scaling_0, vb32_scaling_1, vb32_scaling, vb32_scaling);
-    uint32_t baseOff0 = 2 * iter * elementsPerRepeat;
-    uint32_t baseOff1 = baseOff0 + elementsPerRepeat;
-    uint32_t rem0 = scaling_elem_count > baseOff0 ? scaling_elem_count - baseOff0 : 0;
-    uint32_t rem1 = scaling_elem_count > baseOff1 ? scaling_elem_count - baseOff1 : 0;
-    MaskReg preg_sc0 = CreatePredicate<float>(rem0);
+    MaskReg preg_sc0 = CreatePredicate<float>(scalingRem);
+    MaskReg preg_sc1 = CreatePredicate<float>(scalingRem);
+    uint32_t off = (uint32_t)2 * iter * elementsPerRepeat;
+    vsts((vector_s32&)vb32_scaling_0, (__ubuf__ int32_t*)scalingPtr, off, NORM_B32, preg_sc0);
+    vsts((vector_s32&)vb32_scaling_1, (__ubuf__ int32_t*)scalingPtr, off + elementsPerRepeat, NORM_B32, preg_sc1);
+}
+
+// StoreScalingFull for a complete VL: single 2-source self-INTLV_B32 store duplicates
+// every 32-bit scale word on the LSU with zero SLIDE ops (replaces vintlv + 2x NORM_B32).
+PTO_INTERNAL void StoreScalingFull(
+    __ubuf__ float* scalingPtr, vector_s32& vb32_scaling, uint16_t iter, unsigned elementsPerRepeat, MaskReg& preg_all)
+{
     vsts(
-        (vector_s32&)vb32_scaling_0, ((__ubuf__ int32_t*)scalingPtr), 2 * iter * elementsPerRepeat, NORM_B32, preg_sc0);
-    if (rem1 > 0) {
-        MaskReg preg_sc1 = CreatePredicate<float>(rem1);
-        vsts(
-            (vector_s32&)vb32_scaling_1, ((__ubuf__ int32_t*)scalingPtr + 64), 2 * iter * elementsPerRepeat, NORM_B32,
-            preg_sc1);
-    }
+        (vector_u32&)vb32_scaling, (vector_u32&)vb32_scaling, (__ubuf__ uint32_t*)scalingPtr,
+        (uint32_t)2 * iter * elementsPerRepeat, INTLV_B32, preg_all);
 }
 
 // Unrolled variant: interleaves scaling stores for higher throughput.
@@ -414,16 +386,26 @@ PTO_INTERNAL void ExtractB8ExponentAndScalingUnrolled(
 {
     F32OcpQuantCtx ctx;
     InitF32OcpQuantCtx(ctx);
-    uint32_t total_count = total_elements_count;
-    uint32_t scaling_elem_count = total_elements_count * 2;
     vector_f32 vb32_max;
     vector_s32 vb32_shared_exp, vb32_scaling;
-    for (uint16_t i = 0; i < (uint16_t)exp_max_loop_count; ++i) {
+    MaskReg preg_all = pset_b32(PAT_ALL);
+    uint16_t completeLoops = static_cast<uint16_t>(total_elements_count / elementsPerRepeat);
+    uint16_t tailLoops = static_cast<uint16_t>(exp_max_loop_count - completeLoops);
+    for (uint16_t i = 0; i < completeLoops; ++i) {
+        ComputeF32OcpExpAndScaling(
+            ctx, vb32_shared_exp, vb32_scaling, vb32_max, preg_all, (__ubuf__ int32_t*)maxPtr, i * elementsPerRepeat);
+        vsts((vector_s32&)vb32_shared_exp, ((__ubuf__ int32_t*)expPtr), i * elementsPerRepeat / 4, PK4_B32, preg_all);
+        StoreScalingFull(scalingPtr, vb32_scaling, i, elementsPerRepeat, preg_all);
+    }
+    uint32_t total_count = total_elements_count - (uint32_t)completeLoops * elementsPerRepeat;
+    uint32_t scaling_rem = total_count * 2u;
+    for (uint16_t t = 0; t < tailLoops; ++t) {
+        uint16_t i = static_cast<uint16_t>(completeLoops + t);
         MaskReg preg_b32 = CreatePredicate<float>(total_count);
         ComputeF32OcpExpAndScaling(
             ctx, vb32_shared_exp, vb32_scaling, vb32_max, preg_b32, (__ubuf__ int32_t*)maxPtr, i * elementsPerRepeat);
         vsts((vector_s32&)vb32_shared_exp, ((__ubuf__ int32_t*)expPtr), i * elementsPerRepeat / 4, PK4_B32, preg_b32);
-        StoreScalingUnrolled(scalingPtr, vb32_scaling, i, elementsPerRepeat, scaling_elem_count);
+        StoreScalingUnrolled(scalingPtr, vb32_scaling, i, elementsPerRepeat, scaling_rem);
     }
 }
 
@@ -438,18 +420,26 @@ PTO_INTERNAL void ExtractB8ExponentAndScaling(
         ExtractB8ExponentAndScalingUnrolled(
             maxPtr, expPtr, scalingPtr, exp_max_loop_count, total_elements_count, elementsPerRepeat);
     } else {
+        static constexpr auto distValue =
+            std::integral_constant<::DistVST, static_cast<::DistVST>(GetDistVst<float, DistVST::DIST_NORM>())>();
+        F32OcpQuantCtx ctx;
+        InitF32OcpQuantCtx(ctx);
+        vector_f32 vb32_max;
+        vector_s32 vb32_shared_exp, vb32_scaling;
+        uint32_t remCount = total_elements_count;
         for (uint16_t i = 0; i < (uint16_t)exp_max_loop_count; ++i) {
-            ExtractF32OcpExponentAndScalingCore(
-                maxPtr, expPtr, scalingPtr, i * elementsPerRepeat, total_elements_count);
+            uint32_t off = (uint32_t)i * elementsPerRepeat;
+            MaskReg preg_b32 = CreatePredicate<float>(remCount);
+            ComputeF32OcpExpAndScaling(
+                ctx, vb32_shared_exp, vb32_scaling, vb32_max, preg_b32, (__ubuf__ int32_t*)maxPtr, off);
+            vsts((vector_s32&)vb32_shared_exp, ((__ubuf__ int32_t*)expPtr), off / 4, PK4_B32, preg_b32);
+            vsts((vector_s32&)vb32_scaling, ((__ubuf__ int32_t*)scalingPtr), off, distValue, preg_b32);
         }
     }
 }
 
-// NVIDIA MX scale algorithm:
-// shared_exp = ceil(log2(max_abs * descaleMultiplier)) + fp32_bias, with exact-power cases kept
-// unrounded. The stored reciprocal scale remains 2^(254 - shared_exp).
-// Constants and registers shared by all fp32 NV exponent/scaling extraction variants.
-// Call InitF32NvQuantCtx() inside a __VEC_SCOPE__ before use.
+// NV MX scale context for FP32: shared_exp = ceil(log2(max_abs * descaleMultiplier)) + bias,
+// reciprocal scale = 2^(254 - shared_exp). Call InitF32NvQuantCtx() before use.
 template <typename NvFormatSpec>
 struct F32NvQuantCtx {
     vector_s32 vb32_exp_mask, vb32_mantissa_mask, vb32_exp_max, vb32_exp_nan;
@@ -548,20 +538,38 @@ PTO_INTERNAL void ExtractNVExponentAndScalingF32(
         std::integral_constant<::DistVST, static_cast<::DistVST>(GetDistVst<float, DistVST::DIST_NORM>())>();
     F32NvQuantCtx<NvFormatSpec> ctx;
     InitF32NvQuantCtx(ctx);
-    uint32_t total_count = total_elements_count;
-    uint32_t scaling_elem_count = total_elements_count * 2;
     vector_f32 vb32_max;
     vector_s32 vb32_shared_exp, vb32_scaling;
-    for (uint16_t i = 0; i < (uint16_t)exp_max_loop_count; ++i) {
+    if constexpr (!unroll) {
+        uint32_t remCount = total_elements_count;
+        for (uint16_t i = 0; i < (uint16_t)exp_max_loop_count; ++i) {
+            uint32_t off = (uint32_t)i * elementsPerRepeat;
+            vector_bool preg_b32 = CreatePredicate<float>(remCount);
+            ComputeF32NvExpAndScaling<NvFormatSpec>(
+                ctx, vb32_shared_exp, vb32_scaling, vb32_max, preg_b32, (__ubuf__ int32_t*)maxPtr, off);
+            vsts((vector_s32&)vb32_shared_exp, ((__ubuf__ int32_t*)expPtr), off / 4, PK4_B32, preg_b32);
+            vsts(vb32_scaling, ((__ubuf__ int32_t*)scalingPtr), off, distValue, preg_b32);
+        }
+        return;
+    }
+    MaskReg preg_all = pset_b32(PAT_ALL);
+    uint16_t completeLoops = static_cast<uint16_t>(total_elements_count / elementsPerRepeat);
+    uint16_t tailLoops = static_cast<uint16_t>(exp_max_loop_count - completeLoops);
+    for (uint16_t i = 0; i < completeLoops; ++i) {
+        ComputeF32NvExpAndScaling<NvFormatSpec>(
+            ctx, vb32_shared_exp, vb32_scaling, vb32_max, preg_all, (__ubuf__ int32_t*)maxPtr, i * elementsPerRepeat);
+        vsts((vector_s32&)vb32_shared_exp, ((__ubuf__ int32_t*)expPtr), i * elementsPerRepeat / 4, PK4_B32, preg_all);
+        StoreScalingFull(scalingPtr, vb32_scaling, i, elementsPerRepeat, preg_all);
+    }
+    uint32_t total_count = total_elements_count - (uint32_t)completeLoops * elementsPerRepeat;
+    uint32_t scaling_rem = total_count * 2u;
+    for (uint16_t t = 0; t < tailLoops; ++t) {
+        uint16_t i = static_cast<uint16_t>(completeLoops + t);
         vector_bool preg_b32 = CreatePredicate<float>(total_count);
         ComputeF32NvExpAndScaling<NvFormatSpec>(
             ctx, vb32_shared_exp, vb32_scaling, vb32_max, preg_b32, (__ubuf__ int32_t*)maxPtr, i * elementsPerRepeat);
         vsts((vector_s32&)vb32_shared_exp, ((__ubuf__ int32_t*)expPtr), i * elementsPerRepeat / 4, PK4_B32, preg_b32);
-        if constexpr (unroll) {
-            StoreScalingUnrolled(scalingPtr, vb32_scaling, i, elementsPerRepeat, scaling_elem_count);
-        } else {
-            vsts(vb32_scaling, ((__ubuf__ int32_t*)scalingPtr), i * elementsPerRepeat, distValue, preg_b32);
-        }
+        StoreScalingUnrolled(scalingPtr, vb32_scaling, i, elementsPerRepeat, scaling_rem);
     }
 }
 
@@ -585,7 +593,7 @@ PTO_INTERNAL void ExtractMxOcpExponentAndScalingVL(
     ComputeB16OcpExpAndScaling<OcpFormatSpec, T>(ctx, maxPtr, expPtr, scalingPtr, off, rem);
 }
 
-template <typename T, typename OcpFormatSpec>
+template <typename T, typename OcpFormatSpec, bool ConvertFp16Max = std::is_same<T, half>::value>
 PTO_INTERNAL void ExtractMxOcpExponentAndScaling(
     __ubuf__ T* maxPtr, __ubuf__ uint8_t* expPtr, __ubuf__ T* scalingPtr, unsigned exp_max_loop_count,
     unsigned total_elements_count)
@@ -593,12 +601,22 @@ PTO_INTERNAL void ExtractMxOcpExponentAndScaling(
     constexpr uint32_t elementsPerVL = CCE_VL / sizeof(T);
     B16OcpQuantCtx<OcpFormatSpec> ctx;
     InitB16OcpQuantCtx(ctx);
-    for (uint16_t i = 0; i < (uint16_t)exp_max_loop_count; ++i) {
-        uint32_t off = i * elementsPerVL;
-        uint32_t rem = (total_elements_count > off) ? (total_elements_count - off) : 0;
-        if (rem > elementsPerVL)
-            rem = elementsPerVL;
-        ComputeB16OcpExpAndScaling<OcpFormatSpec, T>(ctx, maxPtr, expPtr, scalingPtr, off, rem);
+    uint16_t completeLoops = static_cast<uint16_t>(total_elements_count / elementsPerVL);
+    MaskReg preg_all = pset_b16(PAT_ALL);
+    __ubuf__ uint16_t* scalingPtr_u16 = (__ubuf__ uint16_t*)scalingPtr;
+    for (uint16_t i = 0; i < completeLoops; ++i) {
+        uint32_t off = (uint32_t)i * elementsPerVL;
+        RegTensor<uint16_t> vu16_shared_exp, vu16_recip_scale;
+        ComputeB16OcpExpAndScalingRegsWithMask<OcpFormatSpec, T, ConvertFp16Max>(
+            ctx, maxPtr, off, preg_all, vu16_shared_exp, vu16_recip_scale);
+        vsts(vu16_shared_exp, (__ubuf__ uint16_t*)expPtr, off / sizeof(T), PK_B16, preg_all);
+        vsts(vu16_recip_scale, scalingPtr_u16, off, NORM_B16, preg_all);
+    }
+    uint16_t tailLoops = static_cast<uint16_t>(exp_max_loop_count - completeLoops);
+    uint32_t rem = total_elements_count - (uint32_t)completeLoops * elementsPerVL;
+    for (uint16_t t = 0; t < tailLoops; ++t) {
+        uint32_t off = (uint32_t)(completeLoops + t) * elementsPerVL;
+        ComputeB16OcpExpAndScaling<OcpFormatSpec, T, ConvertFp16Max>(ctx, maxPtr, expPtr, scalingPtr, off, rem);
     }
 }
 
@@ -645,11 +663,8 @@ PTO_INTERNAL void ExtractB8ExponentAndScaling(
     ExtractMxOcpExponentAndScaling<T, OcpMxFp8E4M3Spec>(
         maxPtr, expPtr, scalingPtr, exp_max_loop_count, total_elements_count);
 }
-// NVIDIA MX scale algorithm for b16 source:
-//   shared_exp = ceil(log2(max_abs * descaleMultiplier))
-//   scaling    = (0xFE - shared_exp) << 7  (BF16 reciprocal scale bits)
-// Constants and registers shared by all b16 NV exponent/scaling extraction variants.
-// Call InitB16NvQuantCtx() inside a __VEC_SCOPE__ before use.
+// NV MX scale context for B16: shared_exp = ceil(log2(max_abs * descaleMultiplier)),
+// BF16 reciprocal scale = (0xFE - shared_exp) << 7. Call InitB16NvQuantCtx() before use.
 template <typename NvFormatSpec>
 struct B16NvQuantCtx {
     vector_s32 vb32_exp_mask, vb32_mantissa_mask, vb32_exp_max, vb32_exp_nan;
@@ -693,14 +708,10 @@ PTO_INTERNAL void RoundUpB16NvSharedExponent(
 // Loads b16 (UNPK_B16), upcasts to f32, applies descale, computes shared_exp with
 // ceiling rounding, then stores exp (PK4_B32) and scaling (PK_B32, lower 16 bits).
 template <typename NvFormatSpec, typename T>
-PTO_INTERNAL void ComputeB16NvExpAndScalingRegs(
-    B16NvQuantCtx<NvFormatSpec>& ctx, __ubuf__ T* maxPtr, uint32_t off, uint32_t rem, vector_s32& vb32_shared_exp,
-    vector_s32& vb32_bf16_scale_bits, MaskReg& preg_b32, B16NvPredicateScratch& scratch)
+PTO_INTERNAL void ComputeB16NvExpAndScalingRegsWithMask(
+    B16NvQuantCtx<NvFormatSpec>& ctx, __ubuf__ T* maxPtr, uint32_t off, MaskReg& preg_b16, MaskReg& preg_b32,
+    vector_s32& vb32_shared_exp, vector_s32& vb32_bf16_scale_bits, B16NvPredicateScratch& scratch)
 {
-    uint32_t chunkCountB16 = rem * 2;
-    uint32_t chunkCountB32 = rem;
-    MaskReg preg_b16 = CreatePredicate<T>(chunkCountB16);
-    preg_b32 = CreatePredicate<float>(chunkCountB32);
     RegTensor<T> vb16_max;
     vector_f32 vb32_max;
     vector_s32 vb32_exponent, vb32_mantissa;
@@ -720,6 +731,19 @@ PTO_INTERNAL void ComputeB16NvExpAndScalingRegs(
     vcmps_gt(scratch.preg0, (vector_s32&)vb32_max, 0x7F800000, preg_b32);
     vsel(vb32_bf16_scale_bits, ctx.vb32_special_scale, vb32_bf16_scale_bits, scratch.preg0);
     vsel(vb32_shared_exp, ctx.vb32_exp_nan, vb32_shared_exp, scratch.preg0);
+}
+
+template <typename NvFormatSpec, typename T>
+PTO_INTERNAL void ComputeB16NvExpAndScalingRegs(
+    B16NvQuantCtx<NvFormatSpec>& ctx, __ubuf__ T* maxPtr, uint32_t off, uint32_t rem, vector_s32& vb32_shared_exp,
+    vector_s32& vb32_bf16_scale_bits, MaskReg& preg_b32, B16NvPredicateScratch& scratch)
+{
+    uint32_t chunkCountB16 = rem * 2;
+    uint32_t chunkCountB32 = rem;
+    MaskReg preg_b16 = CreatePredicate<T>(chunkCountB16);
+    preg_b32 = CreatePredicate<float>(chunkCountB32);
+    ComputeB16NvExpAndScalingRegsWithMask<NvFormatSpec, T>(
+        ctx, maxPtr, off, preg_b16, preg_b32, vb32_shared_exp, vb32_bf16_scale_bits, scratch);
 }
 
 template <typename NvFormatSpec, typename T>
@@ -753,13 +777,24 @@ PTO_INTERNAL void ExtractNVExponentAndScalingB16(
     B16NvQuantCtx<NvFormatSpec> ctx;
     InitB16NvQuantCtx(ctx);
     constexpr uint32_t elementsPerChunk = CCE_VL / sizeof(float);
+    uint16_t completeChunks = static_cast<uint16_t>(total_elements_count / elementsPerChunk);
     uint16_t loopCount = CeilDivision(total_elements_count, elementsPerChunk);
-    for (uint16_t i = 0; i < loopCount; ++i) {
-        uint32_t off = i * elementsPerChunk;
-        uint32_t rem = (total_elements_count > off) ? (total_elements_count - off) : 0;
-        if (rem > elementsPerChunk)
-            rem = elementsPerChunk;
-        ComputeB16NvExpAndScaling<NvFormatSpec, T>(ctx, maxPtr, expPtr, scalingPtr, off, rem);
+    MaskReg preg_b16_all = pset_b16(PAT_ALL);
+    MaskReg preg_b32_all = pset_b32(PAT_ALL);
+    B16NvPredicateScratch scratch;
+    for (uint16_t i = 0; i < completeChunks; ++i) {
+        uint32_t off = (uint32_t)i * elementsPerChunk;
+        vector_s32 vb32_shared_exp, vb32_bf16_scale_bits;
+        ComputeB16NvExpAndScalingRegsWithMask<NvFormatSpec, T>(
+            ctx, maxPtr, off, preg_b16_all, preg_b32_all, vb32_shared_exp, vb32_bf16_scale_bits, scratch);
+        vsts(vb32_shared_exp, ((__ubuf__ int32_t*)expPtr), off / 4, PK4_B32, preg_b32_all);
+        vsts((vector_u16&)vb32_bf16_scale_bits, (__ubuf__ uint16_t*)scalingPtr, off, PK_B32, preg_b32_all);
+    }
+    uint16_t tailChunks = static_cast<uint16_t>(loopCount - completeChunks);
+    uint32_t tailOff = (uint32_t)completeChunks * elementsPerChunk;
+    uint32_t tailRem = total_elements_count - tailOff;
+    for (uint16_t t = 0; t < tailChunks; ++t) {
+        ComputeB16NvExpAndScaling<NvFormatSpec, T>(ctx, maxPtr, expPtr, scalingPtr, tailOff, tailRem);
     }
 }
 
@@ -769,13 +804,6 @@ PTO_INTERNAL void ExtractB8ExponentAndScalingNV(
     unsigned total_elements_count)
 {
     ExtractNVExponentAndScalingB16<T, NvMxFp8E4M3Spec>(maxPtr, expPtr, scalingPtr, total_elements_count);
-}
-
-template <typename T>
-PTO_INTERNAL void ExtractE2M1ExponentAndScalingVL(
-    __ubuf__ T* maxPtr, __ubuf__ uint8_t* expPtr, __ubuf__ T* scalingPtr, uint32_t off, uint32_t rem)
-{
-    ExtractMxOcpExponentAndScalingVL<T, OcpMxFp4E2M1Spec>(maxPtr, expPtr, scalingPtr, off, rem);
 }
 
 template <typename T>
@@ -795,36 +823,64 @@ PTO_INTERNAL void ExtractE2M1ExponentAndScalingNV(
     ExtractNVExponentAndScalingB16<T, NvMxFp4E2M1Spec>(maxPtr, expPtr, scalingPtr, total_elements_count);
 }
 
-// 2D variant of ExtractB8ExponentAndScaling for the padded (validCols != srcCols) path.
-// Iterates per row, processing only the groups backing valid columns. Max, exp and
-// scaling buffers share a packed per-row layout (row r's first group at row * groupsPerRow).
-// Only safe when groupsPerRow * sizeof(T) is a multiple of 32 B (i.e. srcCols >= 512 for
-// B16) so that each per-row NORM load/store address is 32-byte aligned. Callers must
-// gate on that condition.
+template <typename T>
+PTO_INTERNAL void StoreB16OcpExpAndScalingWithMask(
+    B16OcpQuantCtx<OcpMxFp8E4M3Spec>& ctx, __ubuf__ T* maxPtr, __ubuf__ uint8_t* expPtr, __ubuf__ T* scalingPtr,
+    uint32_t off, MaskReg& preg)
+{
+    RegTensor<uint16_t> vu16_shared_exp, vu16_recip_scale;
+    ComputeB16OcpExpAndScalingRegsWithMask<OcpMxFp8E4M3Spec, T>(
+        ctx, maxPtr, off, preg, vu16_shared_exp, vu16_recip_scale);
+    vsts(vu16_shared_exp, (__ubuf__ uint16_t*)expPtr, off / sizeof(T), PK_B16, preg);
+    vsts(vu16_recip_scale, (__ubuf__ uint16_t*)scalingPtr, off, NORM_B16, preg);
+}
+
+// 2D OCP B16 exponent/scaling extraction for padded rows (validCols != srcCols).
+// Callers gate on srcCols % 512 == 0 so per-row addresses stay 32 B aligned.
 template <typename T>
 PTO_INTERNAL void ExtractB8ExponentAndScaling_2D(
     __ubuf__ T* maxPtr, __ubuf__ uint8_t* expPtr, __ubuf__ T* scalingPtr, unsigned validRows, unsigned validCols,
     unsigned srcCols)
 {
-    constexpr uint32_t elementsPerVL = CCE_VL / sizeof(T); // 128 group-maxes per VL
-
-    uint32_t groupsPerRow = srcCols / 32; // srcCols is 32-aligned
+    constexpr uint32_t elementsPerVL = CCE_VL / sizeof(T);
+    B16OcpQuantCtx<OcpMxFp8E4M3Spec> ctx;
+    InitB16OcpQuantCtx(ctx);
+    uint32_t groupsPerRow = srcCols / 32u;
     uint32_t validGroupsPerRow = CeilDivision((uint32_t)validCols, 32u);
-    uint16_t loopsPerRow = CeilDivision(validGroupsPerRow, elementsPerVL);
-    // The exponent row is groupsPerRow bytes: below 32 B (srcCols == 512) whole rows are
-    // extracted per pass, so the packed exponent store stays 32-byte aligned.
-    const uint32_t rowsPerPass = groupsPerRow < 32u ? 32u / groupsPerRow : 1u;
-    for (uint16_t row = 0; row < (uint16_t)validRows; row += rowsPerPass) {
-        uint32_t rowOff = row * groupsPerRow; // group-indexed offset into packed buffers
-        uint32_t passRows = (validRows - row) < rowsPerPass ? (validRows - row) : rowsPerPass;
-        uint32_t groupsInPass = passRows > 1u ? passRows * groupsPerRow : validGroupsPerRow;
-        for (uint16_t i = 0; i < loopsPerRow; ++i) {
-            uint32_t off = i * elementsPerVL;
-            uint32_t rem = (groupsInPass > off) ? (groupsInPass - off) : 0;
-            if (rem > elementsPerVL)
-                rem = elementsPerVL;
-            ExtractB8ExponentAndScalingVL<OcpF8E4M3Alg, T>(
-                maxPtr + rowOff, expPtr + rowOff, scalingPtr + rowOff, off, rem);
+    if (groupsPerRow < 32u) {
+        // srcCols == 512 -> groupsPerRow == 16; pair 2 rows (32 B exp) per store for 32 B alignment.
+        uint16_t fullPairs = static_cast<uint16_t>(validRows / 2u);
+        uint16_t oddRows = static_cast<uint16_t>(validRows & 1u);
+        MaskReg pregPair = pset_b16(PAT_VL32);
+        uint32_t tailCnt = validGroupsPerRow;
+        MaskReg pregTail = CreatePredicate<T>(tailCnt);
+        for (uint16_t p = 0; p < fullPairs; ++p) {
+            uint32_t rowOff = (uint32_t)p * 32u;
+            StoreB16OcpExpAndScalingWithMask<T>(
+                ctx, maxPtr + rowOff, expPtr + rowOff, scalingPtr + rowOff, 0u, pregPair);
+        }
+        uint32_t lastOff = (uint32_t)fullPairs * 32u;
+        for (uint16_t t = 0; t < oddRows; ++t) {
+            StoreB16OcpExpAndScalingWithMask<T>(
+                ctx, maxPtr + lastOff, expPtr + lastOff, scalingPtr + lastOff, 0u, pregTail);
+        }
+        return;
+    }
+    uint16_t fullVls = static_cast<uint16_t>(validGroupsPerRow / elementsPerVL);
+    uint16_t tailVls = static_cast<uint16_t>(CeilDivision(validGroupsPerRow, elementsPerVL) - fullVls);
+    uint32_t tailCnt = validGroupsPerRow - (uint32_t)fullVls * elementsPerVL;
+    MaskReg pregAll = pset_b16(PAT_ALL);
+    MaskReg pregTail = CreatePredicate<T>(tailCnt);
+    for (uint16_t row = 0; row < (uint16_t)validRows; ++row) {
+        uint32_t rowOff = (uint32_t)row * groupsPerRow;
+        for (uint16_t v = 0; v < fullVls; ++v) {
+            StoreB16OcpExpAndScalingWithMask<T>(
+                ctx, maxPtr + rowOff, expPtr + rowOff, scalingPtr + rowOff, (uint32_t)v * elementsPerVL, pregAll);
+        }
+        for (uint16_t t = 0; t < tailVls; ++t) {
+            StoreB16OcpExpAndScalingWithMask<T>(
+                ctx, maxPtr + rowOff, expPtr + rowOff, scalingPtr + rowOff, (uint32_t)fullVls * elementsPerVL,
+                pregTail);
         }
     }
 }
@@ -873,9 +929,208 @@ PTO_INTERNAL void CalcQuantizedFP8Values_Unroll2(
     }
 }
 
-// B16 (BF16/FP16) -> FP8. 2 VLs per iter (one DINTLV_B16 load). Ceil-div on
-// iter count so a partial final window is still covered; per-window predicates
-// clamp to the exact remaining element count.
+// Extract OCP B16 exponents and split-doubled BF16 scales across scalingPtr (first half)
+// and maxPtr (second half, behind read cursor). Requires numGroups % 256 == 0.
+template <typename OcpFormatSpec>
+PTO_INTERNAL void ExtractMxOcpExponentAndSplitDoubledScaling(
+    __ubuf__ bfloat16_t* maxPtr, __ubuf__ uint8_t* expPtr, __ubuf__ bfloat16_t* scalingPtr, uint32_t numGroups)
+{
+    constexpr uint32_t elementsPerVL = CCE_VL / sizeof(bfloat16_t); // 128
+    uint16_t totalVls = static_cast<uint16_t>(numGroups / elementsPerVL);
+    uint16_t halfVls = static_cast<uint16_t>(totalVls / 2u);
+    B16OcpQuantCtx<OcpFormatSpec> ctx;
+    InitB16OcpQuantCtx(ctx);
+    MaskReg preg_all = pset_b16(PAT_ALL);
+    // Peel i=0 so Loop 1 has trip count (halfVls - 1) != Loop 2's (halfVls), preventing
+    // BiSheng's LoopFusion pass from fusing Loop 1 and Loop 2 across the WAR on maxPtr.
+    {
+        RegTensor<uint16_t> vu16_shared_exp, vu16_recip_scale;
+        ComputeB16OcpExpAndScalingRegsWithMask<OcpFormatSpec, bfloat16_t, false>(
+            ctx, maxPtr, 0u, preg_all, vu16_shared_exp, vu16_recip_scale);
+        vsts(vu16_shared_exp, (__ubuf__ uint16_t*)expPtr, 0u, PK_B16, preg_all);
+        vsts(vu16_recip_scale, vu16_recip_scale, (__ubuf__ uint16_t*)scalingPtr, 0u, INTLV_B16, preg_all);
+    }
+    uint16_t remFirstHalf = static_cast<uint16_t>(halfVls - 1u);
+    for (uint16_t i = 0; i < remFirstHalf; ++i) {
+        uint32_t idx = (uint32_t)i + 1u;
+        uint32_t off = idx * elementsPerVL;
+        RegTensor<uint16_t> vu16_shared_exp, vu16_recip_scale;
+        ComputeB16OcpExpAndScalingRegsWithMask<OcpFormatSpec, bfloat16_t, false>(
+            ctx, maxPtr, off, preg_all, vu16_shared_exp, vu16_recip_scale);
+        vsts(vu16_shared_exp, (__ubuf__ uint16_t*)expPtr, off / sizeof(bfloat16_t), PK_B16, preg_all);
+        vsts(
+            vu16_recip_scale, vu16_recip_scale, (__ubuf__ uint16_t*)scalingPtr, idx * 2u * elementsPerVL, INTLV_B16,
+            preg_all);
+    }
+    mem_bar(VLD_VST);
+    for (uint16_t k = 0; k < halfVls; ++k) {
+        uint32_t off = (uint32_t)(halfVls + k) * elementsPerVL;
+        RegTensor<uint16_t> vu16_shared_exp, vu16_recip_scale;
+        ComputeB16OcpExpAndScalingRegsWithMask<OcpFormatSpec, bfloat16_t, false>(
+            ctx, maxPtr, off, preg_all, vu16_shared_exp, vu16_recip_scale);
+        vsts(vu16_shared_exp, (__ubuf__ uint16_t*)expPtr, off / sizeof(bfloat16_t), PK_B16, preg_all);
+        vsts(
+            vu16_recip_scale, vu16_recip_scale, (__ubuf__ uint16_t*)maxPtr, (uint32_t)k * 2u * elementsPerVL, INTLV_B16,
+            preg_all);
+    }
+}
+
+// NV twin of ExtractMxOcpExponentAndSplitDoubledScaling: doubles each BF16 scale in
+// register via vshls(16)+vor and writes one NORM_B32 per 64 groups across scalingPtr
+// (first half) and maxPtr (second half). Requires numGroups % 128 == 0 (>= 128).
+template <typename NvFormatSpec>
+PTO_INTERNAL void ExtractMxNvExponentAndSplitDoubledScaling(
+    __ubuf__ bfloat16_t* maxPtr, __ubuf__ uint8_t* expPtr, __ubuf__ bfloat16_t* scalingPtr, uint32_t numGroups)
+{
+    constexpr uint32_t elementsPerChunk = CCE_VL / sizeof(float); // 64
+    uint16_t totalChunks = static_cast<uint16_t>(numGroups / elementsPerChunk);
+    uint16_t halfChunks = static_cast<uint16_t>(totalChunks / 2u);
+    B16NvQuantCtx<NvFormatSpec> ctx;
+    InitB16NvQuantCtx(ctx);
+    MaskReg preg_b16_all = pset_b16(PAT_ALL);
+    MaskReg preg_b32_all = pset_b32(PAT_ALL);
+    B16NvPredicateScratch scratch;
+    // Peel i=0 so Loop 1 has trip count (halfChunks - 1) != Loop 2's (halfChunks), preventing
+    // BiSheng's LoopFusion pass from fusing Loop 1 and Loop 2 across the WAR on maxPtr.
+    {
+        vector_s32 vb32_shared_exp, vb32_bf16_scale_bits;
+        vector_u32 vu32_hi, vu32_dup;
+        ComputeB16NvExpAndScalingRegsWithMask<NvFormatSpec, bfloat16_t>(
+            ctx, maxPtr, 0u, preg_b16_all, preg_b32_all, vb32_shared_exp, vb32_bf16_scale_bits, scratch);
+        vshls(vu32_hi, (vector_u32&)vb32_bf16_scale_bits, 16, preg_b32_all, MODE_ZEROING);
+        vor(vu32_dup, (vector_u32&)vb32_bf16_scale_bits, vu32_hi, preg_b32_all, MODE_ZEROING);
+        vsts(vb32_shared_exp, ((__ubuf__ int32_t*)expPtr), 0u, PK4_B32, preg_b32_all);
+        vsts((vector_bf16&)vu32_dup, scalingPtr, 0u, NORM_B16, preg_b16_all);
+    }
+    uint16_t remFirstHalf = static_cast<uint16_t>(halfChunks - 1u);
+    for (uint16_t i = 0; i < remFirstHalf; ++i) {
+        uint32_t idx = (uint32_t)i + 1u;
+        uint32_t off = idx * elementsPerChunk;
+        vector_s32 vb32_shared_exp, vb32_bf16_scale_bits;
+        vector_u32 vu32_hi, vu32_dup;
+        ComputeB16NvExpAndScalingRegsWithMask<NvFormatSpec, bfloat16_t>(
+            ctx, maxPtr, off, preg_b16_all, preg_b32_all, vb32_shared_exp, vb32_bf16_scale_bits, scratch);
+        vshls(vu32_hi, (vector_u32&)vb32_bf16_scale_bits, 16, preg_b32_all, MODE_ZEROING);
+        vor(vu32_dup, (vector_u32&)vb32_bf16_scale_bits, vu32_hi, preg_b32_all, MODE_ZEROING);
+        vsts(vb32_shared_exp, ((__ubuf__ int32_t*)expPtr), off / 4, PK4_B32, preg_b32_all);
+        vsts((vector_bf16&)vu32_dup, scalingPtr, idx * 2u * elementsPerChunk, NORM_B16, preg_b16_all);
+    }
+    mem_bar(VLD_VST);
+    for (uint16_t k = 0; k < halfChunks; ++k) {
+        uint32_t off = (uint32_t)(halfChunks + k) * elementsPerChunk;
+        vector_s32 vb32_shared_exp, vb32_bf16_scale_bits;
+        vector_u32 vu32_hi, vu32_dup;
+        ComputeB16NvExpAndScalingRegsWithMask<NvFormatSpec, bfloat16_t>(
+            ctx, maxPtr, off, preg_b16_all, preg_b32_all, vb32_shared_exp, vb32_bf16_scale_bits, scratch);
+        vshls(vu32_hi, (vector_u32&)vb32_bf16_scale_bits, 16, preg_b32_all, MODE_ZEROING);
+        vor(vu32_dup, (vector_u32&)vb32_bf16_scale_bits, vu32_hi, preg_b32_all, MODE_ZEROING);
+        vsts(vb32_shared_exp, ((__ubuf__ int32_t*)expPtr), off / 4, PK4_B32, preg_b32_all);
+        vsts((vector_bf16&)vu32_dup, maxPtr, (uint32_t)k * 2u * elementsPerChunk, NORM_B16, preg_b16_all);
+    }
+}
+
+// 12-ALU-op PK_B32 pair leaf for contiguous BF16 -> MXFP8 windows reading doubled scales
+// (2 copies per group -> 32 lanes per scale via E2B_B16). Saves 1 vor + dependency tree
+// vs DINTLV_B16 + P0..P3 + 3 vor + NORM_B8.
+PTO_INTERNAL void CalcQuantizedFP8Values_Bf16_PairLeafRange(
+    __ubuf__ bfloat16_t* srcPtr, __ubuf__ bfloat16_t* dupScalePtr, __ubuf__ uint8_t* dstPtr, uint16_t numWindows)
+{
+    constexpr uint32_t kElemsPerVL = CCE_VL / sizeof(bfloat16_t); // 128
+    constexpr uint32_t kElemsPerWin = 2 * kElemsPerVL;            // 256
+    constexpr uint32_t kDupScalesPerWin = 16;                     // 8 groups * 2
+    MaskReg preg_b16 = pset_b16(PAT_ALL);
+    MaskReg preg_b32 = pset_b32(PAT_ALL);
+    MaskReg preg_b8 = pset_b8(PAT_ALL);
+    for (uint16_t i = 0; i < numWindows; ++i) {
+        vector_bf16 v_in_0, v_in_1, v_scale_lo, v_scale_hi;
+        vlds(v_in_0, srcPtr, (uint32_t)i * kElemsPerWin, NORM);
+        vlds(v_in_1, srcPtr, (uint32_t)i * kElemsPerWin + kElemsPerVL, NORM);
+        vlds((vector_u16&)v_scale_lo, (__ubuf__ uint16_t*)dupScalePtr, (uint32_t)i * kDupScalesPerWin, E2B_B16);
+        vlds((vector_u16&)v_scale_hi, (__ubuf__ uint16_t*)dupScalePtr, (uint32_t)i * kDupScalesPerWin + 8u, E2B_B16);
+        vmul(v_in_0, v_in_0, v_scale_lo, preg_b16, MODE_ZEROING);
+        vmul(v_in_1, v_in_1, v_scale_hi, preg_b16, MODE_ZEROING);
+
+        vector_f32 vb32_cvt_1, vb32_cvt_2, vb32_cvt_3, vb32_cvt_4;
+        vcvt(vb32_cvt_1, v_in_0, preg_b16, PART_EVEN, MODE_ZEROING);
+        vcvt(vb32_cvt_2, v_in_0, preg_b16, PART_ODD, MODE_ZEROING);
+        vcvt(vb32_cvt_3, v_in_1, preg_b16, PART_EVEN, MODE_ZEROING);
+        vcvt(vb32_cvt_4, v_in_1, preg_b16, PART_ODD, MODE_ZEROING);
+
+        vector_f8e4m3 v8_a0, v8_a1, v8_b0, v8_b1, v8_da, v8_db;
+        vcvt(v8_a0, vb32_cvt_1, preg_b32, ROUND_R, RS_ENABLE, PART_P0, MODE_ZEROING);
+        vcvt(v8_a1, vb32_cvt_2, preg_b32, ROUND_R, RS_ENABLE, PART_P1, MODE_ZEROING);
+        vor((vector_u8&)v8_da, (vector_u8&)v8_a0, (vector_u8&)v8_a1, preg_b8, MODE_ZEROING);
+        vcvt(v8_b0, vb32_cvt_3, preg_b32, ROUND_R, RS_ENABLE, PART_P0, MODE_ZEROING);
+        vcvt(v8_b1, vb32_cvt_4, preg_b32, ROUND_R, RS_ENABLE, PART_P1, MODE_ZEROING);
+        vor((vector_u8&)v8_db, (vector_u8&)v8_b0, (vector_u8&)v8_b1, preg_b8, MODE_ZEROING);
+
+        vsts((vector_u16&)v8_da, (__ubuf__ uint16_t*)(dstPtr + (uint32_t)i * kElemsPerWin), 0, PK_B32, preg_b32);
+        vsts(
+            (vector_u16&)v8_db, (__ubuf__ uint16_t*)(dstPtr + (uint32_t)i * kElemsPerWin + kElemsPerVL), 0, PK_B32,
+            preg_b32);
+    }
+}
+
+PTO_INTERNAL void QuantizeFp32ScaleBlockToFp8(
+    __ubuf__ float* srcPtr, __ubuf__ float* scalingPtr, __ubuf__ uint8_t* dstPtr, uint32_t blockIdx,
+    uint16_t pairsInBlock, unsigned elementsPerRepeat, vector_u32& vBaseIdx, MaskReg& pregAll, MaskReg& pregAllB8)
+{
+    vector_f32 v_scales;
+    vlds(v_scales, scalingPtr, blockIdx * 64u, NORM);
+    vector_u32 v_idx = vBaseIdx;
+    for (uint16_t p = 0; p < pairsInBlock; ++p) {
+        uint32_t pairIdx = blockIdx * 16u + p;
+        vector_f32 v_s, v_in_even, v_in_odd, v_out_0, v_out_1;
+        vector_f8e4m3 vb8_p0, vb8_p1, vb8_out;
+        vselr((vector_u32&)v_s, (vector_u32&)v_scales, v_idx);
+        vlds(v_in_even, v_in_odd, srcPtr, pairIdx * 2 * elementsPerRepeat, DINTLV_B32);
+        vmul(v_out_0, v_in_even, v_s, pregAll, MODE_ZEROING);
+        vmul(v_out_1, v_in_odd, v_s, pregAll, MODE_ZEROING);
+        vcvt(vb8_p0, v_out_0, pregAll, ROUND_R, RS_ENABLE, PART_P0);
+        vcvt(vb8_p1, v_out_1, pregAll, ROUND_R, RS_ENABLE, PART_P1);
+        vor((vector_u8&)vb8_out, (vector_u8&)vb8_p0, (vector_u8&)vb8_p1, pregAllB8, MODE_ZEROING);
+        vsts((vector_u16&)vb8_out, (__ubuf__ uint16_t*)dstPtr, pairIdx * elementsPerRepeat, PK_B32, pregAll);
+        vadds((vector_s32&)v_idx, (vector_s32&)v_idx, 4, pregAll, MODE_ZEROING);
+    }
+}
+
+// Compact-scale FP32 -> FP8 quantizer: broadcasts 64 group scales across 16 pairs via vselr
+// and quantizes with DINTLV_B32 + PK_B32, handling any trailing VL via CalcQuantizedFP8Values.
+PTO_INTERNAL void CalcQuantizedFP8Values_CompactScale(
+    __ubuf__ float* srcPtr, __ubuf__ float* scalingPtr, __ubuf__ uint8_t* dstPtr, unsigned /*vl_count*/,
+    unsigned elementsPerRepeat, unsigned total_elements_count, MaskReg& preg_lower32, MaskReg& preg_upper32)
+{
+    uint32_t completePairs = total_elements_count / (2 * elementsPerRepeat);
+    if (completePairs > 0) {
+        MaskReg preg_all = pset_b32(PAT_ALL);
+        MaskReg preg_all_b8 = pset_b8(PAT_ALL);
+        vector_u32 v_base_idx;
+        vci((vector_s32&)v_base_idx, (int32_t)0, INC_ORDER);
+        vshrs(v_base_idx, v_base_idx, 4, preg_all, MODE_ZEROING);
+
+        uint16_t fullBlocks = static_cast<uint16_t>(completePairs / 16u);
+        for (uint16_t b = 0; b < fullBlocks; ++b) {
+            QuantizeFp32ScaleBlockToFp8(
+                srcPtr, scalingPtr, dstPtr, b, 16u, elementsPerRepeat, v_base_idx, preg_all, preg_all_b8);
+        }
+        uint16_t remPairs = static_cast<uint16_t>(completePairs - (uint32_t)fullBlocks * 16u);
+        if (remPairs > 0) {
+            QuantizeFp32ScaleBlockToFp8(
+                srcPtr, scalingPtr, dstPtr, fullBlocks, remPairs, elementsPerRepeat, v_base_idx, preg_all, preg_all_b8);
+        }
+    }
+    uint32_t doneElems = completePairs * 2 * elementsPerRepeat;
+    if (doneElems < total_elements_count) {
+        uint32_t remElems = total_elements_count - doneElems;
+        uint32_t remVls = CeilDivision(remElems, elementsPerRepeat);
+        CalcQuantizedFP8Values(
+            srcPtr + doneElems, scalingPtr + doneElems / 32u, dstPtr + doneElems, remVls, elementsPerRepeat, remElems,
+            preg_lower32, preg_upper32);
+    }
+}
+
+// B16 -> FP8 flat quantization (256 elements per DINTLV_B16 window): static PAT_ALL
+// for complete windows, counting predicates for a partial final window.
 template <typename T>
 PTO_INTERNAL void CalcQuantizedFP8Values(
     __ubuf__ T* srcPtr, __ubuf__ T* scalingPtr, __ubuf__ uint8_t* dstPtr, unsigned total_elements_count)
@@ -884,51 +1139,76 @@ PTO_INTERNAL void CalcQuantizedFP8Values(
     constexpr uint32_t elementsPerDintlv = 2 * elementsPerVL_b16;
     uint32_t vl_count = CeilDivision(total_elements_count, elementsPerVL_b16);
     uint16_t quant_iters = (uint16_t)CeilDivision(vl_count, static_cast<uint32_t>(2u));
-    for (uint16_t i = 0; i < quant_iters; ++i) {
-        uint32_t offset_b16 = i * elementsPerDintlv;
-        uint32_t remaining = (total_elements_count > offset_b16) ? (total_elements_count - offset_b16) : 0;
-        if (remaining > elementsPerDintlv)
-            remaining = elementsPerDintlv;
-        CalcQuantizedFP8Values_B16_Window<T>(srcPtr, scalingPtr, dstPtr, i, offset_b16, remaining);
+    uint16_t completeIters = static_cast<uint16_t>(total_elements_count / elementsPerDintlv);
+    uint16_t tailIters = static_cast<uint16_t>(quant_iters - completeIters);
+    MaskReg preg_b16 = pset_b16(PAT_ALL);
+    MaskReg preg_f32 = pset_b32(PAT_ALL);
+    MaskReg preg_b8 = pset_b8(PAT_ALL);
+    for (uint16_t i = 0; i < completeIters; ++i) {
+        CalcQuantizedFP8Values_B16_FullWindow<T>(
+            srcPtr, scalingPtr, dstPtr, i, (uint32_t)i * elementsPerDintlv, preg_b16, preg_f32, preg_b8);
+    }
+    uint32_t tailOffset = (uint32_t)completeIters * elementsPerDintlv;
+    uint32_t tailRemaining = total_elements_count - tailOffset;
+    for (uint16_t t = 0; t < tailIters; ++t) {
+        CalcQuantizedFP8Values_B16_Window<T>(srcPtr, scalingPtr, dstPtr, completeIters, tailOffset, tailRemaining);
     }
 }
 
-// 2D variant of CalcQuantizedFP8Values for the padded (validCols != srcCols) path.
-// Iterates per row using srcCols as src/dst stride (elements) and groupsPerRow as the
-// packed scaling-buffer stride. Processes only validCols elements per row; pad-col dst
-// bytes are not written (TSTORE trims them via GM shape). Alignment requirements:
-//   - scalingPtr + row * groupsPerRow must be 16 B-aligned for E2B_B16 load
-//     (groupsPerRow * sizeof(T) % 16 == 0, i.e. srcCols % 256 == 0)
-//   - srcPtr  + row * srcCols must be 32 B-aligned for DINTLV_B16 (srcCols % 16 == 0)
-//   - dstPtr  + row * srcCols must be 32 B-aligned for NORM_B8 (srcCols % 32 == 0, always true)
-// Callers must gate on the srcCols %% 256 == 0 condition.
+// Per-row B16 -> FP8 quantize loop for padded rows (256 elements per window).
+// PartialLastWindow selects masked predicates on the final window without inner branching.
+template <typename T, bool PartialLastWindow>
+PTO_INTERNAL void CalcQuantizedFP8Values_2D_Rows(
+    __ubuf__ T* srcPtr, __ubuf__ T* scalingPtr, __ubuf__ uint8_t* dstPtr, unsigned validRows, unsigned validCols,
+    unsigned srcCols)
+{
+    constexpr uint32_t elementsPerVL_b16 = CCE_VL / sizeof(T);
+    constexpr uint32_t elementsPerDintlv = 2 * elementsPerVL_b16;
+    uint32_t groupsPerRow = srcCols / 32;
+    uint16_t loopsPerRow = CeilDivision((uint32_t)validCols, elementsPerDintlv);
+    uint16_t completeLoops = loopsPerRow - (PartialLastWindow ? 1 : 0);
+    uint16_t lastIdx = static_cast<uint16_t>(loopsPerRow - 1u);
+    uint32_t lastColOff = (uint32_t)lastIdx * elementsPerDintlv;
+    uint32_t lastRemaining = validCols - lastColOff;
+    MaskReg preg_b16 = pset_b16(PAT_ALL);
+    MaskReg preg_f32 = pset_b32(PAT_ALL);
+    MaskReg preg_b8 = pset_b8(PAT_ALL);
+    for (uint16_t row = 0; row < (uint16_t)validRows; ++row) {
+        uint32_t srcRowOff = row * srcCols;
+        uint32_t dstRowOff = row * srcCols;
+        uint32_t scaleRowOff = row * groupsPerRow;
+        for (uint16_t i = 0; i < completeLoops; ++i) {
+            CalcQuantizedFP8Values_B16_FullWindow<T>(
+                srcPtr + srcRowOff, scalingPtr + scaleRowOff, dstPtr + dstRowOff, i, i * elementsPerDintlv, preg_b16,
+                preg_f32, preg_b8);
+        }
+        if constexpr (PartialLastWindow) {
+            CalcQuantizedFP8Values_B16_Window<T>(
+                srcPtr + srcRowOff, scalingPtr + scaleRowOff, dstPtr + dstRowOff, lastIdx, lastColOff, lastRemaining);
+        }
+    }
+}
+
+// 2D B16 -> FP8 quantizer for padded rows; callers gate on srcCols % 256 == 0
+// so per-row E2B_B16 scale loads and DINTLV_B16/NORM_B8 accesses stay aligned.
 template <typename T>
 PTO_INTERNAL void CalcQuantizedFP8Values_2D(
     __ubuf__ T* srcPtr, __ubuf__ T* scalingPtr, __ubuf__ uint8_t* dstPtr, unsigned validRows, unsigned validCols,
     unsigned srcCols)
 {
-    constexpr uint32_t elementsPerVL_b16 = CCE_VL / sizeof(T);    // 128
-    constexpr uint32_t elementsPerDintlv = 2 * elementsPerVL_b16; // 256
-    uint32_t groupsPerRow = srcCols / 32;
-    uint16_t loopsPerRow = CeilDivision((uint32_t)validCols, elementsPerDintlv);
-    for (uint16_t row = 0; row < (uint16_t)validRows; ++row) {
-        uint32_t srcRowOff = row * srcCols;        // T-indexed
-        uint32_t dstRowOff = row * srcCols;        // uint8_t-indexed (1 byte per elem)
-        uint32_t scaleRowOff = row * groupsPerRow; // T-indexed, packed scaling layout
-        for (uint16_t i = 0; i < loopsPerRow; ++i) {
-            uint32_t colOff = i * elementsPerDintlv;
-            uint32_t remaining = (validCols > colOff) ? (validCols - colOff) : 0;
-            if (remaining > elementsPerDintlv)
-                remaining = elementsPerDintlv;
-            CalcQuantizedFP8Values_B16_Window<T>(
-                srcPtr + srcRowOff, scalingPtr + scaleRowOff, dstPtr + dstRowOff, i, colOff, remaining);
-        }
+    constexpr uint32_t elementsPerDintlv = 2 * (CCE_VL / sizeof(T)); // 256
+    if (validCols % elementsPerDintlv == 0) {
+        CalcQuantizedFP8Values_2D_Rows<T, false>(srcPtr, scalingPtr, dstPtr, validRows, validCols, srcCols);
+    } else {
+        CalcQuantizedFP8Values_2D_Rows<T, true>(srcPtr, scalingPtr, dstPtr, validRows, validCols, srcCols);
     }
 }
 
-PTO_INTERNAL void CalcQuantizedFP4E2M1Values_Half_Tail(
+// A5 optimized FP16 -> MXFP4 E2M1 tail (1..7 groups) using ALU Round-to-Odd f32->bf16
+// + native hardware vcvt(bf16 -> f4e2m1x2, ROUND_R, PART_P0).
+PTO_INTERNAL void CalcQuantizedFP4E2M1Values_Half_Tail_A5(
     __ubuf__ half* srcTailPtr, __ubuf__ half* scalingTailPtr, __ubuf__ uint8_t* dstWritePtr, uint32_t tailGroups,
-    vector_u8& v_idx)
+    vector_u32& vLo16Mask, vector_u32& vHi16Mask, vector_u32& vBit16)
 {
     constexpr uint32_t kGroupSize = 32;
     constexpr uint32_t kPackedBytesPerGroup = kGroupSize / 2;
@@ -937,13 +1217,17 @@ PTO_INTERNAL void CalcQuantizedFP4E2M1Values_Half_Tail(
     MaskReg preg_b16 = CreatePredicate<half>(groupSize);
     MaskReg preg_f32 = CreatePredicate<float>(packedBytesPerGroup);
     MaskReg preg_all_b16 = pset_b16(PAT_ALL);
+    MaskReg preg_idx = pset_b8(PAT_ALL);
+    vector_u8 v_idx;
+    vci((RegTensor<int8_t>&)v_idx, (int8_t)0, INC_ORDER);
+    vmuls((RegTensor<int16_t>&)v_idx, (RegTensor<int16_t>&)v_idx, (int16_t)4, preg_idx);
     UnalignReg ureg_out;
     for (uint16_t group = 0; group < (uint16_t)tailGroups; ++group) {
         RegTensor<half> v_input;
-        vector_bf16 v_scaling_bf16;
+        vector_bf16 v_scaling_bf16, v_bf16_pair;
         vector_f32 v_scaling_f32, v_even, v_odd;
-        vector_s32 v_even_code, v_odd_code;
-        vector_u8 v_output;
+        vector_f4e2m1x2 v_output_p0, v_output;
+        vector_bool preg_scale_nan;
 
         vlds(v_input, srcTailPtr, group * kGroupSize, NORM);
         vcvt(v_even, v_input, preg_b16, PART_EVEN);
@@ -952,42 +1236,199 @@ PTO_INTERNAL void CalcQuantizedFP4E2M1Values_Half_Tail(
         vcvt(v_scaling_f32, v_scaling_bf16, preg_all_b16, PART_EVEN);
         vmul(v_even, v_even, v_scaling_f32, preg_f32, MODE_ZEROING);
         vmul(v_odd, v_odd, v_scaling_f32, preg_f32, MODE_ZEROING);
-        CalcE2M1SignedCodeI32(v_even_code, v_even, preg_f32);
-        CalcE2M1SignedCodeI32(v_odd_code, v_odd, preg_f32);
-        PackE2M1SignedCodeBytes(v_output, v_even_code, v_odd_code, v_idx, preg_f32);
+        RtoF32PairToBf16(v_bf16_pair, v_even, v_odd, vLo16Mask, vHi16Mask, vBit16, preg_f32);
+        vcmps_gt(preg_scale_nan, (vector_u16&)v_scaling_bf16, (uint16_t)0x7F80, preg_b16);
+        vdup((vector_u16&)v_bf16_pair, (uint16_t)0x7F80, preg_scale_nan, MODE_MERGING);
+        vcvt(v_output_p0, v_bf16_pair, preg_b16, ROUND_R, PART_P0);
+        vselr((RegTensor<uint8_t>&)v_output, (RegTensor<uint8_t>&)v_output_p0, v_idx);
         mem_bar(VST_VST);
         vstus(ureg_out, kPackedBytesPerGroup, (RegTensor<uint8_t>&)v_output, dstWritePtr, POST_UPDATE);
     }
     vstas(ureg_out, dstWritePtr, 0, POST_UPDATE);
 }
 
+PTO_INTERNAL void QuantizeFp16WindowToFp4E2M1(
+    __ubuf__ half* srcPtr, __ubuf__ half* scalingPtr, __ubuf__ uint8_t* dstPtr, uint16_t window, vector_u32& vLo16Mask,
+    vector_u32& vHi16Mask, vector_u32& vBit16, MaskReg& pregB16, MaskReg& pregF32, MaskReg& pregB8)
+{
+    constexpr uint32_t kElementsPerWindow = 256;
+    constexpr uint32_t kPackedBytesPerWindow = kElementsPerWindow / 2;
+    RegTensor<half> v_in_p0, v_in_p1;
+    vector_bf16 v_scale_bf16, v_bf16_p0, v_bf16_p1;
+    vector_f32 v_scale_f32, v_e0, v_o0, v_e1, v_o1;
+    vector_f4e2m1x2 v_fp4_p0, v_fp4_p1, v_fp4;
+    vector_bool preg_scale_nan;
+
+    vlds(
+        (vector_u32&)v_in_p0, (vector_u32&)v_in_p1,
+        (__ubuf__ uint32_t*)(srcPtr + (uint32_t)window * kElementsPerWindow), 0, DINTLV_B32);
+    vlds((vector_u16&)v_scale_bf16, (__ubuf__ uint16_t*)scalingPtr, (uint32_t)window * 8u, E2B_B16);
+    vcvt(v_scale_f32, v_scale_bf16, pregB16, PART_EVEN);
+
+    vcvt(v_e0, v_in_p0, pregB16, PART_EVEN);
+    vcvt(v_o0, v_in_p0, pregB16, PART_ODD);
+    vcvt(v_e1, v_in_p1, pregB16, PART_EVEN);
+    vcvt(v_o1, v_in_p1, pregB16, PART_ODD);
+    vmul(v_e0, v_e0, v_scale_f32, pregF32, MODE_ZEROING);
+    vmul(v_o0, v_o0, v_scale_f32, pregF32, MODE_ZEROING);
+    vmul(v_e1, v_e1, v_scale_f32, pregF32, MODE_ZEROING);
+    vmul(v_o1, v_o1, v_scale_f32, pregF32, MODE_ZEROING);
+
+    RtoF32PairToBf16(v_bf16_p0, v_e0, v_o0, vLo16Mask, vHi16Mask, vBit16, pregF32);
+    RtoF32PairToBf16(v_bf16_p1, v_e1, v_o1, vLo16Mask, vHi16Mask, vBit16, pregF32);
+
+    vcmps_gt(preg_scale_nan, (vector_u16&)v_scale_bf16, (uint16_t)0x7F80, pregB16);
+    vdup((vector_u16&)v_bf16_p0, (uint16_t)0x7F80, preg_scale_nan, MODE_MERGING);
+    vdup((vector_u16&)v_bf16_p1, (uint16_t)0x7F80, preg_scale_nan, MODE_MERGING);
+
+    vcvt(v_fp4_p0, v_bf16_p0, pregB16, ROUND_R, PART_P0);
+    vcvt(v_fp4_p1, v_bf16_p1, pregB16, ROUND_R, PART_P1);
+    vor((vector_u8&)v_fp4, (vector_u8&)v_fp4_p0, (vector_u8&)v_fp4_p1, pregB8, MODE_ZEROING);
+    vsts(
+        (vector_u16&)v_fp4, (__ubuf__ uint16_t*)(dstPtr + (uint32_t)window * kPackedBytesPerWindow), 0, PK_B32,
+        pregF32);
+}
+
+PTO_INTERNAL void CalcQuantizedFP4E2M1Values_Bf16_RowWindowMask(
+    __ubuf__ bfloat16_t* srcPtr, __ubuf__ bfloat16_t* scalingPtr, __ubuf__ uint8_t* dstPtr, MaskReg& pregB16,
+    MaskReg& pregB32, MaskReg& pregB8)
+{
+    vector_bf16 v_p0, v_p1, v_scale;
+    vector_f4e2m1x2 v_fp4_p0, v_fp4_p1, v_fp4;
+    vector_bool preg_scale_nan;
+
+    vlds((vector_u32&)v_p0, (vector_u32&)v_p1, (__ubuf__ uint32_t*)srcPtr, 0, DINTLV_B32);
+    vlds((vector_u16&)v_scale, (__ubuf__ uint16_t*)scalingPtr, 0, E2B_B16);
+    vmul(v_p0, v_p0, v_scale, pregB16, MODE_ZEROING);
+    vmul(v_p1, v_p1, v_scale, pregB16, MODE_ZEROING);
+    vcmps_gt(preg_scale_nan, (vector_u16&)v_scale, (uint16_t)0x7F80, pregB16);
+    vdup((vector_u16&)v_p0, (uint16_t)0x7F80, preg_scale_nan, MODE_MERGING);
+    vdup((vector_u16&)v_p1, (uint16_t)0x7F80, preg_scale_nan, MODE_MERGING);
+    vcvt(v_fp4_p0, v_p0, pregB16, ROUND_R, PART_P0);
+    vcvt(v_fp4_p1, v_p1, pregB16, ROUND_R, PART_P1);
+    vor((vector_u8&)v_fp4, (vector_u8&)v_fp4_p0, (vector_u8&)v_fp4_p1, pregB8, MODE_ZEROING);
+    vsts((vector_u16&)v_fp4, (__ubuf__ uint16_t*)dstPtr, 0, PK_B32, pregB32);
+}
+
+PTO_INTERNAL void CalcQuantizedFP4E2M1Values_Half_RowWindowMask(
+    __ubuf__ half* srcPtr, __ubuf__ half* scalingPtr, __ubuf__ uint8_t* dstPtr, vector_u32& vLo16Mask,
+    vector_u32& vHi16Mask, vector_u32& vBit16, MaskReg& pregB16, MaskReg& pregF32, MaskReg& pregB8)
+{
+    RegTensor<half> v_in_p0, v_in_p1;
+    vector_bf16 v_scale_bf16, v_bf16_p0, v_bf16_p1;
+    vector_f32 v_scale_f32, v_e0, v_o0, v_e1, v_o1;
+    vector_f4e2m1x2 v_fp4_p0, v_fp4_p1, v_fp4;
+    vector_bool preg_scale_nan;
+
+    vlds((vector_u32&)v_in_p0, (vector_u32&)v_in_p1, (__ubuf__ uint32_t*)srcPtr, 0, DINTLV_B32);
+    vlds((vector_u16&)v_scale_bf16, (__ubuf__ uint16_t*)scalingPtr, 0, E2B_B16);
+    vcvt(v_scale_f32, v_scale_bf16, pregB16, PART_EVEN);
+
+    vcvt(v_e0, v_in_p0, pregB16, PART_EVEN);
+    vcvt(v_o0, v_in_p0, pregB16, PART_ODD);
+    vcvt(v_e1, v_in_p1, pregB16, PART_EVEN);
+    vcvt(v_o1, v_in_p1, pregB16, PART_ODD);
+    vmul(v_e0, v_e0, v_scale_f32, pregF32, MODE_ZEROING);
+    vmul(v_o0, v_o0, v_scale_f32, pregF32, MODE_ZEROING);
+    vmul(v_e1, v_e1, v_scale_f32, pregF32, MODE_ZEROING);
+    vmul(v_o1, v_o1, v_scale_f32, pregF32, MODE_ZEROING);
+
+    RtoF32PairToBf16(v_bf16_p0, v_e0, v_o0, vLo16Mask, vHi16Mask, vBit16, pregF32);
+    RtoF32PairToBf16(v_bf16_p1, v_e1, v_o1, vLo16Mask, vHi16Mask, vBit16, pregF32);
+
+    vcmps_gt(preg_scale_nan, (vector_u16&)v_scale_bf16, (uint16_t)0x7F80, pregB16);
+    vdup((vector_u16&)v_bf16_p0, (uint16_t)0x7F80, preg_scale_nan, MODE_MERGING);
+    vdup((vector_u16&)v_bf16_p1, (uint16_t)0x7F80, preg_scale_nan, MODE_MERGING);
+
+    vcvt(v_fp4_p0, v_bf16_p0, pregB16, ROUND_R, PART_P0);
+    vcvt(v_fp4_p1, v_bf16_p1, pregB16, ROUND_R, PART_P1);
+    vor((vector_u8&)v_fp4, (vector_u8&)v_fp4_p0, (vector_u8&)v_fp4_p1, pregB8, MODE_ZEROING);
+    vsts((vector_u16&)v_fp4, (__ubuf__ uint16_t*)dstPtr, 0, PK_B32, pregF32);
+}
+
+// FP16 -> MXFP4 E2M1 quantization using DINTLV_B32 + ALU RTO f32->bf16 + HW vcvt + PK_B32.
+// When AlignedDst is true, 1..7-group tails reuse a single masked PK_B32 window.
+template <bool AlignedDst = true>
 PTO_INTERNAL void CalcQuantizedFP4E2M1Values_Half(
     __ubuf__ half* srcPtr, __ubuf__ half* scalingPtr, __ubuf__ uint8_t* dstPtr, uint32_t totalGroups)
 {
+    constexpr uint32_t kElementsPerWindow = 256;
+    constexpr uint32_t kPackedBytesPerWindow = kElementsPerWindow / 2;
+    MaskReg preg_b16 = pset_b16(PAT_ALL);
+    MaskReg preg_f32 = pset_b32(PAT_ALL);
+    MaskReg preg_b8 = pset_b8(PAT_ALL);
+    vector_u32 v_lo16_mask, v_hi16_mask, v_bit16;
+    vbr(v_lo16_mask, (uint32_t)0x0000FFFFu);
+    vbr(v_hi16_mask, (uint32_t)0xFFFF0000u);
+    vbr(v_bit16, (uint32_t)0x00010000u);
+
+    uint16_t windowCount = static_cast<uint16_t>(totalGroups / 8u);
+    for (uint16_t window = 0; window < windowCount; ++window) {
+        QuantizeFp16WindowToFp4E2M1(
+            srcPtr, scalingPtr, dstPtr, window, v_lo16_mask, v_hi16_mask, v_bit16, preg_b16, preg_f32, preg_b8);
+    }
+
+    uint32_t tailGroups = totalGroups - (uint32_t)windowCount * 8u;
+    if (tailGroups > 0) {
+        __ubuf__ half* srcTail = srcPtr + (uint32_t)windowCount * kElementsPerWindow;
+        __ubuf__ half* scaleTail = scalingPtr + (uint32_t)windowCount * 8u;
+        __ubuf__ uint8_t* dstTail = dstPtr + (uint32_t)windowCount * kPackedBytesPerWindow;
+        if constexpr (AlignedDst) {
+            uint32_t b16Lanes = tailGroups * 16u;
+            uint32_t f32Lanes = tailGroups * 8u;
+            MaskReg preg_tail_b16 = CreatePredicate<half>(b16Lanes);
+            MaskReg preg_tail_f32 = CreatePredicate<float>(f32Lanes);
+            CalcQuantizedFP4E2M1Values_Half_RowWindowMask(
+                srcTail, scaleTail, dstTail, v_lo16_mask, v_hi16_mask, v_bit16, preg_tail_b16, preg_tail_f32, preg_b8);
+        } else {
+            CalcQuantizedFP4E2M1Values_Half_Tail_A5(
+                srcTail, scaleTail, dstTail, tailGroups, v_lo16_mask, v_hi16_mask, v_bit16);
+        }
+    }
+}
+
+// BF16 -> MXFP4 E2M1 quantization using DINTLV_B32 + E2B_B16 + HW vcvt(P0/P1) + PK_B32.
+// When AlignedDst is true, 1..7-group tails reuse a single masked PK_B32 window.
+template <bool AlignedDst = true>
+PTO_INTERNAL void CalcQuantizedFP4E2M1Values_Bf16_A5(
+    __ubuf__ bfloat16_t* srcPtr, __ubuf__ bfloat16_t* scalingPtr, __ubuf__ uint8_t* dstPtr, uint32_t totalGroups)
+{
     constexpr uint32_t kGroupSize = 32;
-    constexpr uint32_t kPackedBytesPerGroup = kGroupSize / 2;
-    uint32_t groupSize = kGroupSize;
-    uint32_t packedBytesPerGroupForPred = kPackedBytesPerGroup;
-    MaskReg preg_b16 = CreatePredicate<half>(groupSize);
-    MaskReg preg_f32 = CreatePredicate<float>(packedBytesPerGroupForPred);
-    MaskReg preg_all_b16 = pset_b16(PAT_ALL);
-    MaskReg preg_idx = pset_b8(PAT_ALL);
+    constexpr uint32_t kGroupsPerWindow = 8;
+    constexpr uint32_t kElementsPerWindow = kGroupSize * kGroupsPerWindow;
+    constexpr uint32_t kPackedBytesPerWindow = kElementsPerWindow / 2;
+    MaskReg preg_b16 = pset_b16(PAT_ALL);
+    MaskReg preg_b32 = pset_b32(PAT_ALL);
+    MaskReg preg_b8 = pset_b8(PAT_ALL);
 
-    vector_u8 v_idx;
-    vci((RegTensor<int8_t>&)v_idx, (int8_t)0, INC_ORDER);
-    vmuls((RegTensor<int16_t>&)v_idx, (RegTensor<int16_t>&)v_idx, (int16_t)4, preg_idx);
-
-    uint32_t windowCount = totalGroups / 8;
-    for (uint16_t window = 0; window < (uint16_t)windowCount; ++window) {
-        CalcQuantizedFP4E2M1Values_Half_Window(srcPtr, scalingPtr, dstPtr, window, v_idx);
+    uint16_t windowCount = static_cast<uint16_t>(totalGroups / kGroupsPerWindow);
+    for (uint16_t window = 0; window < windowCount; ++window) {
+        CalcQuantizedFP4E2M1Values_Bf16_RowWindowMask(
+            srcPtr + (uint32_t)window * kElementsPerWindow, scalingPtr + (uint32_t)window * kGroupsPerWindow,
+            dstPtr + (uint32_t)window * kPackedBytesPerWindow, preg_b16, preg_b32, preg_b8);
     }
 
-    uint32_t tailGroups = totalGroups - windowCount * 8;
-    if (tailGroups == 0) {
-        return;
+    uint32_t tailGroups = totalGroups - (uint32_t)windowCount * kGroupsPerWindow;
+    if (tailGroups > 0) {
+        __ubuf__ bfloat16_t* srcTail = srcPtr + (uint32_t)windowCount * kElementsPerWindow;
+        __ubuf__ bfloat16_t* scaleTail = scalingPtr + (uint32_t)windowCount * kGroupsPerWindow;
+        __ubuf__ uint8_t* dstTail = dstPtr + (uint32_t)windowCount * kPackedBytesPerWindow;
+        if constexpr (AlignedDst) {
+            uint32_t b16Lanes = tailGroups * 16u;
+            uint32_t b32Lanes = tailGroups * 8u;
+            MaskReg preg_tail_b16 = CreatePredicate<bfloat16_t>(b16Lanes);
+            MaskReg preg_tail_b32 = CreatePredicate<uint32_t>(b32Lanes);
+            CalcQuantizedFP4E2M1Values_Bf16_RowWindowMask(
+                srcTail, scaleTail, dstTail, preg_tail_b16, preg_tail_b32, preg_b8);
+        } else {
+            uint32_t groupSize = kGroupSize;
+            MaskReg preg_b16_group = CreatePredicate<bfloat16_t>(groupSize);
+            vector_u8 v_idx;
+            vci((RegTensor<int8_t>&)v_idx, (int8_t)0, INC_ORDER);
+            vmuls((RegTensor<int16_t>&)v_idx, (RegTensor<int16_t>&)v_idx, (int16_t)4, preg_b8);
+            CalcQuantizedFP4E2M1Values_Bf16_Tail(srcTail, scaleTail, dstTail, tailGroups, preg_b16_group, v_idx);
+        }
     }
-    CalcQuantizedFP4E2M1Values_Half_Tail(
-        srcPtr + windowCount * 256, scalingPtr + windowCount * 8, dstPtr + windowCount * 128, tailGroups, v_idx);
 }
 
 // FP32 -> MXFP8 quantization: shared exponent extraction + FP8 conversion.
@@ -1017,8 +1458,30 @@ PTO_INTERNAL void TQuant_MXFP8_F32_Quantize(
     else
         ExtractB8ExponentAndScaling<false>(maxPtr, expPtr, scalingPtr, exp_loop_count, numGroups, elementsPerRepeat);
     mem_bar(VST_VLD);
-    CalcQuantizedFP8Values(
+    CalcQuantizedFP8Values_CompactScale(
         srcPtr, scalingPtr, dstPtr, vl_count, elementsPerRepeat, total_elements_count, preg_lower32, preg_upper32);
+}
+
+PTO_INTERNAL void ReduceMxF32AbsMaxFlat(
+    __ubuf__ float* srcPtr, __ubuf__ float* maxPtr, uint32_t totalElems, uint16_t vlCount, unsigned elementsPerRepeat,
+    MaskReg& pregLower32, MaskReg& pregUpper32, bool forceSmallPath)
+{
+    if (forceSmallPath) {
+        AbsReduceMax_Naive(srcPtr, maxPtr, totalElems, vlCount, elementsPerRepeat, pregLower32, pregUpper32);
+        return;
+    }
+    uint32_t alignedTotal = (totalElems / 256u) * 256u;
+    uint32_t tailTotal = totalElems - alignedTotal;
+    uint16_t alignedVls = static_cast<uint16_t>(alignedTotal / elementsPerRepeat);
+    if (alignedTotal % 2048u == 0) {
+        AbsReduceMax_f32_opt_largesizes(srcPtr, maxPtr, alignedVls, elementsPerRepeat, alignedTotal);
+    } else {
+        AbsReduceMax_f32_opt(srcPtr, maxPtr, alignedVls, elementsPerRepeat, alignedTotal);
+    }
+    uint32_t alignedGroups = alignedTotal / 32u;
+    uint16_t tailVls = static_cast<uint16_t>(CeilDivision(tailTotal, elementsPerRepeat));
+    AbsReduceMax_Naive(
+        srcPtr + alignedTotal, maxPtr + alignedGroups, tailTotal, tailVls, elementsPerRepeat, pregLower32, pregUpper32);
 }
 
 // FP32 -> MXFP8 quantization: AbsReduceMax + ExponentScaling + FP8 conversion.
@@ -1030,36 +1493,16 @@ PTO_INTERNAL void TQuant_MXFP8_F32(
 {
     MaskReg preg_lower32 = pset_b32(PAT_VL32), preg_upper32, preg_ALL = pset_b32(PAT_ALL);
     pxor(preg_upper32, preg_ALL, preg_lower32, preg_ALL);
-    __ubuf__ float* maxPtr_backup = maxPtr;
-    if (validRows * validCols <= 1024)
-        AbsReduceMax_Naive(
-            srcPtr, maxPtr, total_elements_count, vl_count, elementsPerRepeat, preg_lower32, preg_upper32);
-    else {
-        uint32_t aligned_total = (total_elements_count / 256) * 256;
-        uint32_t tail_total = total_elements_count - aligned_total;
-        if (aligned_total > 0) {
-            uint16_t aligned_vl_count = aligned_total / elementsPerRepeat;
-            if (aligned_total % 2048 == 0)
-                AbsReduceMax_f32_opt_largesizes(srcPtr, maxPtr, aligned_vl_count, elementsPerRepeat, aligned_total);
-            else
-                AbsReduceMax_f32_opt(srcPtr, maxPtr, aligned_vl_count, elementsPerRepeat, aligned_total);
-        }
-        if (tail_total > 0) {
-            uint32_t aligned_groups = aligned_total / 32;
-            uint16_t tail_vl_count = CeilDivision(tail_total, elementsPerRepeat);
-            AbsReduceMax_Naive(
-                srcPtr + aligned_total, maxPtr + aligned_groups, tail_total, tail_vl_count, elementsPerRepeat,
-                preg_lower32, preg_upper32);
-        }
-    }
+    ReduceMxF32AbsMaxFlat(
+        srcPtr, maxPtr, total_elements_count, vl_count, elementsPerRepeat, preg_lower32, preg_upper32,
+        validRows * validCols <= 1024u);
     mem_bar(VST_VLD);
-    maxPtr = maxPtr_backup;
     TQuant_MXFP8_F32_Quantize<scale_alg, StaticRows, StaticCols>(
         srcPtr, expPtr, dstPtr, maxPtr, scalingPtr, vl_count, exp_loop_count, numGroups, elementsPerRepeat,
         total_elements_count, preg_lower32, preg_upper32);
 }
 
-template <QuantScaleAlg scale_alg, typename T>
+template <QuantScaleAlg scale_alg, typename T, bool CompleteWindows = true>
 PTO_INTERNAL void ReduceMxB16AbsMaxFlat(
     __ubuf__ T* srcPtr, __ubuf__ T* maxPtr, uint16_t vl_count, uint32_t total_elements_count)
 {
@@ -1067,226 +1510,190 @@ PTO_INTERNAL void ReduceMxB16AbsMaxFlat(
     constexpr uint32_t elementsPerLargeLoop = 32 * elementsPerVL;
     const bool useLargeSizePath = (total_elements_count % elementsPerLargeLoop == 0);
 
-    if constexpr (scale_alg == QuantScaleAlg::NV && std::is_same<T, half>::value) {
-        if (useLargeSizePath)
-            AbsReduceMax_b16_ND_largesizes<T, false>(srcPtr, maxPtr, vl_count, total_elements_count);
-        else
-            AbsReduceMax_b16_ND<T, false>(srcPtr, maxPtr, vl_count, total_elements_count);
-    } else {
-        if (useLargeSizePath)
-            AbsReduceMax_b16_ND_largesizes(srcPtr, maxPtr, vl_count, total_elements_count);
-        else
-            AbsReduceMax_b16_ND(srcPtr, maxPtr, vl_count, total_elements_count);
+    // Stage 1 always reduces raw B16 abs bits (fp16AsBf16ForMax = false); for OCP FP16,
+    // Stage 2 converts only the reduced group maxima (32x fewer elements).
+    if (useLargeSizePath)
+        AbsReduceMax_b16_ND_largesizes<T, false, CompleteWindows>(srcPtr, maxPtr, vl_count, total_elements_count);
+    else
+        AbsReduceMax_b16_ND<T, false>(srcPtr, maxPtr, vl_count, total_elements_count);
+}
+
+// 2D-strided MXFP8 (B16) helpers: `exp` uses [validRows, expColStride] while
+// `max` and `scaling` stay tightly packed as [validRows, ceil(validCols / 32)].
+
+PTO_INTERNAL uint16_t
+ScatterExponentRows4BIn32B(__ubuf__ uint8_t* packedExpPtr, __ubuf__ uint8_t* expPtr, unsigned validRows)
+{
+    MaskReg preg_all_b32 = pset_b32(PAT_ALL);
+    vector_u32 v_lane, v_mod, v_seven;
+    vector_bool preg_col0;
+    vbr(v_seven, (uint32_t)7u);
+    vci((vector_s32&)v_lane, (int32_t)0, INC_ORDER);
+    vand(v_mod, v_lane, v_seven, preg_all_b32, MODE_ZEROING);
+    vcmps_eq(preg_col0, v_mod, (uint32_t)0u, preg_all_b32);
+    uint16_t fullChunks = static_cast<uint16_t>(validRows / 8u);
+    for (uint16_t c = 0; c < fullChunks; ++c) {
+        vector_u32 v_exp;
+        vlds(v_exp, (__ubuf__ uint32_t*)packedExpPtr, (uint32_t)c * 8u, E2B_B32);
+        vsts(v_exp, (__ubuf__ uint32_t*)expPtr, (uint32_t)c * 64u, NORM_B32, preg_col0);
     }
+    return static_cast<uint16_t>(fullChunks * 8u);
 }
 
-// =====================================================================================
-// 2D-strided MXFP8 (B16) — PyPTO-facing 2D layout.
-//
-// PyPTO passes a 2D `exp` tile of shape [validRows, expColStride] (e.g. [2, 32] for
-// real shape [2, 64] BF16 with srcCols=128). The kernel writes E8M0 bytes at byte
-// offset `row * expColStride` so PyPTO can address row r at the static row stride —
-// it can no longer rely on the previous packed-flat layout when there are tail
-// columns. `max` and `scaling` are internal scratch. The active 2D path packs them
-// tightly as [validRows, ceil(validCols / 32)] and uses unaligned stores/loads for
-// those scratch rows; the strided helpers below are kept for the aligned layout.
-// =====================================================================================
-
-// OCP per-group exponent/scaling context: broadcast constants and masks used by
-// ComputeMxOcpExpScaling.
-template <typename OcpFormatSpec>
-struct OcpExpScalingCtx {
-    RegTensor<uint16_t> vu16_max_exp_value;
-    RegTensor<uint16_t> vu16_scale_bias;
-    RegTensor<uint16_t> vu16_exp_nan;
-    RegTensor<uint16_t> vu16_nan;
-    RegTensor<uint16_t> vu16_exp_mask;
-    RegTensor<uint16_t> vu16_mantissa_mask;
-};
-
-// Broadcast OCP-specific constants for exponent extraction.
-template <typename OcpFormatSpec>
-PTO_INTERNAL void InitOcpExpScalingCtx(OcpExpScalingCtx<OcpFormatSpec>& ctx)
+PTO_INTERNAL uint16_t
+ScatterExponentRows2BIn32B(__ubuf__ uint8_t* packedExpPtr, __ubuf__ uint8_t* expPtr, unsigned validRows)
 {
-    constexpr uint16_t kBf16ExpMask = 0x7F80;
-    constexpr uint16_t kBf16MantissaMask = 0x007F;
-    constexpr uint16_t kMxMaxExp = OcpFormatSpec::maxExp;
-    constexpr uint16_t kBf16ExpBias = 0x7F00;
-    constexpr uint16_t kMxExpNan = OcpFormatSpec::expNan;
-    constexpr uint16_t kMxB16Nan = OcpFormatSpec::b16Nan;
-
-    vbr(ctx.vu16_max_exp_value, kMxMaxExp);
-    vbr(ctx.vu16_scale_bias, kBf16ExpBias);
-    vbr(ctx.vu16_exp_nan, kMxExpNan);
-    vbr(ctx.vu16_nan, kMxB16Nan);
-    vbr(ctx.vu16_exp_mask, kBf16ExpMask);
-    vbr(ctx.vu16_mantissa_mask, kBf16MantissaMask);
+    MaskReg preg_all_b16 = pset_b16(PAT_ALL);
+    vector_u16 v_lane, v_mod, v_mask15;
+    vector_bool preg_col0;
+    vbr(v_mask15, (uint16_t)15u);
+    vci((vector_s16&)v_lane, (int16_t)0, INC_ORDER);
+    vand(v_mod, v_lane, v_mask15, preg_all_b16, MODE_ZEROING);
+    vcmps_eq(preg_col0, v_mod, (uint16_t)0u, preg_all_b16);
+    uint16_t fullChunks = static_cast<uint16_t>(validRows / 8u);
+    for (uint16_t c = 0; c < fullChunks; ++c) {
+        vector_u16 v_exp;
+        vlds(v_exp, (__ubuf__ uint16_t*)packedExpPtr, (uint32_t)c * 8u, E2B_B16);
+        vsts(v_exp, (__ubuf__ uint16_t*)expPtr, (uint32_t)c * 128u, NORM_B16, preg_col0);
+    }
+    return static_cast<uint16_t>(fullChunks * 8u);
 }
 
-// Per-group OCP exponent/scaling computation from a broadcast-loaded bf16 max.
-template <typename OcpFormatSpec>
-PTO_INTERNAL void ComputeMxOcpExpScaling(
-    RegTensor<uint16_t>& vu16_exp_value, RegTensor<uint16_t>& vu16_recip_scale, RegTensor<uint16_t>& vu16_max_abs,
-    MaskReg& preg_one_b16, OcpExpScalingCtx<OcpFormatSpec>& ctx)
+PTO_INTERNAL uint16_t ScatterExponentRowsPow2Stride(
+    __ubuf__ uint8_t* packedExpPtr, __ubuf__ uint8_t* expPtr, unsigned validRows, unsigned validGroupsPerRow,
+    unsigned expColStride)
 {
-    constexpr uint16_t kBf16ExpMask = 0x7F80;
-    constexpr uint16_t kMxMaxExp = OcpFormatSpec::maxExp;
-    RegTensor<uint16_t> vu16_max_exp, vu16_mantissa, vu16_shared_exp;
-    vector_bool preg_clamp, preg_special, preg_nan;
-    vand(vu16_max_exp, vu16_max_abs, ctx.vu16_exp_mask, preg_one_b16, MODE_ZEROING);
-    vand(vu16_mantissa, vu16_max_abs, ctx.vu16_mantissa_mask, preg_one_b16, MODE_ZEROING);
-    vcmps_eq(preg_special, vu16_max_exp, kBf16ExpMask, preg_one_b16);
-    vcmps_ne(preg_nan, vu16_mantissa, 0, preg_special);
-    vcmps_le(preg_clamp, vu16_max_exp, kMxMaxExp, preg_one_b16);
-    vsel(vu16_max_exp, ctx.vu16_max_exp_value, vu16_max_exp, preg_clamp);
-
-    vsub(vu16_shared_exp, vu16_max_exp, ctx.vu16_max_exp_value, preg_one_b16, MODE_ZEROING);
-    vshrs(vu16_exp_value, vu16_shared_exp, 7, preg_one_b16, MODE_ZEROING);
-    vsel(vu16_exp_value, ctx.vu16_exp_nan, vu16_exp_value, preg_nan);
-
-    vsub(vu16_recip_scale, ctx.vu16_scale_bias, vu16_shared_exp, preg_one_b16, MODE_ZEROING);
-    vsel(vu16_recip_scale, ctx.vu16_nan, vu16_recip_scale, preg_nan);
+    uint32_t rowsPerVL = 256u / expColStride;
+    uint16_t fullChunks = static_cast<uint16_t>(validRows / rowsPerVL);
+    if (fullChunks == 0) {
+        return 0;
+    }
+    int16_t strideShift = (expColStride == 32u) ? 5 : ((expColStride == 64u) ? 6 : 7);
+    uint8_t colMask = static_cast<uint8_t>(expColStride - 1u);
+    MaskReg preg_all_b8 = pset_b8(PAT_ALL);
+    MaskReg preg_all_b16 = pset_b16(PAT_ALL);
+    vector_u8 v_lane, v_col_mask, v_col, v_row, v_src_idx;
+    vector_bool preg_valid;
+    vbr(v_col_mask, colMask);
+    vci((vector_s8&)v_lane, (int8_t)0, INC_ORDER);
+    vand(v_col, v_lane, v_col_mask, preg_all_b8, MODE_ZEROING);
+    vshrs(v_row, v_lane, strideShift, preg_all_b8, MODE_ZEROING);
+    vcmps_lt(preg_valid, v_col, static_cast<uint8_t>(validGroupsPerRow), preg_all_b8);
+    vector_u16 v_row_lo, v_row_hi, v_mul_lo, v_mul_hi;
+    vector_u8 v_prod_lo, v_prod_hi, v_prod;
+    vcvt(v_row_lo, v_row, preg_all_b8, PART_EVEN);
+    vcvt(v_row_hi, v_row, preg_all_b8, PART_ODD);
+    vmuls((vector_s16&)v_mul_lo, (vector_s16&)v_row_lo, (int16_t)validGroupsPerRow, preg_all_b16, MODE_ZEROING);
+    vmuls((vector_s16&)v_mul_hi, (vector_s16&)v_row_hi, (int16_t)validGroupsPerRow, preg_all_b16, MODE_ZEROING);
+    vcvt(v_prod_lo, v_mul_lo, preg_all_b16, RS_DISABLE, PART_EVEN);
+    vcvt(v_prod_hi, v_mul_hi, preg_all_b16, RS_DISABLE, PART_ODD);
+    vor(v_prod, v_prod_lo, v_prod_hi, preg_all_b8, MODE_ZEROING);
+    vadd(v_src_idx, v_prod, v_col, preg_all_b8, MODE_ZEROING);
+    UnalignReg ureg_load;
+    uint32_t packedChunkBytes = rowsPerVL * validGroupsPerRow;
+    for (uint16_t c = 0; c < fullChunks; ++c) {
+        __ubuf__ uint8_t* readPtr = packedExpPtr + (uint32_t)c * packedChunkBytes;
+        vector_u8 v_packed, v_scattered;
+        vldas(ureg_load, readPtr);
+        vldus(v_packed, ureg_load, readPtr);
+        vselr(v_scattered, v_packed, v_src_idx);
+        vsts(v_scattered, expPtr, (uint32_t)c * 256u, NORM_B8, preg_valid);
+    }
+    return static_cast<uint16_t>(fullChunks * rowsPerVL);
 }
 
-// Packed 2D exponent/scaling extraction. max/scaling use tight group layout:
-//   row * validGroupsPerRow + group
-// exp keeps the caller-visible 2D row stride:
-//   row * expColStride + group
-template <typename T, typename OcpFormatSpec>
-PTO_INTERNAL void ExtractMxOcpExponentAndScaling_2D_Packed(
-    __ubuf__ T* maxPtr, __ubuf__ uint8_t* expPtr, __ubuf__ T* scalingPtr, unsigned validRows,
+template <bool AlignedRows>
+PTO_INTERNAL void CopyExponentRowsFallback(
+    __ubuf__ uint8_t* packedExpPtr, __ubuf__ uint8_t* expPtr, uint16_t startRow, unsigned validRows,
     unsigned validGroupsPerRow, unsigned expColStride)
 {
-    RegTensor<uint16_t> vu16_max_abs;
-    RegTensor<uint16_t> vu16_scale_value, vu16_recip_scale;
-    uint32_t one = 1;
-    MaskReg preg_one_b16 = CreatePredicate<T>(one);
-    UnalignReg ureg_exp;
-    UnalignReg ureg_scaling;
-    OcpExpScalingCtx<OcpFormatSpec> ctx;
-
-    InitOcpExpScalingCtx<OcpFormatSpec>(ctx);
-    __ubuf__ uint16_t* scaleWritePtr = (__ubuf__ uint16_t*)scalingPtr;
-    for (uint16_t row = 0; row < (uint16_t)validRows; ++row) {
-        __ubuf__ uint8_t* expWritePtr = expPtr + (uint32_t)row * expColStride;
-        __ubuf__ T* maxReadPtr = maxPtr + (uint32_t)row * validGroupsPerRow;
-        for (uint16_t group = 0; group < (uint16_t)validGroupsPerRow; ++group) {
-            vlds(vu16_max_abs, (__ubuf__ uint16_t*)(maxReadPtr + group), 0, BRC_B16);
-            ComputeMxOcpExpScaling<OcpFormatSpec>(vu16_scale_value, vu16_recip_scale, vu16_max_abs, preg_one_b16, ctx);
-            vstus(ureg_exp, 1, (RegTensor<uint8_t>&)vu16_scale_value, expWritePtr, POST_UPDATE);
-            vstus(ureg_scaling, 1, vu16_recip_scale, scaleWritePtr, POST_UPDATE);
+    uint16_t fullChunks = static_cast<uint16_t>(validGroupsPerRow / 256u);
+    uint16_t tailChunks = static_cast<uint16_t>(CeilDivision(validGroupsPerRow, 256u) - fullChunks);
+    uint32_t tailBytes = validGroupsPerRow - (uint32_t)fullChunks * 256u;
+    MaskReg pregAll = pset_b8(PAT_ALL);
+    uint32_t tailCount = tailBytes;
+    MaskReg pregTail = CreatePredicate<uint8_t>(tailCount);
+    RegTensor<uint8_t> vu8_exp;
+    UnalignReg ureg_load, ureg_store;
+    uint16_t remRows = static_cast<uint16_t>(validRows - startRow);
+    for (uint16_t r = 0; r < remRows; ++r) {
+        uint16_t row = static_cast<uint16_t>(startRow + r);
+        __ubuf__ uint8_t* rowSrc = packedExpPtr + (uint32_t)row * validGroupsPerRow;
+        __ubuf__ uint8_t* rowDst = expPtr + (uint32_t)row * expColStride;
+        for (uint16_t c = 0; c < fullChunks; ++c) {
+            __ubuf__ uint8_t* chunkSrc = rowSrc + (uint32_t)c * 256u;
+            vldas(ureg_load, chunkSrc);
+            vldus(vu8_exp, ureg_load, chunkSrc);
+            if constexpr (AlignedRows) {
+                vsts(vu8_exp, rowDst, (uint32_t)c * 256u, NORM_B8, pregAll);
+            } else {
+                vstus(ureg_store, 256u, vu8_exp, rowDst, POST_UPDATE);
+            }
         }
-        vstas(ureg_exp, expWritePtr, 0, POST_UPDATE);
-    }
-    vstas(ureg_scaling, scaleWritePtr, 0, POST_UPDATE);
-}
-
-// Broadcast constants for the B16 NV exponent/scaling path.
-template <typename NvFormatSpec>
-PTO_INTERNAL void InitB16NvExpScalingCtx(
-    vector_s32& vb32_exp_mask, vector_s32& vb32_mantissa_mask, vector_s32& vb32_exp_nan, vector_s32& vb32_bf16_nan,
-    vector_s32& vb32_bf16_min_rcp, vector_s32& vb32_exp_max, uint32_t b16SpecialScaleBits)
-{
-    vbr(vb32_exp_mask, 0x7F800000);
-    vbr(vb32_mantissa_mask, 0x007FFFFF);
-    vbr(vb32_exp_nan, 0xFF);
-    vbr(vb32_bf16_nan, b16SpecialScaleBits);
-    vbr(vb32_bf16_min_rcp, 0x0040);
-    vbr(vb32_exp_max, 0xFE);
-}
-
-// NV per-group B16 exponent+scaling from a broadcast-loaded max: bf16->f32 widen,
-// descale, ceil-round the shared exponent, then bf16-packed scaling + Inf/NaN
-// sentinels. Outputs vb32_shared_exp and vb32_bf16_scale_bits (caller stores).
-template <typename T, typename NvFormatSpec>
-PTO_INTERNAL void ComputeB16NvExpScaling(
-    vector_s32& vb32_shared_exp, vector_s32& vb32_bf16_scale_bits, RegTensor<T>& vb16_max, MaskReg& preg_b16,
-    MaskReg& preg_b32, vector_s32& vb32_exp_mask, vector_s32& vb32_mantissa_mask, vector_s32& vb32_exp_max,
-    vector_s32& vb32_exp_nan, vector_s32& vb32_bf16_nan, vector_s32& vb32_bf16_min_rcp, float descaleMultiplier)
-{
-    constexpr int f32ExpShift = 23;
-    constexpr int bf16ExpShift = 7;
-    vector_f32 vb32_max;
-    vector_s32 vb32_exponent, vb32_mantissa, vb32_shared_exp_inc;
-    vector_bool preg_exp_ff, preg_inf, preg_nan, preg_round_normal, preg_round_subnormal, preg_round_up;
-    vector_bool preg_exp_gt_zero, preg_exp_lt_max, preg_exp_eq_zero, preg_mant_gt_zero, preg_mant_eq_zero;
-    vector_bool preg_mant_gt_half_subnormal;
-    vcvt(vb32_max, vb16_max, preg_b16, PART_EVEN);
-    vmuls(vb32_max, vb32_max, descaleMultiplier, preg_b32, MODE_ZEROING);
-    vand(vb32_exponent, (vector_s32&)vb32_max, vb32_exp_mask, preg_b32, MODE_ZEROING);
-    vand(vb32_mantissa, (vector_s32&)vb32_max, vb32_mantissa_mask, preg_b32, MODE_ZEROING);
-    vshrs(vb32_exponent, vb32_exponent, f32ExpShift, preg_b32, MODE_ZEROING);
-    vb32_shared_exp = vb32_exponent;
-    vadds(vb32_shared_exp_inc, vb32_shared_exp, 1, preg_b32, MODE_ZEROING);
-    vcmps_ne(preg_mant_gt_zero, vb32_mantissa, 0, preg_b32);
-    vcmps_gt(preg_exp_gt_zero, vb32_exponent, 0, preg_b32);
-    vcmps_lt(preg_exp_lt_max, vb32_exponent, 0xFE, preg_b32);
-    vcmps_eq(preg_exp_eq_zero, vb32_exponent, 0, preg_b32);
-    pand(preg_round_normal, preg_mant_gt_zero, preg_exp_gt_zero, preg_b32);
-    pand(preg_round_normal, preg_round_normal, preg_exp_lt_max, preg_b32);
-    vcmps_gt(preg_mant_gt_half_subnormal, vb32_mantissa, 0x00400000, preg_b32);
-    pand(preg_round_subnormal, preg_mant_gt_half_subnormal, preg_exp_eq_zero, preg_b32);
-    por(preg_round_up, preg_round_normal, preg_round_subnormal, preg_b32);
-    vsel(vb32_shared_exp, vb32_shared_exp_inc, vb32_shared_exp, preg_round_up);
-    vsub(vb32_bf16_scale_bits, vb32_exp_max, vb32_shared_exp, preg_b32);
-    vshls((vector_u32&)vb32_bf16_scale_bits, (vector_u32&)vb32_bf16_scale_bits, bf16ExpShift, preg_b32, MODE_ZEROING);
-    vcmps_eq(preg_exp_ff, vb32_exponent, 0xFF, preg_b32);
-    pnot(preg_mant_eq_zero, preg_mant_gt_zero, preg_b32);
-    pand(preg_inf, preg_exp_ff, preg_mant_eq_zero, preg_b32);
-    pand(preg_nan, preg_exp_ff, preg_mant_gt_zero, preg_b32);
-    vsel(vb32_bf16_scale_bits, vb32_bf16_min_rcp, vb32_bf16_scale_bits, preg_inf);
-    vsel(vb32_shared_exp, vb32_exp_max, vb32_shared_exp, preg_inf);
-    vsel(vb32_bf16_scale_bits, vb32_bf16_nan, vb32_bf16_scale_bits, preg_nan);
-    vsel(vb32_shared_exp, vb32_exp_nan, vb32_shared_exp, preg_nan);
-}
-
-template <typename T, typename NvFormatSpec>
-PTO_INTERNAL void ExtractNVExponentAndScalingB16_2D_Packed(
-    __ubuf__ T* maxPtr, __ubuf__ uint8_t* expPtr, __ubuf__ T* scalingPtr, unsigned validRows,
-    unsigned validGroupsPerRow, unsigned expColStride)
-{
-    constexpr float descaleMultiplier = NvFormatSpec::descaleMultiplier;
-    constexpr uint32_t b16SpecialScaleBits = NvFormatSpec::b16SpecialScaleBits;
-    vector_s32 vb32_exp_nan, vb32_bf16_nan, vb32_bf16_min_rcp, vb32_exp_mask, vb32_mantissa_mask, vb32_exp_max;
-    InitB16NvExpScalingCtx<NvFormatSpec>(
-        vb32_exp_mask, vb32_mantissa_mask, vb32_exp_nan, vb32_bf16_nan, vb32_bf16_min_rcp, vb32_exp_max,
-        b16SpecialScaleBits);
-    uint32_t oneB16 = 1;
-    uint32_t oneB32 = 1;
-    MaskReg preg_b16 = CreatePredicate<T>(oneB16);
-    MaskReg preg_b32 = CreatePredicate<float>(oneB32);
-    UnalignReg ureg_exp;
-    UnalignReg ureg_scaling;
-    __ubuf__ uint16_t* scaleWritePtr = (__ubuf__ uint16_t*)scalingPtr;
-    for (uint16_t row = 0; row < (uint16_t)validRows; ++row) {
-        __ubuf__ T* maxReadPtr = maxPtr + (uint32_t)row * validGroupsPerRow;
-        __ubuf__ uint8_t* expWritePtr = expPtr + (uint32_t)row * expColStride;
-        for (uint16_t group = 0; group < (uint16_t)validGroupsPerRow; ++group) {
-            RegTensor<T> vb16_max;
-            vector_s32 vb32_shared_exp, vb32_bf16_scale_bits;
-            vlds(vb16_max, maxReadPtr + group, 0, BRC_B16);
-            ComputeB16NvExpScaling<T, NvFormatSpec>(
-                vb32_shared_exp, vb32_bf16_scale_bits, vb16_max, preg_b16, preg_b32, vb32_exp_mask, vb32_mantissa_mask,
-                vb32_exp_max, vb32_exp_nan, vb32_bf16_nan, vb32_bf16_min_rcp, descaleMultiplier);
-            vstus(ureg_exp, 1, (RegTensor<uint8_t>&)vb32_shared_exp, expWritePtr, POST_UPDATE);
-            vstus(ureg_scaling, 1, (vector_u16&)vb32_bf16_scale_bits, scaleWritePtr, POST_UPDATE);
+        for (uint16_t t = 0; t < tailChunks; ++t) {
+            __ubuf__ uint8_t* tailSrc = rowSrc + (uint32_t)fullChunks * 256u;
+            vldas(ureg_load, tailSrc);
+            vldus(vu8_exp, ureg_load, tailSrc);
+            if constexpr (AlignedRows) {
+                vsts(vu8_exp, rowDst, (uint32_t)fullChunks * 256u, NORM_B8, pregTail);
+            } else {
+                vstus(ureg_store, tailBytes, vu8_exp, rowDst, POST_UPDATE);
+            }
         }
-        vstas(ureg_exp, expWritePtr, 0, POST_UPDATE);
+        if constexpr (!AlignedRows) {
+            vstas(ureg_store, rowDst, 0, POST_UPDATE);
+        }
     }
-    vstas(ureg_scaling, scaleWritePtr, 0, POST_UPDATE);
 }
 
+// Copy packed exponent bytes into the 2D exponent tile while preserving pad bytes
+// [validGroupsPerRow, expColStride) on every row. Handles rows wider than 256 B by
+// chunking into 256 B VLs plus a predicated tail.
+template <bool AlignedRows>
+PTO_INTERNAL void CopyExponentRows(
+    __ubuf__ uint8_t* packedExpPtr, __ubuf__ uint8_t* expPtr, unsigned validRows, unsigned validGroupsPerRow,
+    unsigned expColStride)
+{
+    uint16_t startRow = 0;
+    if constexpr (AlignedRows) {
+        if (expColStride == 32u && validGroupsPerRow == 4u && validRows >= 8u) {
+            startRow = ScatterExponentRows4BIn32B(packedExpPtr, expPtr, validRows);
+        } else if (expColStride == 32u && validGroupsPerRow == 2u && validRows >= 8u) {
+            startRow = ScatterExponentRows2BIn32B(packedExpPtr, expPtr, validRows);
+        } else if (
+            (expColStride == 32u || expColStride == 64u || expColStride == 128u) && validGroupsPerRow < expColStride) {
+            startRow = ScatterExponentRowsPow2Stride(packedExpPtr, expPtr, validRows, validGroupsPerRow, expColStride);
+        }
+    }
+    if (startRow < (uint16_t)validRows) {
+        CopyExponentRowsFallback<AlignedRows>(
+            packedExpPtr, expPtr, startRow, validRows, validGroupsPerRow, expColStride);
+    }
+}
+
+// Flat exponent/scaling extraction for 2D exp tiles: extracts all rows contiguously
+// (into maxPtr when strided), then scatters rows into expPtr without touching pad bytes.
 template <typename T, typename OcpFormatSpec, typename NvFormatSpec, QuantScaleAlg scale_alg>
 PTO_INTERNAL void ExtractMxExponentAndScaling_2D_Packed(
     __ubuf__ T* maxPtr, __ubuf__ uint8_t* expPtr, __ubuf__ T* scalingPtr, unsigned validRows,
     unsigned validGroupsPerRow, unsigned expColStride)
 {
+    uint32_t totalGroups = (uint32_t)validRows * validGroupsPerRow;
+    bool packedExp = (expColStride == validGroupsPerRow);
+    __ubuf__ uint8_t* packedExpPtr = packedExp ? expPtr : (__ubuf__ uint8_t*)maxPtr;
     if constexpr (scale_alg == QuantScaleAlg::NV) {
-        ExtractNVExponentAndScalingB16_2D_Packed<T, NvFormatSpec>(
-            maxPtr, expPtr, scalingPtr, validRows, validGroupsPerRow, expColStride);
+        ExtractNVExponentAndScalingB16<T, NvFormatSpec>(maxPtr, packedExpPtr, scalingPtr, totalGroups);
     } else {
-        ExtractMxOcpExponentAndScaling_2D_Packed<T, OcpFormatSpec>(
-            maxPtr, expPtr, scalingPtr, validRows, validGroupsPerRow, expColStride);
+        ExtractMxOcpExponentAndScaling<T, OcpFormatSpec>(
+            maxPtr, packedExpPtr, scalingPtr, CeilDivision(totalGroups, (uint32_t)(CCE_VL / sizeof(T))), totalGroups);
+    }
+    if (!packedExp) {
+        mem_bar(VST_VLD);
+        if (expColStride % 32u == 0) {
+            CopyExponentRows<true>(packedExpPtr, expPtr, validRows, validGroupsPerRow, expColStride);
+        } else {
+            CopyExponentRows<false>(packedExpPtr, expPtr, validRows, validGroupsPerRow, expColStride);
+        }
     }
 }
 
@@ -1309,6 +1716,9 @@ PTO_INTERNAL void ExtractE2M1ExponentAndScaling_2D_Packed(
 }
 
 template <typename T>
+PTO_INTERNAL void StageScaleWindow(__ubuf__ T* packedScalingPtr, __ubuf__ T* scaleTmpPtr, unsigned groupCount);
+
+template <typename T>
 PTO_INTERNAL void BuildPackedScaleWindow(__ubuf__ T* packedScalingPtr, __ubuf__ T* scaleTmpPtr, unsigned groupCount)
 {
     RegTensor<T> v_scale;
@@ -1321,12 +1731,43 @@ PTO_INTERNAL void BuildPackedScaleWindow(__ubuf__ T* packedScalingPtr, __ubuf__ 
     vstas(ureg_scale, writePtr, 0, POST_UPDATE);
 }
 
-// Packed 2D quantization. scaling is read from tight
-// [validRows, groupsPerRow] layout, copied to an aligned
-// 8-group temp in maxTmpPtr, then the existing DINTLV/P0-P3
-// FP8 packer is reused for the row window.
-template <typename T>
-PTO_INTERNAL void CalcQuantizedFP8Values_2D_Packed(
+// Stage one row of packed B16 scales into an aligned scratch buffer before row quantization.
+template <typename T, bool FastStage>
+PTO_INTERNAL void StageRowScales(
+    __ubuf__ T* srcRowScales, __ubuf__ T* dstRowScales, uint32_t groupCount, MaskReg& pregAll)
+{
+    if constexpr (!FastStage) {
+        BuildPackedScaleWindow(srcRowScales, dstRowScales, groupCount);
+        mem_bar(VST_VLD);
+        return;
+    }
+    constexpr uint32_t kElemsPerVL = CCE_VL / sizeof(T);
+    uint16_t fullVls = static_cast<uint16_t>(groupCount / kElemsPerVL);
+    uint32_t tailGroups = groupCount - (uint32_t)fullVls * kElemsPerVL;
+    uint16_t tailVls = static_cast<uint16_t>(CeilDivision(groupCount, kElemsPerVL) - fullVls);
+    uint32_t tailCnt = tailGroups;
+    MaskReg pregTail = CreatePredicate<T>(tailCnt);
+    RegTensor<T> v_scale;
+    UnalignReg ureg;
+    for (uint16_t v = 0; v < fullVls; ++v) {
+        __ubuf__ T* p = srcRowScales + (uint32_t)v * kElemsPerVL;
+        vldas(ureg, p);
+        vldus(v_scale, ureg, p);
+        vsts((vector_u16&)v_scale, (__ubuf__ uint16_t*)dstRowScales, (uint32_t)v * kElemsPerVL, NORM_B16, pregAll);
+    }
+    for (uint16_t t = 0; t < tailVls; ++t) {
+        __ubuf__ T* p = srcRowScales + (uint32_t)fullVls * kElemsPerVL;
+        vldas(ureg, p);
+        vldus(v_scale, ureg, p);
+        vsts(
+            (vector_u16&)v_scale, (__ubuf__ uint16_t*)dstRowScales, (uint32_t)fullVls * kElemsPerVL, NORM_B16,
+            pregTail);
+    }
+    mem_bar(VST_VLD);
+}
+
+template <typename T, bool PartialLastWindow, bool FastStage>
+PTO_INTERNAL void CalcQuantizedFP8Values_2D_Packed_Rows(
     __ubuf__ T* srcPtr, __ubuf__ T* scalingPtr, __ubuf__ uint8_t* dstPtr, __ubuf__ T* maxTmpPtr,
     __ubuf__ uint8_t* expPtr, unsigned validRows, unsigned validCols, unsigned srcCols, unsigned expColStride)
 {
@@ -1335,32 +1776,59 @@ PTO_INTERNAL void CalcQuantizedFP8Values_2D_Packed(
     uint32_t groupsPerRow = CeilDivision((uint32_t)validCols, kGroupSize);
     uint32_t totalGroups = (uint32_t)validRows * groupsPerRow;
     uint16_t windowsPerRow = (uint16_t)CeilDivision(groupsPerRow, kGroupsPerWindow);
+    uint16_t completeWindows = windowsPerRow - (PartialLastWindow ? 1 : 0);
+    MaskReg preg_b16 = pset_b16(PAT_ALL);
+    MaskReg preg_f32 = pset_b32(PAT_ALL);
+    MaskReg preg_b8 = pset_b8(PAT_ALL);
+    const bool useExpScratch = !FastStage && (totalGroups < kGroupsPerWindow);
+    __ubuf__ uint8_t* scaleTmpBase = useExpScratch ? (expPtr + 16u) : (__ubuf__ uint8_t*)maxTmpPtr;
+    uint32_t scaleTmpStrideBytes = useExpScratch ? expColStride : 0u;
     for (uint16_t row = 0; row < (uint16_t)validRows; ++row) {
         __ubuf__ T* srcRow = srcPtr + (uint32_t)row * srcCols;
         __ubuf__ uint8_t* dstRow = dstPtr + (uint32_t)row * srcCols;
         __ubuf__ T* scaleRow = scalingPtr + (uint32_t)row * groupsPerRow;
-        __ubuf__ T* scaleTmpPtr = maxTmpPtr;
-        if (totalGroups < kGroupsPerWindow) {
-            scaleTmpPtr = (__ubuf__ T*)(expPtr + (uint32_t)row * expColStride + 16);
+        __ubuf__ T* rowScales = scaleRow;
+        if constexpr (PartialLastWindow) {
+            __ubuf__ T* scaleTmpPtr = (__ubuf__ T*)(scaleTmpBase + (uint32_t)row * scaleTmpStrideBytes);
+            StageRowScales<T, FastStage>(scaleRow, scaleTmpPtr, groupsPerRow, preg_b16);
+            rowScales = scaleTmpPtr;
         }
-        for (uint16_t window = 0; window < windowsPerRow; ++window) {
-            uint32_t groupBase = (uint32_t)window * kGroupsPerWindow;
+        for (uint16_t window = 0; window < completeWindows; ++window) {
+            uint32_t colOff = (uint32_t)window * kGroupsPerWindow * kGroupSize;
+            CalcQuantizedFP8Values_B16_FullWindow<T>(
+                srcRow, rowScales + (uint32_t)window * kGroupsPerWindow, dstRow + colOff, 0, colOff, preg_b16, preg_f32,
+                preg_b8);
+        }
+        if constexpr (PartialLastWindow) {
+            uint32_t groupBase = (uint32_t)(windowsPerRow - 1) * kGroupsPerWindow;
             uint32_t groupsThisWindow = groupsPerRow - groupBase;
-            if (groupsThisWindow > kGroupsPerWindow)
-                groupsThisWindow = kGroupsPerWindow;
-            BuildPackedScaleWindow(scaleRow + groupBase, scaleTmpPtr, groupsThisWindow);
-            mem_bar(VST_VLD);
             uint32_t colOff = groupBase * kGroupSize;
-            uint32_t remaining = groupsThisWindow * kGroupSize;
-            CalcQuantizedFP8Values_B16_Window<T>(srcRow, scaleTmpPtr, dstRow + colOff, 0, colOff, remaining);
+            CalcQuantizedFP8Values_B16_Window<T>(
+                srcRow, rowScales + groupBase, dstRow + colOff, 0, colOff, groupsThisWindow * kGroupSize);
         }
     }
 }
 
-// Initialise the broadcast f32 exponent/scaling constants.
-// NV and OCP share most masks; only the special-case
-// sentinels differ. Kept small to stay under the 50-line
-// body limit for the per-algorithm compute helpers below.
+template <typename T>
+PTO_INTERNAL void CalcQuantizedFP8Values_2D_Packed(
+    __ubuf__ T* srcPtr, __ubuf__ T* scalingPtr, __ubuf__ uint8_t* dstPtr, __ubuf__ T* maxTmpPtr,
+    __ubuf__ uint8_t* expPtr, unsigned validRows, unsigned validCols, unsigned srcCols, unsigned expColStride)
+{
+    uint32_t groupsPerRow = CeilDivision((uint32_t)validCols, 32u);
+    uint32_t totalGroups = (uint32_t)validRows * groupsPerRow;
+    if (groupsPerRow % 8u == 0) {
+        CalcQuantizedFP8Values_2D_Packed_Rows<T, false, true>(
+            srcPtr, scalingPtr, dstPtr, maxTmpPtr, expPtr, validRows, validCols, srcCols, expColStride);
+    } else if (totalGroups >= 16u) {
+        CalcQuantizedFP8Values_2D_Packed_Rows<T, true, true>(
+            srcPtr, scalingPtr, dstPtr, maxTmpPtr, expPtr, validRows, validCols, srcCols, expColStride);
+    } else {
+        CalcQuantizedFP8Values_2D_Packed_Rows<T, true, false>(
+            srcPtr, scalingPtr, dstPtr, maxTmpPtr, expPtr, validRows, validCols, srcCols, expColStride);
+    }
+}
+
+// Broadcast FP32 exponent/scaling constants for NV or OCP 2D packed extraction.
 template <QuantScaleAlg scale_alg>
 PTO_INTERNAL void InitF32ExpScalingCtx(
     vector_s32& vb32_exp_mask, vector_s32& vb32_mantissa_mask, vector_s32& vb32_b8_nan, vector_s32& vb32_f32_nan,
@@ -1383,11 +1851,7 @@ PTO_INTERNAL void InitF32ExpScalingCtx(
     }
 }
 
-// NV per-group f32 exponent+scaling: ceil(log2(max*descale))
-// rounding, then Inf/NaN sentinels. Mirrors
-// ComputeF32NvExpAndScaling but takes the already
-// broadcast-loaded vb32_max (the 2D_Packed path loads via
-// BRC_B32).
+// Per-group NV FP32 exponent and reciprocal scaling on a broadcast-loaded group maximum.
 template <typename NvFormatSpec>
 PTO_INTERNAL void ComputeF32ExpScalingNV(
     vector_s32& vb32_shared_exp, vector_s32& vb32_scaling, vector_f32& vb32_max, MaskReg& preg_b32,
@@ -1493,6 +1957,42 @@ PTO_INTERNAL void ExtractB8ExponentAndScalingF32_2D_Packed(
 }
 
 template <QuantScaleAlg scale_alg>
+PTO_INTERNAL void TQuant_MXFP8_F32_2D_Flat(
+    __ubuf__ float* srcPtr, __ubuf__ uint8_t* expPtr, __ubuf__ uint8_t* dstPtr, __ubuf__ float* maxPtr,
+    __ubuf__ float* scalingPtr, unsigned validRows, unsigned srcCols, unsigned groupsPerRow, unsigned expColStride,
+    MaskReg& pregLower32, MaskReg& pregUpper32)
+{
+    constexpr uint32_t elementsPerRepeat = CCE_VL / sizeof(float);
+    uint32_t totalElems = (uint32_t)validRows * srcCols;
+    uint32_t totalGroups = totalElems / 32u;
+    uint16_t totalVls = static_cast<uint16_t>(CeilDivision(totalElems, elementsPerRepeat));
+    ReduceMxF32AbsMaxFlat(
+        srcPtr, maxPtr, totalElems, totalVls, elementsPerRepeat, pregLower32, pregUpper32, totalElems <= 1024u);
+    mem_bar(VST_VLD);
+    bool packedExp = (expColStride == groupsPerRow);
+    __ubuf__ uint8_t* packedExpPtr = packedExp ? expPtr : (__ubuf__ uint8_t*)maxPtr;
+    unsigned expLoopCount = CeilDivision(totalGroups, elementsPerRepeat);
+    if constexpr (scale_alg == QuantScaleAlg::NV) {
+        ExtractB8ExponentAndScalingNV<false>(
+            maxPtr, packedExpPtr, scalingPtr, expLoopCount, totalGroups, elementsPerRepeat);
+    } else {
+        ExtractB8ExponentAndScaling<false>(
+            maxPtr, packedExpPtr, scalingPtr, expLoopCount, totalGroups, elementsPerRepeat);
+    }
+    if (!packedExp) {
+        mem_bar(VST_VLD);
+        if (expColStride % 32u == 0) {
+            CopyExponentRows<true>(packedExpPtr, expPtr, validRows, groupsPerRow, expColStride);
+        } else {
+            CopyExponentRows<false>(packedExpPtr, expPtr, validRows, groupsPerRow, expColStride);
+        }
+    }
+    mem_bar(VST_VLD);
+    CalcQuantizedFP8Values_CompactScale(
+        srcPtr, scalingPtr, dstPtr, totalVls, elementsPerRepeat, totalElems, pregLower32, pregUpper32);
+}
+
+template <QuantScaleAlg scale_alg>
 PTO_INTERNAL void TQuant_MXFP8_F32_2D(
     __ubuf__ float* srcPtr, __ubuf__ uint8_t* expPtr, __ubuf__ uint8_t* dstPtr, __ubuf__ float* maxPtr,
     __ubuf__ float* scalingPtr, unsigned validRows, unsigned validCols, unsigned srcCols, unsigned expColStride)
@@ -1500,10 +2000,15 @@ PTO_INTERNAL void TQuant_MXFP8_F32_2D(
     constexpr uint32_t kGroupSize = 32;
     constexpr uint32_t elementsPerRepeat = CCE_VL / sizeof(float);
     uint32_t groupsPerRow = CeilDivision((uint32_t)validCols, kGroupSize);
-    uint16_t vlCountPerRow = (uint16_t)CeilDivision((uint32_t)validCols, elementsPerRepeat);
     MaskReg preg_lower32 = pset_b32(PAT_VL32), preg_upper32, preg_ALL = pset_b32(PAT_ALL);
     pxor(preg_upper32, preg_ALL, preg_lower32, preg_ALL);
-
+    if ((validCols == srcCols) && (srcCols % kGroupSize == 0)) {
+        TQuant_MXFP8_F32_2D_Flat<scale_alg>(
+            srcPtr, expPtr, dstPtr, maxPtr, scalingPtr, validRows, srcCols, groupsPerRow, expColStride, preg_lower32,
+            preg_upper32);
+        return;
+    }
+    uint16_t vlCountPerRow = static_cast<uint16_t>(CeilDivision((uint32_t)validCols, elementsPerRepeat));
     for (uint16_t row = 0; row < (uint16_t)validRows; ++row) {
         AbsReduceMax_Naive(
             srcPtr + (uint32_t)row * srcCols, maxPtr + (uint32_t)row * groupsPerRow, validCols, vlCountPerRow,
@@ -1520,109 +2025,35 @@ PTO_INTERNAL void TQuant_MXFP8_F32_2D(
     }
 }
 
-// 2D-strided AbsReduceMax: per row run a fresh 1D reducer,
-// writing groupsPerRow group-maxes packed into row stride
-// `maxRowGroupStride` (T elements). Source pad columns must
-// be zero so per-row max over the full padded srcCols is
-// correct. Caller guarantees `maxRowGroupStride * sizeof(T)
-// % 32 == 0`.
-template <QuantScaleAlg scale_alg, typename T>
-PTO_INTERNAL void AbsReduceMax_b16_ND_2D_Strided(
-    __ubuf__ T* srcPtr, __ubuf__ T* maxPtr, unsigned validRows, unsigned srcCols, unsigned maxRowGroupStride)
-{
-    constexpr uint32_t elemPerVL = CCE_VL / sizeof(T);
-    uint16_t vlPerRow = (uint16_t)CeilDivision(srcCols, elemPerVL);
-    for (uint16_t row = 0; row < (uint16_t)validRows; ++row) {
-        if constexpr (scale_alg == QuantScaleAlg::NV && std::is_same<T, half>::value)
-            AbsReduceMax_b16_ND<T, false>(srcPtr + row * srcCols, maxPtr + row * maxRowGroupStride, vlPerRow, srcCols);
-        else
-            AbsReduceMax_b16_ND<T>(srcPtr + row * srcCols, maxPtr + row * maxRowGroupStride, vlPerRow, srcCols);
-    }
-}
-
-template <QuantScaleAlg scale_alg, typename T>
-PTO_INTERNAL void ExtractB8ExponentAndScaling_2D_Strided(
-    __ubuf__ T* maxPtr, __ubuf__ uint8_t* expPtr, __ubuf__ T* scalingPtr, unsigned validRows, unsigned srcCols,
-    unsigned maxRowGroupStride, unsigned expColStride, unsigned scalingRowGroupStride)
-{
-    constexpr uint32_t elementsPerVL = CCE_VL / sizeof(T);
-    uint32_t groupsPerRow = srcCols / 32;
-    uint16_t loopsPerRow = (uint16_t)CeilDivision(groupsPerRow, elementsPerVL);
-    for (uint16_t row = 0; row < (uint16_t)validRows; ++row) {
-        __ubuf__ T* maxRow = maxPtr + row * maxRowGroupStride;
-        __ubuf__ uint8_t* expRow = expPtr + row * expColStride;
-        __ubuf__ T* scalingRow = scalingPtr + row * scalingRowGroupStride;
-        if constexpr (scale_alg == QuantScaleAlg::NV) {
-            ExtractB8ExponentAndScalingNV(maxRow, expRow, scalingRow, loopsPerRow, groupsPerRow);
-        } else {
-            for (uint16_t i = 0; i < loopsPerRow; ++i) {
-                uint32_t off = i * elementsPerVL;
-                uint32_t rem = (groupsPerRow > off) ? (groupsPerRow - off) : 0;
-                if (rem > elementsPerVL)
-                    rem = elementsPerVL;
-                ExtractB8ExponentAndScalingVL<OcpF8E4M3Alg, T>(maxRow, expRow, scalingRow, off, rem);
-            }
-        }
-    }
-}
-
-template <typename T>
-PTO_INTERNAL void CalcQuantizedFP8Values_2D_Strided(
-    __ubuf__ T* srcPtr, __ubuf__ T* scalingPtr, __ubuf__ uint8_t* dstPtr, unsigned validRows, unsigned srcCols,
-    unsigned scalingRowGroupStride)
-{
-    constexpr uint32_t elementsPerVL_b16 = CCE_VL / sizeof(T);
-    constexpr uint32_t elementsPerDintlv = 2 * elementsPerVL_b16;
-    uint16_t loopsPerRow = (uint16_t)CeilDivision(srcCols, elementsPerDintlv);
-    for (uint16_t row = 0; row < (uint16_t)validRows; ++row) {
-        uint32_t srcRowOff = row * srcCols;
-        uint32_t dstRowOff = row * srcCols;
-        uint32_t scaleRowOff = row * scalingRowGroupStride;
-        for (uint16_t i = 0; i < loopsPerRow; ++i) {
-            uint32_t colOff = i * elementsPerDintlv;
-            uint32_t remaining = (srcCols > colOff) ? (srcCols - colOff) : 0;
-            if (remaining > elementsPerDintlv)
-                remaining = elementsPerDintlv;
-            CalcQuantizedFP8Values_B16_Window<T>(
-                srcPtr + srcRowOff, scalingPtr + scaleRowOff, dstPtr + dstRowOff, i, colOff, remaining);
-        }
-    }
-}
-
-// 2D-strided B16 → MXFP8 entry: produces exp in PyPTO's 2D
-// layout. `expColStride` = TileDataExp::Cols (bytes per row
-// in the user-visible exp tile). Caller (TQUANT_IMPL)
-// zero-pads source pad columns and guarantees max/scaling
-// scratch buffers are sized for `validRows *
-// paddedGroupsPerRow` B16 elements.
+// 2D-strided B16 -> MXFP8 entry writing E8M0 with row stride expColStride.
 template <QuantScaleAlg scale_alg, typename T>
 PTO_INTERNAL void TQuant_MXFP8_B16_2D(
     __ubuf__ T* srcPtr, __ubuf__ uint8_t* expPtr, __ubuf__ uint8_t* dstPtr, __ubuf__ T* maxPtr, __ubuf__ T* scalingPtr,
     unsigned validRows, unsigned validCols, unsigned srcCols, unsigned expColStride)
 {
     uint32_t groupsPerRow = CeilDivision((uint32_t)validCols, 32u);
+    const bool flat = (validCols == srcCols) && (srcCols % 32u == 0);
 
-    AbsReduceMax_b16_ND_2D_Packed<scale_alg, T>(srcPtr, maxPtr, validRows, validCols, srcCols);
+    if (flat) {
+        uint32_t totalElems = (uint32_t)validRows * srcCols;
+        uint16_t vlCount = (uint16_t)CeilDivision(totalElems, (uint32_t)(CCE_VL / sizeof(T)));
+        ReduceMxB16AbsMaxFlat<scale_alg, T, true>(srcPtr, maxPtr, vlCount, totalElems);
+    } else {
+        AbsReduceMax_b16_ND_2D_Packed<scale_alg, T, false>(srcPtr, maxPtr, validRows, validCols, srcCols);
+    }
     mem_bar(VST_VLD);
     ExtractB8ExponentAndScaling_2D_Packed<scale_alg, T>(
         maxPtr, expPtr, scalingPtr, validRows, groupsPerRow, expColStride);
     mem_bar(VST_VLD);
-    CalcQuantizedFP8Values_2D_Packed<T>(
-        srcPtr, scalingPtr, dstPtr, maxPtr, expPtr, validRows, validCols, srcCols, expColStride);
+    if (flat) {
+        CalcQuantizedFP8Values<T>(srcPtr, scalingPtr, dstPtr, (uint32_t)validRows * srcCols);
+    } else {
+        CalcQuantizedFP8Values_2D_Packed<T>(
+            srcPtr, scalingPtr, dstPtr, maxPtr, expPtr, validRows, validCols, srcCols, expColStride);
+    }
 }
 
-// B16 (BF16/FP16) -> MXFP8 quantization: AbsReduceMax +
-// ExponentScaling + FP8 conversion. When validCols ==
-// srcCols (static == dynamic width), the source tile is
-// contiguous in UB so the flat 1D reducer applies. Otherwise
-// rows are padded to srcCols (ZeroPadSourceTile) and we
-// dispatch the 2D per-row reducer that honors the row
-// stride. The 2D Extract/Calc passes are only used when
-// srcCols % 512 == 0 (NORM 32 B / E2B_B16 16 B alignment),
-// else we fall back to the flat Extract/Calc over the
-// zero-padded buffer (pad lanes are zero so the result is
-// exact; TSTORE trims pad cols via the GM shape).
-// 2D-strided B16 -> MXFP8 path: per-row max, then choose aligned 2D or flat
+// 2D-strided B16 -> MXFP8 path for flat-exp tiles: per-row max, then aligned 2D or flat
 // extract/quantize depending on srcCols alignment and scale algorithm.
 template <QuantScaleAlg scale_alg, typename T>
 PTO_INTERNAL void TQuant_MXFP8_B16_2D(
@@ -1630,10 +2061,7 @@ PTO_INTERNAL void TQuant_MXFP8_B16_2D(
     unsigned exp_loop_count, uint32_t numGroups, uint32_t total_elements_count, unsigned validRows, unsigned validCols,
     unsigned srcCols)
 {
-    if constexpr (scale_alg == QuantScaleAlg::NV && std::is_same<T, half>::value)
-        AbsReduceMax_b16_ND_2D<T, false>(srcPtr, maxPtr, validRows, validCols, srcCols);
-    else
-        AbsReduceMax_b16_ND_2D(srcPtr, maxPtr, validRows, validCols, srcCols);
+    AbsReduceMax_b16_ND_2D<T, false>(srcPtr, maxPtr, validRows, validCols, srcCols);
     mem_bar(VST_VLD);
     if constexpr (scale_alg == QuantScaleAlg::NV) {
         ExtractB8ExponentAndScalingNV(maxPtr, expPtr, scalingPtr, exp_loop_count, numGroups);
@@ -1657,12 +2085,30 @@ PTO_INTERNAL void TQuant_MXFP8_B16(
     unsigned validCols, unsigned srcCols)
 {
     __ubuf__ T* maxPtr_backup = maxPtr;
-    if (validCols == srcCols) {
+    // ZeroPadSourceTile already zeroed [validCols, srcCols); when every group is valid,
+    // all three stages can run flat across the padded buffer.
+    const bool canRunFlat = (validCols == srcCols) || ((srcCols % 32u == 0) && (validCols + 32u > srcCols));
+    if (canRunFlat) {
         ReduceMxB16AbsMaxFlat<scale_alg>(srcPtr, maxPtr, vl_count, total_elements_count);
-        // Board: add VST_VST alongside VST_VLD/VV_ALL. Sim orders stores implicitly,
-        // board does not — missing VST_VST lets Phase-3 E2B_B16 read stale scaling.
         mem_bar(VST_VLD);
         maxPtr = maxPtr_backup;
+        constexpr uint32_t kSplitAlignGroups = (scale_alg == QuantScaleAlg::NV) ? 128u : 256u;
+        if constexpr (std::is_same<T, bfloat16_t>::value) {
+            if (maxPtr != scalingPtr && numGroups >= kSplitAlignGroups && (numGroups % kSplitAlignGroups == 0) &&
+                total_elements_count == numGroups * 32u) {
+                if constexpr (scale_alg == QuantScaleAlg::NV) {
+                    ExtractMxNvExponentAndSplitDoubledScaling<NvMxFp8E4M3Spec>(maxPtr, expPtr, scalingPtr, numGroups);
+                } else {
+                    ExtractMxOcpExponentAndSplitDoubledScaling<OcpMxFp8E4M3Spec>(maxPtr, expPtr, scalingPtr, numGroups);
+                }
+                mem_bar(VST_VLD);
+                uint16_t halfWindows = static_cast<uint16_t>((total_elements_count / 256u) / 2u);
+                uint32_t halfElems = (uint32_t)halfWindows * 256u;
+                CalcQuantizedFP8Values_Bf16_PairLeafRange(srcPtr, scalingPtr, dstPtr, halfWindows);
+                CalcQuantizedFP8Values_Bf16_PairLeafRange(srcPtr + halfElems, maxPtr, dstPtr + halfElems, halfWindows);
+                return;
+            }
+        }
         if constexpr (scale_alg == QuantScaleAlg::NV)
             ExtractB8ExponentAndScalingNV(maxPtr, expPtr, scalingPtr, exp_loop_count, numGroups);
         else
@@ -1679,15 +2125,10 @@ PTO_INTERNAL void TQuant_MXFP8_B16(
 template <QuantScaleAlg scale_alg, typename T>
 PTO_INTERNAL void TQuant_MXFP4_E2M1_B16(
     __ubuf__ T* srcPtr, __ubuf__ uint8_t* expPtr, __ubuf__ uint8_t* dstPtr, __ubuf__ T* maxPtr, __ubuf__ T* scalingPtr,
-    uint16_t vl_count, unsigned exp_loop_count, uint32_t numGroups, uint32_t total_elements_count, unsigned validCols,
-    unsigned srcCols)
+    uint16_t vl_count, unsigned exp_loop_count, uint32_t numGroups, uint32_t total_elements_count)
 {
-    (void)validCols;
-    (void)srcCols;
-    __ubuf__ T* maxPtr_backup = maxPtr;
     ReduceMxB16AbsMaxFlat<scale_alg>(srcPtr, maxPtr, vl_count, total_elements_count);
     mem_bar(VST_VLD);
-    maxPtr = maxPtr_backup;
     if constexpr (scale_alg == QuantScaleAlg::NV)
         ExtractE2M1ExponentAndScalingNV(maxPtr, expPtr, scalingPtr, exp_loop_count, numGroups);
     else
@@ -1696,62 +2137,200 @@ PTO_INTERNAL void TQuant_MXFP4_E2M1_B16(
     if constexpr (std::is_same<T, half>::value)
         CalcQuantizedFP4E2M1Values_Half(srcPtr, scalingPtr, dstPtr, numGroups);
     else
-        CalcQuantizedFP4E2M1Values_Bf16(srcPtr, scalingPtr, dstPtr, numGroups);
+        CalcQuantizedFP4E2M1Values_Bf16_A5(srcPtr, scalingPtr, dstPtr, numGroups);
 }
 
+// Copy one window of packed B16 scales into an aligned scratch buffer for E2B_B16.
+template <typename T>
+PTO_INTERNAL void StageScaleWindow(__ubuf__ T* packedScalingPtr, __ubuf__ T* scaleTmpPtr, unsigned groupCount)
+{
+    uint32_t count = groupCount;
+    MaskReg preg_scale = CreatePredicate<T>(count);
+    RegTensor<T> v_scale;
+    UnalignReg ureg;
+    vldas(ureg, packedScalingPtr);
+    vldus(v_scale, ureg, packedScalingPtr);
+    vsts((vector_u16&)v_scale, (__ubuf__ uint16_t*)scaleTmpPtr, 0, NORM_B16, preg_scale);
+}
+
+template <typename T>
+PTO_INTERNAL void QuantizeFp4RowWindowTyped(
+    __ubuf__ T* srcPtr, __ubuf__ T* scalingPtr, __ubuf__ uint8_t* dstPtr, vector_u32& vLo16Mask, vector_u32& vHi16Mask,
+    vector_u32& vBit16, MaskReg& pregB16, MaskReg& pregB32, MaskReg& pregB8)
+{
+    if constexpr (std::is_same<T, half>::value) {
+        CalcQuantizedFP4E2M1Values_Half_RowWindowMask(
+            srcPtr, scalingPtr, dstPtr, vLo16Mask, vHi16Mask, vBit16, pregB16, pregB32, pregB8);
+    } else {
+        (void)vLo16Mask;
+        (void)vHi16Mask;
+        (void)vBit16;
+        CalcQuantizedFP4E2M1Values_Bf16_RowWindowMask(srcPtr, scalingPtr, dstPtr, pregB16, pregB32, pregB8);
+    }
+}
+
+// Per-row MXFP4 quantization for 32 B-aligned destination rows using hoisted PAT_ALL
+// and tail predicates (staging row scales once per row when StageScales is true).
+template <typename T, unsigned SrcCols, unsigned DstRowStrideBytes, bool StageScales, bool FastStage>
+PTO_INTERNAL void CalcQuantizedFP4E2M1Values_2D_Rows(
+    __ubuf__ T* srcPtr, __ubuf__ T* scalingPtr, __ubuf__ uint8_t* dstPtr, __ubuf__ T* scaleTmpPtr, unsigned validRows,
+    unsigned validCols)
+{
+    constexpr uint32_t kGroupSize = 32;
+    constexpr uint32_t kPackedBytesPerGroup = kGroupSize / 2;
+    uint32_t groupsPerRow = CeilDivision((uint32_t)validCols, kGroupSize);
+    uint16_t fullWindows = static_cast<uint16_t>(groupsPerRow / 8u);
+    uint32_t tailGroupBase = (uint32_t)fullWindows * 8u;
+    uint32_t tailB16Lanes = (groupsPerRow - tailGroupBase) * 16u;
+    uint32_t tailB32Lanes = (groupsPerRow - tailGroupBase) * 8u;
+    MaskReg pregB16 = pset_b16(PAT_ALL), pregB32 = pset_b32(PAT_ALL), pregB8 = pset_b8(PAT_ALL);
+    MaskReg pregTailB16 = CreatePredicate<T>(tailB16Lanes);
+    MaskReg pregTailB32 = CreatePredicate<uint32_t>(tailB32Lanes);
+    vector_u32 v_lo16_mask, v_hi16_mask, v_bit16;
+    if constexpr (std::is_same<T, half>::value) {
+        vbr(v_lo16_mask, (uint32_t)0x0000FFFFu);
+        vbr(v_hi16_mask, (uint32_t)0xFFFF0000u);
+        vbr(v_bit16, (uint32_t)0x00010000u);
+    }
+    for (uint16_t row = 0; row < (uint16_t)validRows; ++row) {
+        __ubuf__ T* srcRow = srcPtr + (uint32_t)row * SrcCols;
+        __ubuf__ T* scaleRow = scalingPtr + (uint32_t)row * groupsPerRow;
+        __ubuf__ uint8_t* dstRow = dstPtr + (uint32_t)row * DstRowStrideBytes;
+        __ubuf__ T* rowScales = scaleRow;
+        if constexpr (StageScales) {
+            StageRowScales<T, FastStage>(scaleRow, scaleTmpPtr, groupsPerRow, pregB16);
+            rowScales = scaleTmpPtr;
+        }
+        for (uint16_t w = 0; w < fullWindows; ++w) {
+            uint32_t g = (uint32_t)w * 8u;
+            QuantizeFp4RowWindowTyped<T>(
+                srcRow + g * kGroupSize, rowScales + g, dstRow + g * kPackedBytesPerGroup, v_lo16_mask, v_hi16_mask,
+                v_bit16, pregB16, pregB32, pregB8);
+        }
+        if constexpr (StageScales) {
+            QuantizeFp4RowWindowTyped<T>(
+                srcRow + tailGroupBase * kGroupSize, rowScales + tailGroupBase,
+                dstRow + tailGroupBase * kPackedBytesPerGroup, v_lo16_mask, v_hi16_mask, v_bit16, pregTailB16,
+                pregTailB32, pregB8);
+        }
+    }
+}
+
+template <typename T>
+PTO_INTERNAL void StageAndQuantizeFp4UnalignedWindow(
+    __ubuf__ T* srcRow, __ubuf__ T* scaleRow, __ubuf__ uint8_t* dstRow, __ubuf__ T* scaleTmpPtr, uint32_t groupBase,
+    uint32_t groupCount)
+{
+    constexpr uint32_t kGroupSize = 32;
+    constexpr uint32_t kPackedBytesPerGroup = kGroupSize / 2;
+    StageScaleWindow(scaleRow + groupBase, scaleTmpPtr, groupCount);
+    mem_bar(VST_VLD);
+    if constexpr (std::is_same<T, half>::value) {
+        CalcQuantizedFP4E2M1Values_Half<false>(
+            srcRow + groupBase * kGroupSize, scaleTmpPtr, dstRow + groupBase * kPackedBytesPerGroup, groupCount);
+    } else {
+        CalcQuantizedFP4E2M1Values_Bf16_A5<false>(
+            srcRow + groupBase * kGroupSize, scaleTmpPtr, dstRow + groupBase * kPackedBytesPerGroup, groupCount);
+    }
+}
+
+// Quantize of the padded path (validCols != SrcCols), per row. With a destination row stride that
+// is a multiple of 32 every window takes the masked leaf above.
 template <typename T, unsigned SrcCols, unsigned DstRowStrideBytes>
 PTO_INTERNAL void CalcQuantizedFP4E2M1Values_2D_Packed(
     __ubuf__ T* srcPtr, __ubuf__ T* scalingPtr, __ubuf__ uint8_t* dstPtr, __ubuf__ T* scaleTmpPtr,
     __ubuf__ uint8_t* expPtr, unsigned validRows, unsigned validCols, unsigned expColStride)
 {
-    constexpr uint32_t kGroupSize = 32;
+    uint32_t groupsPerRow = CeilDivision((uint32_t)validCols, 32u);
+    if constexpr (DstRowStrideBytes % 32 == 0) {
+        uint32_t totalGroups = (uint32_t)validRows * groupsPerRow;
+        if (groupsPerRow % 8u == 0) {
+            CalcQuantizedFP4E2M1Values_2D_Rows<T, SrcCols, DstRowStrideBytes, false, true>(
+                srcPtr, scalingPtr, dstPtr, scaleTmpPtr, validRows, validCols);
+        } else if (totalGroups >= 16u) {
+            CalcQuantizedFP4E2M1Values_2D_Rows<T, SrcCols, DstRowStrideBytes, true, true>(
+                srcPtr, scalingPtr, dstPtr, scaleTmpPtr, validRows, validCols);
+        } else {
+            CalcQuantizedFP4E2M1Values_2D_Rows<T, SrcCols, DstRowStrideBytes, true, false>(
+                srcPtr, scalingPtr, dstPtr, scaleTmpPtr, validRows, validCols);
+        }
+        return;
+    }
+    (void)expPtr;
+    (void)expColStride;
     constexpr uint32_t kGroupsPerWindow = 8;
-    constexpr uint32_t kPackedBytesPerGroup = kGroupSize / 2;
-    uint32_t groupsPerRow = CeilDivision((uint32_t)validCols, kGroupSize);
-    uint32_t totalGroups = (uint32_t)validRows * groupsPerRow;
-    uint16_t windowsPerRow = (uint16_t)CeilDivision(groupsPerRow, kGroupsPerWindow);
+    uint16_t fullWindows = static_cast<uint16_t>(groupsPerRow / kGroupsPerWindow);
+    uint32_t tailBase = (uint32_t)fullWindows * kGroupsPerWindow;
+    uint32_t tailGroups = groupsPerRow - tailBase;
+    uint16_t hasTail = static_cast<uint16_t>(CeilDivision(groupsPerRow, kGroupsPerWindow) - fullWindows);
     for (uint16_t row = 0; row < (uint16_t)validRows; ++row) {
         __ubuf__ T* srcRow = srcPtr + (uint32_t)row * SrcCols;
         __ubuf__ T* scaleRow = scalingPtr + (uint32_t)row * groupsPerRow;
         __ubuf__ uint8_t* dstRow = dstPtr + (uint32_t)row * DstRowStrideBytes;
-        __ubuf__ T* rowScaleTmp = scaleTmpPtr;
-        (void)totalGroups;
-        (void)expPtr;
-        (void)expColStride;
-        for (uint16_t window = 0; window < windowsPerRow; ++window) {
-            uint32_t groupBase = (uint32_t)window * kGroupsPerWindow;
-            uint32_t groupsThisWindow = groupsPerRow - groupBase;
-            if (groupsThisWindow > kGroupsPerWindow)
-                groupsThisWindow = kGroupsPerWindow;
-            BuildPackedScaleWindow(scaleRow + groupBase, rowScaleTmp, groupsThisWindow);
-            mem_bar(VST_VLD);
-            if constexpr (std::is_same<T, half>::value) {
-                CalcQuantizedFP4E2M1Values_Half(
-                    srcRow + groupBase * kGroupSize, rowScaleTmp, dstRow + groupBase * kPackedBytesPerGroup,
-                    groupsThisWindow);
-            } else {
-                CalcQuantizedFP4E2M1Values_Bf16(
-                    srcRow + groupBase * kGroupSize, rowScaleTmp, dstRow + groupBase * kPackedBytesPerGroup,
-                    groupsThisWindow);
-            }
+        for (uint16_t window = 0; window < fullWindows; ++window) {
+            StageAndQuantizeFp4UnalignedWindow<T>(
+                srcRow, scaleRow, dstRow, scaleTmpPtr, (uint32_t)window * kGroupsPerWindow, kGroupsPerWindow);
+        }
+        for (uint16_t t = 0; t < hasTail; ++t) {
+            StageAndQuantizeFp4UnalignedWindow<T>(srcRow, scaleRow, dstRow, scaleTmpPtr, tailBase, tailGroups);
         }
     }
 }
 
+// 2D-strided B16 -> MXFP4 entry: runs flat Stage 1/3 when rows are contiguous and
+// 32-aligned, and keeps per-row staging/scatter for padded or strided layouts.
 template <QuantScaleAlg scale_alg, typename T, unsigned SrcCols, unsigned DstRowStrideBytes>
 PTO_INTERNAL void TQuant_MXFP4_E2M1_B16_2D(
     __ubuf__ T* srcPtr, __ubuf__ uint8_t* expPtr, __ubuf__ uint8_t* dstPtr, __ubuf__ T* maxPtr, __ubuf__ T* scalingPtr,
     unsigned validRows, unsigned validCols, unsigned expColStride)
 {
     uint32_t groupsPerRow = CeilDivision((uint32_t)validCols, 32u);
+    // The flat passes need adjacent rows in the source and in the packed output, and rows that
+    // are a whole number of groups.
+    constexpr bool flatLayout = (DstRowStrideBytes == SrcCols / 2) && (SrcCols % 32u == 0);
+    const bool flat = flatLayout && (validCols == SrcCols);
 
-    AbsReduceMax_b16_ND_2D_Packed<scale_alg, T>(srcPtr, maxPtr, validRows, validCols, SrcCols);
+    if (flat) {
+        uint32_t totalElems = (uint32_t)validRows * (uint32_t)SrcCols;
+        uint16_t vlCount = (uint16_t)CeilDivision(totalElems, (uint32_t)(CCE_VL / sizeof(T)));
+        ReduceMxB16AbsMaxFlat<scale_alg, T, true>(srcPtr, maxPtr, vlCount, totalElems);
+    } else {
+        AbsReduceMax_b16_ND_2D_Packed<scale_alg, T, false>(srcPtr, maxPtr, validRows, validCols, SrcCols);
+    }
     mem_bar(VST_VLD);
     ExtractE2M1ExponentAndScaling_2D_Packed<scale_alg, T>(
         maxPtr, expPtr, scalingPtr, validRows, groupsPerRow, expColStride);
     mem_bar(VST_VLD);
-    CalcQuantizedFP4E2M1Values_2D_Packed<T, SrcCols, DstRowStrideBytes>(
-        srcPtr, scalingPtr, dstPtr, maxPtr, expPtr, validRows, validCols, expColStride);
+    if (flat) {
+        uint32_t totalGroups = (uint32_t)validRows * groupsPerRow;
+        if constexpr (std::is_same<T, half>::value) {
+            CalcQuantizedFP4E2M1Values_Half(srcPtr, scalingPtr, dstPtr, totalGroups);
+        } else {
+            CalcQuantizedFP4E2M1Values_Bf16_A5(srcPtr, scalingPtr, dstPtr, totalGroups);
+        }
+    } else {
+        CalcQuantizedFP4E2M1Values_2D_Packed<T, SrcCols, DstRowStrideBytes>(
+            srcPtr, scalingPtr, dstPtr, maxPtr, expPtr, validRows, validCols, expColStride);
+    }
+}
+
+template <typename T, unsigned StaticCols, bool HasTail>
+PTO_INTERNAL void ZeroPadUnalignedMultiVL(
+    __ubuf__ T* srcPtr, unsigned validRows, unsigned validCols, uint16_t fullPadVls, uint32_t tailPadCols,
+    RegTensor<T>& vregZero)
+{
+    constexpr unsigned padElemPerRepeat = CCE_VL / sizeof(T);
+    UnalignReg ureg_pad;
+    for (uint16_t i = 0; i < (uint16_t)(validRows); ++i) {
+        __ubuf__ T* pdst = srcPtr + (uint32_t)i * StaticCols + validCols;
+        for (uint16_t j = 0; j < fullPadVls; ++j) {
+            vstus(ureg_pad, padElemPerRepeat, vregZero, pdst, POST_UPDATE);
+        }
+        if constexpr (HasTail) {
+            vstus(ureg_pad, tailPadCols, vregZero, pdst, POST_UPDATE);
+        }
+        vstas(ureg_pad, pdst, 0, POST_UPDATE);
+    }
 }
 
 // Fallback zero-padding using vstus/vstas for cases where
@@ -1762,27 +2341,28 @@ PTO_INTERNAL void ZeroPadColumns_Unaligned(__ubuf__ T* srcPtr, unsigned validRow
 {
     constexpr unsigned padElemPerRepeat = CCE_VL / sizeof(T);
     unsigned padCols = StaticCols - validCols;
-    uint16_t padRepeatTimes = CeilDivision(padCols, padElemPerRepeat);
     RegTensor<T> vreg_zero;
-    UnalignReg ureg_pad;
     MaskReg pg_all = TQuantPSetTyped<T>(PAT_ALL);
     vdup(vreg_zero, (T)0, pg_all, MODE_ZEROING);
-    for (uint16_t i = 0; i < (uint16_t)(validRows); ++i) {
-        uint32_t cols = (uint32_t)(padCols);
-        __ubuf__ T* pdst = srcPtr + i * StaticCols + validCols;
-        for (uint16_t j = 0; j < padRepeatTimes; ++j) {
-            uint32_t sreg = cols > padElemPerRepeat ? padElemPerRepeat : cols;
-            vstus(ureg_pad, sreg, vreg_zero, pdst, POST_UPDATE);
-            cols -= padElemPerRepeat;
+    if (padCols <= padElemPerRepeat) {
+        UnalignReg ureg_pad;
+        for (uint16_t i = 0; i < (uint16_t)(validRows); ++i) {
+            __ubuf__ T* pdst = srcPtr + (uint32_t)i * StaticCols + validCols;
+            vstus(ureg_pad, padCols, vreg_zero, pdst, POST_UPDATE);
+            vstas(ureg_pad, pdst, 0, POST_UPDATE);
         }
-        vstas(ureg_pad, pdst, 0, POST_UPDATE);
+        return;
+    }
+    uint16_t fullPadVls = static_cast<uint16_t>(padCols / padElemPerRepeat);
+    uint32_t tailPadCols = padCols - (uint32_t)fullPadVls * padElemPerRepeat;
+    if (tailPadCols == 0u) {
+        ZeroPadUnalignedMultiVL<T, StaticCols, false>(srcPtr, validRows, validCols, fullPadVls, 0u, vreg_zero);
+    } else {
+        ZeroPadUnalignedMultiVL<T, StaticCols, true>(srcPtr, validRows, validCols, fullPadVls, tailPadCols, vreg_zero);
     }
 }
 
-// Zero-pad source tile columns for non-float types.
-// Dispatches between VL-aligned (full-VL vlds/vsel/vsts) and
-// unaligned (vstus/vstas) paths based on tile geometry. Must
-// be called from inside a __VEC_SCOPE__.
+// Zero-pad source columns [validCols, StaticCols) for non-float tiles inside __VEC_SCOPE__.
 template <typename T, unsigned StaticCols>
 PTO_INTERNAL void ZeroPadSourceTile(__ubuf__ T* srcPtr, unsigned validRows, unsigned validCols)
 {
@@ -1793,6 +2373,7 @@ PTO_INTERNAL void ZeroPadSourceTile(__ubuf__ T* srcPtr, unsigned validRows, unsi
                 ZeroPadColumns_VLAligned<T, StaticCols>(srcPtr, validRows, validCols);
             else
                 ZeroPadColumns_Unaligned<T, StaticCols>(srcPtr, validRows, validCols);
+            mem_bar(VST_VLD);
         }
     }
 }
@@ -1820,7 +2401,6 @@ __tf__ PTO_INTERNAL void TQuant_MXFP8_Impl(
     __VEC_SCOPE__
     {
         ZeroPadSourceTile<T, TileDataSrc::Cols>(srcPtr, validRows, validCols);
-        mem_bar(VST_VLD);
 
         constexpr unsigned elemPerVL = CCE_VL / sizeof(T);
         uint32_t totalElems = validRows * (unsigned)TileDataSrc::Cols;
@@ -1869,7 +2449,6 @@ __tf__ PTO_INTERNAL void TQuant_MXFP4_E2M1_Impl(
     __VEC_SCOPE__
     {
         ZeroPadSourceTile<T, TileDataSrc::Cols>(srcPtr, validRows, validCols);
-        mem_bar(VST_VLD);
 
         constexpr unsigned elemPerVL = CCE_VL / sizeof(T);
         uint32_t totalElems = validRows * (unsigned)TileDataSrc::Cols;
@@ -1890,98 +2469,240 @@ __tf__ PTO_INTERNAL void TQuant_MXFP4_E2M1_Impl(
         } else {
             TQuant_MXFP4_E2M1_B16<scale_alg>(
                 srcPtr, (__ubuf__ uint8_t*)expPtr, (__ubuf__ uint8_t*)dstPtr, maxPtr, scalingPtr, vlCount, expLoopCount,
-                numGroups, totalElems, validCols, (unsigned)TileDataSrc::Cols);
+                numGroups, totalElems);
         }
     }
 }
 
+PTO_INTERNAL void QuantizeFp32PairToInt8Sym(
+    __ubuf__ float* srcRow, __ubuf__ int8_t* dstRow, uint32_t elemOff, RegTensor<float>& vScale, MaskReg& pregB32All,
+    MaskReg& pregB16All)
+{
+    RegTensor<float> v_even, v_odd;
+    RegTensor<half> vh_even, vh_odd, vh_merged;
+    RegTensor<int8_t> v_out_s8;
+    vlds(v_even, v_odd, srcRow, elemOff, DINTLV_B32);
+    vmul(v_even, v_even, vScale, pregB32All, MODE_ZEROING);
+    vmul(v_odd, v_odd, vScale, pregB32All, MODE_ZEROING);
+    vcvt(vh_even, v_even, pregB32All, ROUND_O, RS_ENABLE, PART_EVEN);
+    vcvt(vh_odd, v_odd, pregB32All, ROUND_O, RS_ENABLE, PART_ODD);
+    vor((vector_u16&)vh_merged, (vector_u16&)vh_even, (vector_u16&)vh_odd, pregB16All, MODE_ZEROING);
+    vcvt(v_out_s8, vh_merged, pregB16All, ROUND_R, RS_ENABLE, PART_EVEN);
+    vsts((vector_u16&)v_out_s8, (__ubuf__ uint16_t*)(dstRow + elemOff), 0, PK_B16, pregB16All);
+}
+
+template <uint32_t SrcCols, uint32_t DstCols>
+PTO_INTERNAL void QuantizeFp32Rows128PairedToInt8Sym(
+    __ubuf__ float* srcPtr, __ubuf__ int8_t* dstPtr, __ubuf__ float* scalePtr, unsigned validRows, MaskReg& pregB32All,
+    MaskReg& pregB16All)
+{
+    uint16_t rowPairs = static_cast<uint16_t>(validRows / 2u);
+    for (uint16_t rp = 0; rp < rowPairs; ++rp) {
+        uint16_t r0 = static_cast<uint16_t>(rp * 2u);
+        uint16_t r1 = static_cast<uint16_t>(r0 + 1u);
+        RegTensor<float> v_scale0, v_scale1, v_even0, v_odd0, v_even1, v_odd1;
+        RegTensor<half> vh_even0, vh_odd0, vh_merged0, vh_even1, vh_odd1, vh_merged1;
+        RegTensor<int8_t> v_out_s8_0, v_out_s8_1;
+        vlds(v_scale0, scalePtr, r0, BRC_B32);
+        vlds(v_scale1, scalePtr, r1, BRC_B32);
+        vlds(v_even0, v_odd0, srcPtr + (uint32_t)r0 * SrcCols, 0, DINTLV_B32);
+        vlds(v_even1, v_odd1, srcPtr + (uint32_t)r1 * SrcCols, 0, DINTLV_B32);
+        vmul(v_even0, v_even0, v_scale0, pregB32All, MODE_ZEROING);
+        vmul(v_odd0, v_odd0, v_scale0, pregB32All, MODE_ZEROING);
+        vmul(v_even1, v_even1, v_scale1, pregB32All, MODE_ZEROING);
+        vmul(v_odd1, v_odd1, v_scale1, pregB32All, MODE_ZEROING);
+        vcvt(vh_even0, v_even0, pregB32All, ROUND_O, RS_ENABLE, PART_EVEN);
+        vcvt(vh_odd0, v_odd0, pregB32All, ROUND_O, RS_ENABLE, PART_ODD);
+        vcvt(vh_even1, v_even1, pregB32All, ROUND_O, RS_ENABLE, PART_EVEN);
+        vcvt(vh_odd1, v_odd1, pregB32All, ROUND_O, RS_ENABLE, PART_ODD);
+        vor((vector_u16&)vh_merged0, (vector_u16&)vh_even0, (vector_u16&)vh_odd0, pregB16All, MODE_ZEROING);
+        vor((vector_u16&)vh_merged1, (vector_u16&)vh_even1, (vector_u16&)vh_odd1, pregB16All, MODE_ZEROING);
+        vcvt(v_out_s8_0, vh_merged0, pregB16All, ROUND_R, RS_ENABLE, PART_EVEN);
+        vcvt(v_out_s8_1, vh_merged1, pregB16All, ROUND_R, RS_ENABLE, PART_EVEN);
+        vsts((vector_u16&)v_out_s8_0, (__ubuf__ uint16_t*)(dstPtr + (uint32_t)r0 * DstCols), 0, PK_B16, pregB16All);
+        vsts((vector_u16&)v_out_s8_1, (__ubuf__ uint16_t*)(dstPtr + (uint32_t)r1 * DstCols), 0, PK_B16, pregB16All);
+    }
+    uint16_t hasOddRow = static_cast<uint16_t>(validRows & 1u);
+    for (uint16_t t = 0; t < hasOddRow; ++t) {
+        uint16_t row = static_cast<uint16_t>(validRows - 1u);
+        RegTensor<float> v_scale;
+        vlds(v_scale, scalePtr, row, BRC_B32);
+        QuantizeFp32PairToInt8Sym(
+            srcPtr + (uint32_t)row * SrcCols, dstPtr + (uint32_t)row * DstCols, 0, v_scale, pregB32All, pregB16All);
+    }
+}
+
+// TQUANT: FP32 -> INT8 symmetric using hoisted BRC_B32 scale, ROUND_O f32->f16,
+// and paired DINTLV_B32 + PK_B16 stores (2-row unrolled for 128-column tiles).
 template <typename TileDataOut, typename TileDataSrc, typename TileDataPara>
 __tf__ PTO_INTERNAL void TQuant_Int8Sym(
     typename TileDataOut::TileDType __out__ dst, typename TileDataSrc::TileDType __in__ src,
     typename TileDataPara::TileDType __in__ scale, unsigned validRows, unsigned validCols)
 {
-    using T = typename TileDataSrc::DType;  // fp32
-    using S = typename TileDataPara::DType; // fp32
-    using U = typename TileDataOut::DType;  // int8
-    __ubuf__ T* srcPtr = (__ubuf__ T*)__cce_get_tile_ptr(src);
-    __ubuf__ U* dstPtr = (__ubuf__ U*)__cce_get_tile_ptr(dst);
-    __ubuf__ S* scalePtr = (__ubuf__ S*)__cce_get_tile_ptr(scale);
-    uint16_t repeatTimes = CeilDivision(validCols, ELE_CNT_B32);
+    __ubuf__ float* srcPtr = (__ubuf__ float*)__cce_get_tile_ptr(src);
+    __ubuf__ int8_t* dstPtr = (__ubuf__ int8_t*)__cce_get_tile_ptr(dst);
+    __ubuf__ float* scalePtr = (__ubuf__ float*)__cce_get_tile_ptr(scale);
+    constexpr uint32_t kPairElems = 2u * ELE_CNT_B32;
+    uint16_t completePairs = static_cast<uint16_t>(validCols / kPairElems);
+    uint32_t tailCols = validCols - (uint32_t)completePairs * kPairElems;
+    uint16_t tailVls = static_cast<uint16_t>(CeilDivision(tailCols, ELE_CNT_B32));
     __VEC_SCOPE__
     {
-        RegTensor<float> v_input, v_scale;
-        RegTensor<int32_t> v_s32;
-        RegTensor<half> vb16;
-        RegTensor<int8_t> v_output_s8;
-        for (uint16_t row = 0; row < (uint16_t)validRows; ++row) {
-            uint32_t sreg = validCols;
-            for (uint16_t idx = 0; idx < repeatTimes; ++idx) {
-                MaskReg preg_b32 = CreatePredicate<float>(sreg);
-                vlds(v_scale, scalePtr, row,
-                     BRC_B32); // broadcast row scaling
-                vlds(v_input, srcPtr, ELE_CNT_B32 * idx + row * TileDataSrc::Cols, NORM);
-                vmul(v_input, v_input, v_scale, preg_b32, MODE_ZEROING);
-                // Round once at fp32 (s32 round-trip) then
-                // exact fp32->fp16->s8.
-                vcvt(v_s32, v_input, preg_b32, ROUND_R, RS_ENABLE);
-                vcvt(v_input, v_s32, preg_b32, ROUND_R);
-                vcvt(vb16, v_input, preg_b32, ROUND_R, RS_ENABLE, PART_EVEN);
-                vcvt(v_output_s8, vb16, preg_b32, ROUND_R, RS_ENABLE, PART_EVEN);
-                vsts(v_output_s8, dstPtr, ELE_CNT_B32 * idx + row * TileDataOut::Cols, PK4_B32, preg_b32);
+        MaskReg preg_b32_all = pset_b32(PAT_ALL);
+        MaskReg preg_b16_all = pset_b16(PAT_ALL);
+        if (completePairs == 1u && tailVls == 0u) {
+            QuantizeFp32Rows128PairedToInt8Sym<TileDataSrc::Cols, TileDataOut::Cols>(
+                srcPtr, dstPtr, scalePtr, validRows, preg_b32_all, preg_b16_all);
+        } else {
+            for (uint16_t row = 0; row < (uint16_t)validRows; ++row) {
+                RegTensor<float> v_scale;
+                vlds(v_scale, scalePtr, row, BRC_B32);
+                __ubuf__ float* srcRow = srcPtr + (uint32_t)row * TileDataSrc::Cols;
+                __ubuf__ int8_t* dstRow = dstPtr + (uint32_t)row * TileDataOut::Cols;
+                for (uint16_t p = 0; p < completePairs; ++p) {
+                    QuantizeFp32PairToInt8Sym(
+                        srcRow, dstRow, (uint32_t)p * kPairElems, v_scale, preg_b32_all, preg_b16_all);
+                }
+                uint32_t sreg = tailCols;
+                uint32_t baseOff = (uint32_t)completePairs * kPairElems;
+                for (uint16_t idx = 0; idx < tailVls; ++idx) {
+                    RegTensor<float> v_input;
+                    RegTensor<half> vb16;
+                    RegTensor<int8_t> v_output_s8;
+                    MaskReg preg_b32 = CreatePredicate<float>(sreg);
+                    vlds(v_input, srcRow, baseOff + (uint32_t)idx * ELE_CNT_B32, NORM);
+                    vmul(v_input, v_input, v_scale, preg_b32, MODE_ZEROING);
+                    vcvt(vb16, v_input, preg_b32, ROUND_O, RS_ENABLE, PART_EVEN);
+                    vcvt(v_output_s8, vb16, preg_b32, ROUND_R, RS_ENABLE, PART_EVEN);
+                    vsts(v_output_s8, dstRow, baseOff + (uint32_t)idx * ELE_CNT_B32, PK4_B32, preg_b32);
+                }
             }
         }
     }
 }
 
-// TQUANT: fp32 -> u8 conversion, Int8Asym
+PTO_INTERNAL void QuantizeFp32PairToInt8Asym(
+    __ubuf__ float* srcRow, __ubuf__ uint8_t* dstRow, uint32_t elemOff, RegTensor<float>& vScale,
+    RegTensor<float>& vOffset, MaskReg& pregB32All, MaskReg& pregB16All)
+{
+    RegTensor<float> v_even, v_odd;
+    RegTensor<half> vh_even, vh_odd, vh_merged;
+    RegTensor<uint8_t> v_out_u8;
+    vlds(v_even, v_odd, srcRow, elemOff, DINTLV_B32);
+    vmul(v_even, v_even, vScale, pregB32All, MODE_ZEROING);
+    vmul(v_odd, v_odd, vScale, pregB32All, MODE_ZEROING);
+    vadd(v_even, v_even, vOffset, pregB32All, MODE_ZEROING);
+    vadd(v_odd, v_odd, vOffset, pregB32All, MODE_ZEROING);
+    vcvt(vh_even, v_even, pregB32All, ROUND_O, RS_ENABLE, PART_EVEN);
+    vcvt(vh_odd, v_odd, pregB32All, ROUND_O, RS_ENABLE, PART_ODD);
+    vor((vector_u16&)vh_merged, (vector_u16&)vh_even, (vector_u16&)vh_odd, pregB16All, MODE_ZEROING);
+    vcvt(v_out_u8, vh_merged, pregB16All, ROUND_R, RS_ENABLE, PART_EVEN);
+    vsts((vector_u16&)v_out_u8, (__ubuf__ uint16_t*)(dstRow + elemOff), 0, PK_B16, pregB16All);
+}
+
+template <uint32_t SrcCols, uint32_t DstCols>
+PTO_INTERNAL void QuantizeFp32Rows128PairedToInt8Asym(
+    __ubuf__ float* srcPtr, __ubuf__ uint8_t* dstPtr, __ubuf__ float* scalePtr, __ubuf__ float* offsetPtr,
+    unsigned validRows, MaskReg& pregB32All, MaskReg& pregB16All)
+{
+    uint16_t rowPairs = static_cast<uint16_t>(validRows / 2u);
+    for (uint16_t rp = 0; rp < rowPairs; ++rp) {
+        uint16_t r0 = static_cast<uint16_t>(rp * 2u);
+        uint16_t r1 = static_cast<uint16_t>(r0 + 1u);
+        RegTensor<float> vb32_scale0, vb32_offset0, vb32_scale1, vb32_offset1;
+        RegTensor<float> v_even0, v_odd0, v_even1, v_odd1;
+        RegTensor<half> vh_even0, vh_odd0, vh_merged0, vh_even1, vh_odd1, vh_merged1;
+        RegTensor<uint8_t> v_out_u8_0, v_out_u8_1;
+        vlds(vb32_scale0, scalePtr, r0, BRC_B32);
+        vlds(vb32_offset0, offsetPtr, r0, BRC_B32);
+        vlds(vb32_scale1, scalePtr, r1, BRC_B32);
+        vlds(vb32_offset1, offsetPtr, r1, BRC_B32);
+        vlds(v_even0, v_odd0, srcPtr + (uint32_t)r0 * SrcCols, 0, DINTLV_B32);
+        vlds(v_even1, v_odd1, srcPtr + (uint32_t)r1 * SrcCols, 0, DINTLV_B32);
+        vmul(v_even0, v_even0, vb32_scale0, pregB32All, MODE_ZEROING);
+        vmul(v_odd0, v_odd0, vb32_scale0, pregB32All, MODE_ZEROING);
+        vmul(v_even1, v_even1, vb32_scale1, pregB32All, MODE_ZEROING);
+        vmul(v_odd1, v_odd1, vb32_scale1, pregB32All, MODE_ZEROING);
+        vadd(v_even0, v_even0, vb32_offset0, pregB32All, MODE_ZEROING);
+        vadd(v_odd0, v_odd0, vb32_offset0, pregB32All, MODE_ZEROING);
+        vadd(v_even1, v_even1, vb32_offset1, pregB32All, MODE_ZEROING);
+        vadd(v_odd1, v_odd1, vb32_offset1, pregB32All, MODE_ZEROING);
+        vcvt(vh_even0, v_even0, pregB32All, ROUND_O, RS_ENABLE, PART_EVEN);
+        vcvt(vh_odd0, v_odd0, pregB32All, ROUND_O, RS_ENABLE, PART_ODD);
+        vcvt(vh_even1, v_even1, pregB32All, ROUND_O, RS_ENABLE, PART_EVEN);
+        vcvt(vh_odd1, v_odd1, pregB32All, ROUND_O, RS_ENABLE, PART_ODD);
+        vor((vector_u16&)vh_merged0, (vector_u16&)vh_even0, (vector_u16&)vh_odd0, pregB16All, MODE_ZEROING);
+        vor((vector_u16&)vh_merged1, (vector_u16&)vh_even1, (vector_u16&)vh_odd1, pregB16All, MODE_ZEROING);
+        vcvt(v_out_u8_0, vh_merged0, pregB16All, ROUND_R, RS_ENABLE, PART_EVEN);
+        vcvt(v_out_u8_1, vh_merged1, pregB16All, ROUND_R, RS_ENABLE, PART_EVEN);
+        vsts((vector_u16&)v_out_u8_0, (__ubuf__ uint16_t*)(dstPtr + (uint32_t)r0 * DstCols), 0, PK_B16, pregB16All);
+        vsts((vector_u16&)v_out_u8_1, (__ubuf__ uint16_t*)(dstPtr + (uint32_t)r1 * DstCols), 0, PK_B16, pregB16All);
+    }
+    uint16_t hasOddRow = static_cast<uint16_t>(validRows & 1u);
+    for (uint16_t t = 0; t < hasOddRow; ++t) {
+        uint16_t row = static_cast<uint16_t>(validRows - 1u);
+        RegTensor<float> vb32_scale, vb32_offset;
+        vlds(vb32_scale, scalePtr, row, BRC_B32);
+        vlds(vb32_offset, offsetPtr, row, BRC_B32);
+        QuantizeFp32PairToInt8Asym(
+            srcPtr + (uint32_t)row * SrcCols, dstPtr + (uint32_t)row * DstCols, 0, vb32_scale, vb32_offset, pregB32All,
+            pregB16All);
+    }
+}
+
+// TQUANT: fp32 -> u8 conversion, Int8Asym.
+// Hoists per-row scale/offset broadcasts, uses exact f32->f16 ROUND_O, and pairs 2 VLs
+// via DINTLV_B32 + PK_B16 store (128 sequential bytes per store).
 template <typename TileDataOut, typename TileDataSrc, typename TileDataPara>
 __tf__ PTO_INTERNAL void TQuant_Int8Asym(
     typename TileDataOut::TileDType __out__ dst, typename TileDataSrc::TileDType __in__ src,
     typename TileDataPara::TileDType __in__ scale, typename TileDataPara::TileDType __in__ offset, unsigned validRows,
     unsigned validCols)
 {
-    using T = typename TileDataSrc::DType;  // fp32
-    using U = typename TileDataOut::DType;  // uint8
-    using S = typename TileDataPara::DType; // fp32
-    __ubuf__ T* srcPtr = (__ubuf__ T*)__cce_get_tile_ptr(src);
-    __ubuf__ U* dstPtr = (__ubuf__ U*)__cce_get_tile_ptr(dst);
-    __ubuf__ S* scalePtr = (__ubuf__ S*)__cce_get_tile_ptr(scale);
-    __ubuf__ S* offsetPtr = (__ubuf__ S*)__cce_get_tile_ptr(offset);
-    uint16_t repeatTimes = CeilDivision(validCols, ELE_CNT_B32);
+    __ubuf__ float* srcPtr = (__ubuf__ float*)__cce_get_tile_ptr(src);
+    __ubuf__ uint8_t* dstPtr = (__ubuf__ uint8_t*)__cce_get_tile_ptr(dst);
+    __ubuf__ float* scalePtr = (__ubuf__ float*)__cce_get_tile_ptr(scale);
+    __ubuf__ float* offsetPtr = (__ubuf__ float*)__cce_get_tile_ptr(offset);
+    constexpr uint32_t kPairElems = 2u * ELE_CNT_B32;
+    uint16_t completePairs = static_cast<uint16_t>(validCols / kPairElems);
+    uint32_t tailCols = validCols - (uint32_t)completePairs * kPairElems;
+    uint16_t tailVls = static_cast<uint16_t>(CeilDivision(tailCols, ELE_CNT_B32));
     __VEC_SCOPE__
     {
-        RegTensor<float> vb32_scale, vb32_input, vb32_offset;
-        RegTensor<int32_t> vb32_int;
-        RegTensor<half> vb16_output;
-        RegTensor<uint8_t> vb8_output;
-        for (uint16_t row = 0; row < (uint16_t)validRows; ++row) {
-            uint32_t sreg = validCols;
-            for (uint16_t idx = 0; idx < repeatTimes; ++idx) {
-                MaskReg preg_b32 = CreatePredicate<float>(sreg);
-                vlds(vb32_scale, scalePtr, row,
-                     BRC_B32); // broadcast row scaling
-                vlds(vb32_offset, offsetPtr, row,
-                     BRC_B32); // broadcast row offset
-                vlds(vb32_input, srcPtr, ELE_CNT_B32 * idx + row * TileDataSrc::Cols, NORM);
-                vmul(vb32_input, vb32_input, vb32_scale, preg_b32, MODE_ZEROING);
-                vadd(vb32_input, vb32_input, vb32_offset, preg_b32, MODE_ZEROING);
-                // Round once at fp32 (s32 round-trip) then
-                // exact fp32->fp16->u8.
-                vcvt(vb32_int, vb32_input, preg_b32, ROUND_R, RS_ENABLE);
-                vcvt(vb32_input, vb32_int, preg_b32, ROUND_R);
-                vcvt(vb16_output, vb32_input, preg_b32, ROUND_R, RS_ENABLE, PART_EVEN);
-                vcvt(vb8_output, vb16_output, preg_b32, ROUND_R, RS_ENABLE, PART_EVEN);
-                vsts(vb8_output, dstPtr, ELE_CNT_B32 * idx + row * TileDataOut::Cols, PK4_B32, preg_b32);
+        MaskReg preg_b32_all = pset_b32(PAT_ALL);
+        MaskReg preg_b16_all = pset_b16(PAT_ALL);
+        if (completePairs == 1u && tailVls == 0u) {
+            QuantizeFp32Rows128PairedToInt8Asym<TileDataSrc::Cols, TileDataOut::Cols>(
+                srcPtr, dstPtr, scalePtr, offsetPtr, validRows, preg_b32_all, preg_b16_all);
+        } else {
+            for (uint16_t row = 0; row < (uint16_t)validRows; ++row) {
+                RegTensor<float> vb32_scale, vb32_offset;
+                vlds(vb32_scale, scalePtr, row, BRC_B32);
+                vlds(vb32_offset, offsetPtr, row, BRC_B32);
+                __ubuf__ float* srcRow = srcPtr + (uint32_t)row * TileDataSrc::Cols;
+                __ubuf__ uint8_t* dstRow = dstPtr + (uint32_t)row * TileDataOut::Cols;
+                for (uint16_t p = 0; p < completePairs; ++p) {
+                    QuantizeFp32PairToInt8Asym(
+                        srcRow, dstRow, (uint32_t)p * kPairElems, vb32_scale, vb32_offset, preg_b32_all, preg_b16_all);
+                }
+                uint32_t sreg = tailCols;
+                uint32_t baseOff = (uint32_t)completePairs * kPairElems;
+                for (uint16_t idx = 0; idx < tailVls; ++idx) {
+                    RegTensor<float> vb32_input;
+                    RegTensor<half> vb16_output;
+                    RegTensor<uint8_t> vb8_output;
+                    MaskReg preg_b32 = CreatePredicate<float>(sreg);
+                    vlds(vb32_input, srcRow, baseOff + (uint32_t)idx * ELE_CNT_B32, NORM);
+                    vmul(vb32_input, vb32_input, vb32_scale, preg_b32, MODE_ZEROING);
+                    vadd(vb32_input, vb32_input, vb32_offset, preg_b32, MODE_ZEROING);
+                    vcvt(vb16_output, vb32_input, preg_b32, ROUND_O, RS_ENABLE, PART_EVEN);
+                    vcvt(vb8_output, vb16_output, preg_b32, ROUND_R, RS_ENABLE, PART_EVEN);
+                    vsts(vb8_output, dstRow, baseOff + (uint32_t)idx * ELE_CNT_B32, PK4_B32, preg_b32);
+                }
             }
         }
     }
 }
-
-// Missing stuff and TODOS:
-// 1) Dynamic vs static predicate implementation
-// 2) Testing on board to assure this case does not fail
-// 3) Loop peeling is more efficient than using vbr, but just
-// get the correctness first then use loop peeling
 // Assumptions:
 // 1) validRows is divisible by 32 (grpSize)
 PTO_INTERNAL void StoreDnInterleavedExponentB16(
@@ -2003,10 +2724,7 @@ PTO_INTERNAL void StoreDnInterleavedExponentB32(
     vsts((vector_u16&)exp0, (__ubuf__ uint16_t*)expPtr, dstByteOffset / sizeof(uint16_t), PK_B32, preg);
 }
 
-// FP32 exponent extraction is kept sequential because retaining two complete
-// extraction contexts exceeds the safe VF register budget. Once a max row has
-// been consumed, stage 2 reuses the beginning of that row for its packed linear
-// exponent. This pass loads that scratch and writes the final interleaved exponent.
+// Pack two linear FP32 DN exponent scratch rows into interleaved [pair, col, grp] bytes.
 template <uint32_t StaticCols, uint32_t ExpStaticCols>
 PTO_INTERNAL void WriteDnInterleavedExponentF32(
     __ubuf__ uint8_t* expScratch, __ubuf__ uint8_t* expPtr, unsigned validRows, unsigned validCols)
@@ -2048,8 +2766,8 @@ PTO_INTERNAL void ExtractDnInterleavedPairVL(
         using OcpSpec = std::conditional_t<isFp8, OcpMxFp8E4M3Spec, OcpMxFp4E2M1Spec>;
         RegTensor<uint16_t> exp0, exp1, scaling0, scaling1;
         vector_bool preg0, preg1;
-        ComputeB16OcpExpAndScalingRegs<OcpSpec, T>(ctx, maxRow0, off, rem, exp0, scaling0, preg0);
-        ComputeB16OcpExpAndScalingRegs<OcpSpec, T>(ctx, maxRow1, off, rem, exp1, scaling1, preg1);
+        ComputeB16OcpExpAndScalingRegs<OcpSpec, T, false>(ctx, maxRow0, off, rem, exp0, scaling0, preg0);
+        ComputeB16OcpExpAndScalingRegs<OcpSpec, T, false>(ctx, maxRow1, off, rem, exp1, scaling1, preg1);
         vsts(scaling0, (__ubuf__ uint16_t*)scalingRow0, off, NORM_B16, preg0);
         vsts(scaling1, (__ubuf__ uint16_t*)scalingRow1, off, NORM_B16, preg1);
         StoreDnInterleavedExponentB16(expPtr, exp0, exp1, dstByteOffset, rem);
@@ -2075,10 +2793,28 @@ PTO_INTERNAL void ExtractDnB16ExponentAndScalingVL(
     constexpr bool isFp8 = std::is_same<Alg, OcpF8E4M3Alg>::value || std::is_same<Alg, NvF8E4M3Alg>::value;
     if constexpr (isOcp) {
         using OcpSpec = std::conditional_t<isFp8, OcpMxFp8E4M3Spec, OcpMxFp4E2M1Spec>;
-        ComputeB16OcpExpAndScaling<OcpSpec, T>(ctx, maxRow, expRow, scalingRow, off, remaining);
+        ComputeB16OcpExpAndScaling<OcpSpec, T, false>(ctx, maxRow, expRow, scalingRow, off, remaining);
     } else {
         using NvSpec = std::conditional_t<isFp8, NvMxFp8E4M3Spec, NvMxFp4E2M1Spec>;
         ComputeB16NvExpAndScaling<NvSpec, T>(ctx, maxRow, expRow, scalingRow, off, remaining);
+    }
+}
+
+template <typename T, typename ReduceVecType>
+PTO_INTERNAL void InitDnAbsMax4(
+    RegTensor<T>& value0, RegTensor<T>& value1, RegTensor<T>& value2, RegTensor<T>& value3, ReduceVecType& max0,
+    ReduceVecType& max1, ReduceVecType& max2, ReduceVecType& max3, RegTensor<uint16_t>& absMask, MaskReg& preg)
+{
+    if constexpr (std::is_same<T, float>::value) {
+        vabs((vector_f32&)max0, (vector_f32&)value0, preg);
+        vabs((vector_f32&)max1, (vector_f32&)value1, preg);
+        vabs((vector_f32&)max2, (vector_f32&)value2, preg);
+        vabs((vector_f32&)max3, (vector_f32&)value3, preg);
+    } else {
+        vand((vector_u16&)max0, (vector_u16&)value0, absMask, preg, MODE_ZEROING);
+        vand((vector_u16&)max1, (vector_u16&)value1, absMask, preg, MODE_ZEROING);
+        vand((vector_u16&)max2, (vector_u16&)value2, absMask, preg, MODE_ZEROING);
+        vand((vector_u16&)max3, (vector_u16&)value3, absMask, preg, MODE_ZEROING);
     }
 }
 
@@ -2087,21 +2823,7 @@ PTO_INTERNAL void UpdateDnAbsMax4(
     RegTensor<T>& value0, RegTensor<T>& value1, RegTensor<T>& value2, RegTensor<T>& value3, ReduceVecType& max0,
     ReduceVecType& max1, ReduceVecType& max2, ReduceVecType& max3, RegTensor<uint16_t>& absMask, MaskReg& preg)
 {
-    constexpr bool convertFp16ToBf16 = scale_alg == QuantScaleAlg::OCP && std::is_same<T, half>::value;
-    if constexpr (convertFp16ToBf16) {
-        vector_bf16 bf16Value0, bf16Value1, bf16Value2, bf16Value3;
-        RegTensor<uint16_t> abs0, abs1, abs2, abs3;
-        Fp16ToBf16PreserveSpecial(value0, value1, bf16Value0, bf16Value1, preg, preg);
-        Fp16ToBf16PreserveSpecial(value2, value3, bf16Value2, bf16Value3, preg, preg);
-        vand(abs0, (vector_u16&)bf16Value0, absMask, preg, MODE_ZEROING);
-        vand(abs1, (vector_u16&)bf16Value1, absMask, preg, MODE_ZEROING);
-        vand(abs2, (vector_u16&)bf16Value2, absMask, preg, MODE_ZEROING);
-        vand(abs3, (vector_u16&)bf16Value3, absMask, preg, MODE_ZEROING);
-        vmax((vector_u16&)max0, abs0, (vector_u16&)max0, preg, MODE_ZEROING);
-        vmax((vector_u16&)max1, abs1, (vector_u16&)max1, preg, MODE_ZEROING);
-        vmax((vector_u16&)max2, abs2, (vector_u16&)max2, preg, MODE_ZEROING);
-        vmax((vector_u16&)max3, abs3, (vector_u16&)max3, preg, MODE_ZEROING);
-    } else if constexpr (std::is_same<T, float>::value) {
+    if constexpr (std::is_same<T, float>::value) {
         vabs((vector_f32&)value0, (vector_f32&)value0, preg);
         vabs((vector_f32&)value1, (vector_f32&)value1, preg);
         vabs((vector_f32&)value2, (vector_f32&)value2, preg);
@@ -2127,13 +2849,7 @@ template <QuantScaleAlg scale_alg, typename T, typename ReduceVecType>
 PTO_INTERNAL void UpdateDnAbsMax1(
     RegTensor<T>& value0, ReduceVecType& max0, RegTensor<uint16_t>& absMask, MaskReg& preg)
 {
-    if constexpr (scale_alg == QuantScaleAlg::OCP && std::is_same<T, half>::value) {
-        vector_bf16 bf16Value0, bf16Dummy;
-        RegTensor<uint16_t> abs0;
-        Fp16ToBf16PreserveSpecial(value0, value0, bf16Value0, bf16Dummy, preg, preg);
-        vand(abs0, (vector_u16&)bf16Value0, absMask, preg, MODE_ZEROING);
-        vmax((vector_u16&)max0, abs0, (vector_u16&)max0, preg, MODE_ZEROING);
-    } else if constexpr (std::is_same<T, float>::value) {
+    if constexpr (std::is_same<T, float>::value) {
         vabs((vector_f32&)value0, (vector_f32&)value0, preg);
         vmax(max0, value0, max0, preg, MODE_ZEROING);
     } else {
@@ -2143,7 +2859,7 @@ PTO_INTERNAL void UpdateDnAbsMax1(
     }
 }
 
-template <typename T, typename ReduceVecType>
+template <QuantScaleAlg scale_alg, typename T, typename ReduceVecType>
 PTO_INTERNAL void MergeAndStoreDnAbsMax(
     ReduceVecType& result, ReduceVecType& max0, ReduceVecType& max1, ReduceVecType& max2, ReduceVecType& max3,
     __ubuf__ T* maxPtr, uint32_t offset, MaskReg& preg)
@@ -2159,8 +2875,69 @@ PTO_INTERNAL void MergeAndStoreDnAbsMax(
         vmax((vector_u16&)max0, (vector_u16&)max0, (vector_u16&)max1, preg, MODE_ZEROING);
         vmax((vector_u16&)max2, (vector_u16&)max2, (vector_u16&)max3, preg, MODE_ZEROING);
         vmax((vector_u16&)result, (vector_u16&)max0, (vector_u16&)max2, preg, MODE_ZEROING);
+        // OCP FP16: convert only the final reduced group max from FP16 abs bits to BF16
+        // abs bits (32x fewer conversions than inside UpdateDnAbsMax4; output_group_max is byte-identical).
+        if constexpr (scale_alg == QuantScaleAlg::OCP && std::is_same<T, half>::value) {
+            Fp16AbsToBf16PreserveSpecial((RegTensor<uint16_t>&)result, preg);
+        }
         vsts((vector_u16&)result, (__ubuf__ uint16_t*)maxPtr, offset, NORM_B16, preg);
     }
+}
+
+template <typename T, uint32_t StaticCols>
+PTO_INTERNAL void LoadDnFourRows(
+    __ubuf__ T* srcPtr, uint32_t offset, RegTensor<T>& v0, RegTensor<T>& v1, RegTensor<T>& v2, RegTensor<T>& v3)
+{
+    vlds(v0, srcPtr + offset, 0, NORM);
+    vlds(v1, srcPtr + offset, 1 * StaticCols, NORM);
+    vlds(v2, srcPtr + offset, 2 * StaticCols, NORM);
+    vlds(v3, srcPtr + offset, 3 * StaticCols, NORM);
+}
+
+template <QuantScaleAlg scale_alg, typename T, uint32_t StaticCols>
+PTO_INTERNAL void ReduceDnFullGroupAbsMax(
+    __ubuf__ T* srcPtr, __ubuf__ T* maxPtr, uint32_t vlStart, uint16_t grpIdx, uint32_t maxOffset,
+    RegTensor<uint16_t>& vu16AbsMask, MaskReg& preg)
+{
+    constexpr uint32_t kGrpSize = 32;
+    constexpr uint32_t kRowsPerStep = 4;
+    constexpr uint16_t kInnerIters = static_cast<uint16_t>(kGrpSize / kRowsPerStep);
+    RegTensor<T> v0, v1, v2, v3, vmax_out, vmax0, vmax1, vmax2, vmax3;
+    uint32_t grpStart = (uint32_t)grpIdx * kGrpSize * StaticCols;
+    LoadDnFourRows<T, StaticCols>(srcPtr, vlStart + grpStart, v0, v1, v2, v3);
+    InitDnAbsMax4<T>(v0, v1, v2, v3, vmax0, vmax1, vmax2, vmax3, vu16AbsMask, preg);
+    for (uint16_t k = 0; k < kInnerIters - 1u; ++k) {
+        uint32_t offset = vlStart + grpStart + (uint32_t)(k + 1u) * kRowsPerStep * StaticCols;
+        LoadDnFourRows<T, StaticCols>(srcPtr, offset, v0, v1, v2, v3);
+        UpdateDnAbsMax4<scale_alg, T>(v0, v1, v2, v3, vmax0, vmax1, vmax2, vmax3, vu16AbsMask, preg);
+    }
+    MergeAndStoreDnAbsMax<scale_alg, T>(vmax_out, vmax0, vmax1, vmax2, vmax3, maxPtr, maxOffset, preg);
+}
+
+template <QuantScaleAlg scale_alg, typename T, uint32_t StaticCols>
+PTO_INTERNAL void ReduceDnTailGroupAbsMax(
+    __ubuf__ T* srcPtr, __ubuf__ T* maxPtr, uint32_t vlStart, uint16_t fullGrps, uint16_t tailFull4, uint16_t tailRem1,
+    uint32_t maxOffset, RegTensor<uint16_t>& vu16AbsMask, MaskReg& preg)
+{
+    constexpr uint32_t kGrpSize = 32;
+    constexpr uint32_t kRowsPerStep = 4;
+    RegTensor<T> v0, v1, v2, v3, vmax_out, vmax0, vmax1, vmax2, vmax3;
+    vbr(vmax0, (T)0);
+    vbr(vmax1, (T)0);
+    vbr(vmax2, (T)0);
+    vbr(vmax3, (T)0);
+    uint32_t grpStart = (uint32_t)fullGrps * kGrpSize * StaticCols;
+    for (uint16_t k = 0; k < tailFull4; ++k) {
+        uint32_t offset = vlStart + grpStart + (uint32_t)k * kRowsPerStep * StaticCols;
+        LoadDnFourRows<T, StaticCols>(srcPtr, offset, v0, v1, v2, v3);
+        UpdateDnAbsMax4<scale_alg, T>(v0, v1, v2, v3, vmax0, vmax1, vmax2, vmax3, vu16AbsMask, preg);
+    }
+    uint32_t tailBase = vlStart + grpStart + (uint32_t)tailFull4 * kRowsPerStep * StaticCols;
+    for (uint16_t t = 0; t < tailRem1; ++t) {
+        vlds(v0, srcPtr + tailBase + (uint32_t)t * StaticCols, 0, NORM);
+        UpdateDnAbsMax1<scale_alg, T>(v0, vmax0, vu16AbsMask, preg);
+    }
+    MergeAndStoreDnAbsMax<scale_alg, T>(vmax_out, vmax0, vmax1, vmax2, vmax3, maxPtr, maxOffset, preg);
 }
 
 template <QuantScaleAlg scale_alg, typename T, uint32_t StaticCols>
@@ -2170,73 +2947,101 @@ PTO_INTERNAL void AbsReduceMax_DN(__ubuf__ T* srcPtr, __ubuf__ T* maxPtr, unsign
     constexpr uint32_t elementsPerVL = CCE_VL / sizeof(T);
     uint16_t num_vls_per_row = CeilDivision(validCols, elementsPerVL);
     uint16_t num_grps_per_col = CeilDivision(validRows, grpSize);
-    constexpr uint32_t num_vls_inner_loop = 4;
-    uint16_t inner_loop_iters = CeilDivision(grpSize, num_vls_inner_loop);
-    // OCP FP16 follows the tail-axis path: convert to BF16 before reducing
-    // group maxima, because stage 2 interprets max/scaling storage as BF16 bits.
-    constexpr bool convertFp16ToBf16 = scale_alg == QuantScaleAlg::OCP && std::is_same<T, half>::value;
-    using ReduceVecType = std::conditional_t<convertFp16ToBf16, vector_bf16, RegTensor<T>>;
-    RegTensor<T> vreg_0, vreg_1, vreg_2, vreg_3;
-    ReduceVecType vreg_max, vreg_max_0, vreg_max_1, vreg_max_2, vreg_max_3;
     RegTensor<uint16_t> vu16_abs_mask;
-    // Match ND: clear the sign bit and compare raw B16 bits so floating vmax cannot consume NaN/Inf.
     if constexpr (!std::is_same<T, float>::value)
         vbr(vu16_abs_mask, (uint16_t)0x7FFF);
     uint16_t full_grps = static_cast<uint16_t>(validRows / grpSize);
     uint16_t tail_grps = static_cast<uint16_t>(num_grps_per_col - full_grps);
     uint16_t rem_rows = static_cast<uint16_t>(validRows - full_grps * grpSize);
-    uint16_t tail_full4 = static_cast<uint16_t>(rem_rows / num_vls_inner_loop);
-    uint16_t tail_rem1 = static_cast<uint16_t>(rem_rows % num_vls_inner_loop);
+    uint16_t tail_full4 = static_cast<uint16_t>(rem_rows / 4u);
+    uint16_t tail_rem1 = static_cast<uint16_t>(rem_rows % 4u);
     uint32_t preg_cols = validCols;
     for (uint16_t i = 0; i < num_vls_per_row; ++i) {
-        uint32_t vl_start = i * elementsPerVL;
+        uint32_t vl_start = (uint32_t)i * elementsPerVL;
         MaskReg preg = CreatePredicate<T>(preg_cols);
         for (uint16_t j = 0; j < full_grps; ++j) {
-            vbr(vreg_max_0, (T)0);
-            vbr(vreg_max_1, (T)0);
-            vbr(vreg_max_2, (T)0);
-            vbr(vreg_max_3, (T)0);
-            uint32_t grp_start = j * grpSize * StaticCols;
-            for (uint16_t k = 0; k < inner_loop_iters; ++k) {
-                uint32_t inner_start = k * num_vls_inner_loop * StaticCols;
-                uint32_t offset = vl_start + grp_start + inner_start;
-                vlds(vreg_0, srcPtr + offset, 0, NORM);
-                vlds(vreg_1, srcPtr + offset, 1 * StaticCols, NORM);
-                vlds(vreg_2, srcPtr + offset, 2 * StaticCols, NORM);
-                vlds(vreg_3, srcPtr + offset, 3 * StaticCols, NORM);
-                UpdateDnAbsMax4<scale_alg, T>(
-                    vreg_0, vreg_1, vreg_2, vreg_3, vreg_max_0, vreg_max_1, vreg_max_2, vreg_max_3, vu16_abs_mask,
-                    preg);
-            }
-            MergeAndStoreDnAbsMax<T>(
-                vreg_max, vreg_max_0, vreg_max_1, vreg_max_2, vreg_max_3, maxPtr, j * StaticCols + i * elementsPerVL,
-                preg);
+            ReduceDnFullGroupAbsMax<scale_alg, T, StaticCols>(
+                srcPtr, maxPtr, vl_start, j, (uint32_t)j * StaticCols + vl_start, vu16_abs_mask, preg);
         }
         for (uint16_t tg = 0; tg < tail_grps; ++tg) {
-            vbr(vreg_max_0, (T)0);
-            vbr(vreg_max_1, (T)0);
-            vbr(vreg_max_2, (T)0);
-            vbr(vreg_max_3, (T)0);
-            uint32_t grp_start = full_grps * grpSize * StaticCols;
-            for (uint16_t k = 0; k < tail_full4; ++k) {
-                uint32_t inner_start = k * num_vls_inner_loop * StaticCols;
-                uint32_t offset = vl_start + grp_start + inner_start;
-                vlds(vreg_0, srcPtr + offset, 0, NORM);
-                vlds(vreg_1, srcPtr + offset, 1 * StaticCols, NORM);
-                vlds(vreg_2, srcPtr + offset, 2 * StaticCols, NORM);
-                vlds(vreg_3, srcPtr + offset, 3 * StaticCols, NORM);
-                UpdateDnAbsMax4<scale_alg, T>(
-                    vreg_0, vreg_1, vreg_2, vreg_3, vreg_max_0, vreg_max_1, vreg_max_2, vreg_max_3, vu16_abs_mask,
-                    preg);
-            }
-            uint32_t tail_base = vl_start + grp_start + tail_full4 * num_vls_inner_loop * StaticCols;
-            for (uint16_t t = 0; t < tail_rem1; ++t) {
-                vlds(vreg_0, srcPtr + tail_base + t * StaticCols, 0, NORM);
-                UpdateDnAbsMax1<scale_alg, T>(vreg_0, vreg_max_0, vu16_abs_mask, preg);
-            }
-            MergeAndStoreDnAbsMax<T>(
-                vreg_max, vreg_max_0, vreg_max_1, vreg_max_2, vreg_max_3, maxPtr,
-                full_grps * StaticCols + i * elementsPerVL, preg);
+            ReduceDnTailGroupAbsMax<scale_alg, T, StaticCols>(
+                srcPtr, maxPtr, vl_start, full_grps, tail_full4, tail_rem1, (uint32_t)full_grps * StaticCols + vl_start,
+                vu16_abs_mask, preg);
+        }
+    }
+}
+
+template <typename T, uint32_t SrcStaticCols, uint32_t DstStaticCols, typename ScaleBf16Vec>
+PTO_INTERNAL void QuantizeDnB16RowToFp8(
+    __ubuf__ T* srcPtr, __ubuf__ uint8_t* dstPtr, uint32_t row, uint32_t vlStart, ScaleBf16Vec& vb16Scaling,
+    vector_f32& vb32ScalingEven, vector_f32& vb32ScalingOdd, MaskReg& pregB16, MaskReg& pregB32, MaskReg& pregB8)
+{
+    RegTensor<T> vb16_input;
+    vector_f32 vb32_input_even, vb32_input_odd;
+    vector_f8e4m3 vb8_p0, vb8_p1, vb8_out;
+    vlds(vb16_input, srcPtr, row * SrcStaticCols + vlStart, NORM);
+    if constexpr (std::is_same<T, bfloat16_t>::value) {
+        vector_bf16 vb16_scaled;
+        vmul(vb16_scaled, (vector_bf16&)vb16_input, (vector_bf16&)vb16Scaling, pregB16, MODE_ZEROING);
+        vcvt(vb32_input_even, vb16_scaled, pregB16, PART_EVEN);
+        vcvt(vb32_input_odd, vb16_scaled, pregB16, PART_ODD);
+    } else {
+        vcvt(vb32_input_even, vb16_input, pregB16, PART_EVEN);
+        vcvt(vb32_input_odd, vb16_input, pregB16, PART_ODD);
+        vmul(vb32_input_even, vb32_input_even, vb32ScalingEven, pregB32, MODE_ZEROING);
+        vmul(vb32_input_odd, vb32_input_odd, vb32ScalingOdd, pregB32, MODE_ZEROING);
+    }
+    vcvt(vb8_p0, vb32_input_even, pregB32, ROUND_R, RS_ENABLE, PART_P0);
+    vcvt(vb8_p1, vb32_input_odd, pregB32, ROUND_R, RS_ENABLE, PART_P1);
+    vor(vb8_out, vb8_p0, vb8_p1, pregB8);
+    uint32_t dst_byte_offset = row * DstStaticCols + vlStart;
+    vsts((vector_u32&)vb8_out, (__ubuf__ uint32_t*)dstPtr, dst_byte_offset / 4, PK_B32, pregB8);
+}
+
+template <typename T, uint32_t SrcStaticCols, uint32_t DstStaticCols>
+PTO_INTERNAL void QuantizeDnB16GroupToFp8(
+    __ubuf__ T* srcPtr, __ubuf__ T* scalingPtr, __ubuf__ uint8_t* dstPtr, uint16_t grpIdx, uint16_t rowsInGroup,
+    uint32_t vlStart, MaskReg& pregB16, MaskReg& pregB32, MaskReg& pregB8)
+{
+    constexpr uint32_t grpSize = 32;
+    uint32_t row_base = (uint32_t)grpIdx * grpSize;
+    vector_bf16 vb16_scaling;
+    vector_f32 vb32_scaling_even, vb32_scaling_odd;
+    vlds((vector_u16&)vb16_scaling, (__ubuf__ uint16_t*)scalingPtr, vlStart + (uint32_t)grpIdx * SrcStaticCols, NORM);
+    if constexpr (std::is_same<T, half>::value) {
+        vcvt(vb32_scaling_even, vb16_scaling, pregB16, PART_EVEN);
+        vcvt(vb32_scaling_odd, vb16_scaling, pregB16, PART_ODD);
+    }
+    for (uint16_t k = 0; k < rowsInGroup; ++k) {
+        QuantizeDnB16RowToFp8<T, SrcStaticCols, DstStaticCols>(
+            srcPtr, dstPtr, row_base + k, vlStart, vb16_scaling, vb32_scaling_even, vb32_scaling_odd, pregB16, pregB32,
+            pregB8);
+    }
+}
+
+template <typename T, uint32_t SrcStaticCols, uint32_t DstStaticCols, bool HasTail>
+PTO_INTERNAL void QuantizeDnB16ColsToFp8(
+    __ubuf__ T* srcPtr, __ubuf__ T* scalingPtr, __ubuf__ uint8_t* dstPtr, uint16_t fullGrps, uint16_t remRows,
+    unsigned validCols)
+{
+    constexpr uint32_t grpSize = 32;
+    constexpr uint32_t b16ElementsPerVL = CCE_VL / sizeof(T);
+    uint16_t num_vls_per_row = CeilDivision((uint32_t)validCols, b16ElementsPerVL);
+    uint32_t preg_cols_b16 = validCols;
+    uint32_t preg_cols_b8 = validCols * 2;
+    uint32_t preg_cols_b32 = CeilDivision(validCols, 2U);
+    for (uint16_t i = 0; i < num_vls_per_row; ++i) {
+        uint32_t vl_start = (uint32_t)i * b16ElementsPerVL;
+        MaskReg preg_b16 = CreatePredicate<bfloat16_t>(preg_cols_b16);
+        MaskReg preg_b8 = CreatePredicate<uint8_t>(preg_cols_b8);
+        MaskReg preg_b32 = CreatePredicate<float>(preg_cols_b32);
+        for (uint16_t j = 0; j < fullGrps; ++j) {
+            QuantizeDnB16GroupToFp8<T, SrcStaticCols, DstStaticCols>(
+                srcPtr, scalingPtr, dstPtr, j, (uint16_t)grpSize, vl_start, preg_b16, preg_b32, preg_b8);
+        }
+        if constexpr (HasTail) {
+            QuantizeDnB16GroupToFp8<T, SrcStaticCols, DstStaticCols>(
+                srcPtr, scalingPtr, dstPtr, fullGrps, remRows, vl_start, preg_b16, preg_b32, preg_b8);
         }
     }
 }
@@ -2247,87 +3052,227 @@ PTO_INTERNAL void calcQuantizedFP8Values_DN_B16(
     __ubuf__ T* srcPtr, __ubuf__ T* scalingPtr, __ubuf__ uint8_t* dstPtr, unsigned validRows, unsigned validCols)
 {
     constexpr uint32_t grpSize = 32;
-    constexpr uint32_t b16ElementsPerVL = CCE_VL / sizeof(T); // B16 elements per VL
-    uint16_t num_vls_per_row = CeilDivision((uint32_t)validCols, b16ElementsPerVL);
-    uint16_t num_grps_per_col = CeilDivision((uint32_t)validRows, grpSize);
-    vector_bf16 vb16_scaling;
-    RegTensor<T> vb16_input;
-    vector_f32 vb32_scaling_even, vb32_scaling_odd;
-    vector_f32 vb32_input_even, vb32_input_odd;
-    vector_f8e4m3 vb8_p0, vb8_p1, vb8_out;
-    uint32_t preg_cols_b16 = validCols;
-    uint32_t preg_cols_b8 = validCols * 2;
-    uint32_t preg_cols_b32 = CeilDivision(validCols, 2U);
-    for (uint16_t i = 0; i < num_vls_per_row; ++i) {
-        uint32_t vl_start = i * b16ElementsPerVL;
-        MaskReg preg_b16 = CreatePredicate<bfloat16_t>(preg_cols_b16);
-        MaskReg preg_b8 = CreatePredicate<uint8_t>(preg_cols_b8);
-        MaskReg preg_b32 = CreatePredicate<float>(preg_cols_b32);
-        for (uint16_t j = 0; j < num_grps_per_col; ++j) {
-            uint32_t row_base = j * grpSize;
-            // Stage 2 stores reciprocal scaling as BF16 bits even when T is half.
-            // Load through u16 so vcvt uses BF16-to-FP32 conversion semantics.
-            vlds((vector_u16&)vb16_scaling, (__ubuf__ uint16_t*)scalingPtr, vl_start + j * SrcStaticCols, NORM);
-            vcvt(vb32_scaling_even, vb16_scaling, preg_b16, PART_EVEN);
-            vcvt(vb32_scaling_odd, vb16_scaling, preg_b16, PART_ODD);
-            uint32_t rem_rows = validRows - row_base;
-            uint16_t groupLimit = static_cast<uint16_t>(rem_rows < grpSize ? rem_rows : grpSize);
-            for (uint16_t k = 0; k < groupLimit; ++k) {
-                uint32_t r = row_base + k;
-                vlds(vb16_input, srcPtr, r * SrcStaticCols + vl_start, NORM);
-                vcvt(vb32_input_even, vb16_input, preg_b16, PART_EVEN);
-                vcvt(vb32_input_odd, vb16_input, preg_b16, PART_ODD);
-                vmul(vb32_input_even, vb32_input_even, vb32_scaling_even, preg_b32, MODE_ZEROING);
-                vmul(vb32_input_odd, vb32_input_odd, vb32_scaling_odd, preg_b32, MODE_ZEROING);
-                vcvt(vb8_p0, vb32_input_even, preg_b32, ROUND_R, RS_ENABLE, PART_P0);
-                vcvt(vb8_p1, vb32_input_odd, preg_b32, ROUND_R, RS_ENABLE, PART_P1);
-                vor(vb8_out, vb8_p0, vb8_p1, preg_b8);
-                uint32_t dst_byte_offset = r * DstStaticCols + vl_start;
-                vsts((vector_u32&)vb8_out, (__ubuf__ uint32_t*)dstPtr, dst_byte_offset / 4, PK_B32, preg_b8);
-            }
+    uint16_t full_grps = static_cast<uint16_t>(validRows / grpSize);
+    uint16_t rem_rows = static_cast<uint16_t>(validRows - (uint32_t)full_grps * grpSize);
+    if (rem_rows == 0u) {
+        QuantizeDnB16ColsToFp8<T, SrcStaticCols, DstStaticCols, false>(
+            srcPtr, scalingPtr, dstPtr, full_grps, 0u, validCols);
+    } else {
+        QuantizeDnB16ColsToFp8<T, SrcStaticCols, DstStaticCols, true>(
+            srcPtr, scalingPtr, dstPtr, full_grps, rem_rows, validCols);
+    }
+}
+
+template <uint32_t SrcStaticCols, uint32_t DstStaticCols>
+PTO_INTERNAL void QuantizeDnFp32PairGroupToFp8(
+    __ubuf__ float* srcPtr, __ubuf__ float* scalingPtr, __ubuf__ uint8_t* dstPtr, uint16_t grpIdx, uint16_t rowsInGroup,
+    uint32_t colStart, MaskReg& pregB32All, MaskReg& pregB8All)
+{
+    constexpr uint32_t grpSize = 32;
+    uint32_t row_base = (uint32_t)grpIdx * grpSize;
+    vector_f32 vf32_scale_even, vf32_scale_odd;
+    vlds(vf32_scale_even, vf32_scale_odd, scalingPtr, colStart + (uint32_t)grpIdx * SrcStaticCols, DINTLV_B32);
+    for (uint16_t k = 0; k < rowsInGroup; ++k) {
+        uint32_t r = row_base + k;
+        vector_f32 v_in_even, v_in_odd;
+        vector_f8e4m3 vb8_p0, vb8_p1, vb8_out;
+        vlds(v_in_even, v_in_odd, srcPtr, r * SrcStaticCols + colStart, DINTLV_B32);
+        vmul(v_in_even, v_in_even, vf32_scale_even, pregB32All, MODE_ZEROING);
+        vmul(v_in_odd, v_in_odd, vf32_scale_odd, pregB32All, MODE_ZEROING);
+        vcvt(vb8_p0, v_in_even, pregB32All, ROUND_R, RS_ENABLE, PART_P0);
+        vcvt(vb8_p1, v_in_odd, pregB32All, ROUND_R, RS_ENABLE, PART_P1);
+        vor((vector_u8&)vb8_out, (vector_u8&)vb8_p0, (vector_u8&)vb8_p1, pregB8All, MODE_ZEROING);
+        vsts((vector_u16&)vb8_out, (__ubuf__ uint16_t*)(dstPtr + r * DstStaticCols + colStart), 0, PK_B32, pregB32All);
+    }
+}
+
+template <uint32_t SrcStaticCols, uint32_t DstStaticCols>
+PTO_INTERNAL void QuantizeDnFp32PairsToFp8(
+    __ubuf__ float* srcPtr, __ubuf__ float* scalingPtr, __ubuf__ uint8_t* dstPtr, unsigned validRows,
+    uint16_t numGrpsPerCol, uint16_t fullPairs)
+{
+    constexpr uint32_t grpSize = 32;
+    constexpr uint32_t kPairElems = 2u * (CCE_VL / sizeof(float));
+    uint16_t fullGrps = static_cast<uint16_t>(validRows / grpSize);
+    uint16_t tailGrps = static_cast<uint16_t>(numGrpsPerCol - fullGrps);
+    uint16_t remRows = static_cast<uint16_t>(validRows - (uint32_t)fullGrps * grpSize);
+    MaskReg preg_b32_all = pset_b32(PAT_ALL);
+    MaskReg preg_b8_all = pset_b8(PAT_ALL);
+    for (uint16_t p = 0; p < fullPairs; ++p) {
+        uint32_t col_start = (uint32_t)p * kPairElems;
+        for (uint16_t j = 0; j < fullGrps; ++j) {
+            QuantizeDnFp32PairGroupToFp8<SrcStaticCols, DstStaticCols>(
+                srcPtr, scalingPtr, dstPtr, j, (uint16_t)grpSize, col_start, preg_b32_all, preg_b8_all);
+        }
+        for (uint16_t t = 0; t < tailGrps; ++t) {
+            QuantizeDnFp32PairGroupToFp8<SrcStaticCols, DstStaticCols>(
+                srcPtr, scalingPtr, dstPtr, fullGrps, remRows, col_start, preg_b32_all, preg_b8_all);
         }
     }
 }
 
-// fp32
+template <uint32_t SrcStaticCols, uint32_t DstStaticCols>
+PTO_INTERNAL void QuantizeDnFp32TailGroupToFp8(
+    __ubuf__ float* srcPtr, __ubuf__ float* scalingPtr, __ubuf__ uint8_t* dstPtr, uint16_t grpIdx, uint16_t rowsInGroup,
+    uint32_t vlStart, MaskReg& pregB32, MaskReg& pregB8)
+{
+    constexpr uint32_t grpSize = 32;
+    uint32_t row_base = (uint32_t)grpIdx * grpSize;
+    RegTensor<float> vf32_scaling;
+    vlds(vf32_scaling, scalingPtr, vlStart + (uint32_t)grpIdx * SrcStaticCols, NORM);
+    for (uint16_t k = 0; k < rowsInGroup; ++k) {
+        uint32_t r = row_base + k;
+        RegTensor<float> vf32_input;
+        vector_f8e4m3 vb8_out;
+        vlds(vf32_input, srcPtr, r * SrcStaticCols + vlStart, NORM);
+        vmul(vf32_input, vf32_input, vf32_scaling, pregB32, MODE_ZEROING);
+        vcvt(vb8_out, vf32_input, pregB32, ROUND_R, RS_ENABLE, PART_P0);
+        vsts((vector_u8&)vb8_out, dstPtr, r * DstStaticCols + vlStart, PK4_B32, pregB8);
+    }
+}
+
+template <uint32_t SrcStaticCols, uint32_t DstStaticCols>
+PTO_INTERNAL void QuantizeDnFp32TailVlsToFp8(
+    __ubuf__ float* srcPtr, __ubuf__ float* scalingPtr, __ubuf__ uint8_t* dstPtr, unsigned validRows,
+    uint16_t numGrpsPerCol, uint32_t doneCols, uint32_t remCols)
+{
+    constexpr uint32_t grpSize = 32;
+    constexpr uint32_t b32ElementsPerVL = CCE_VL / sizeof(float);
+    uint16_t fullGrps = static_cast<uint16_t>(validRows / grpSize);
+    uint16_t tailGrps = static_cast<uint16_t>(numGrpsPerCol - fullGrps);
+    uint16_t remRows = static_cast<uint16_t>(validRows - (uint32_t)fullGrps * grpSize);
+    uint16_t tailVls = static_cast<uint16_t>(CeilDivision(remCols, b32ElementsPerVL));
+    uint32_t preg_cols_b32 = remCols;
+    uint32_t preg_cols_b8 = remCols * 4;
+    for (uint16_t i = 0; i < tailVls; ++i) {
+        uint32_t vl_start = doneCols + (uint32_t)i * b32ElementsPerVL;
+        MaskReg preg_b32 = CreatePredicate<float>(preg_cols_b32);
+        MaskReg preg_b8 = CreatePredicate<uint8_t>(preg_cols_b8);
+        for (uint16_t j = 0; j < fullGrps; ++j) {
+            QuantizeDnFp32TailGroupToFp8<SrcStaticCols, DstStaticCols>(
+                srcPtr, scalingPtr, dstPtr, j, (uint16_t)grpSize, vl_start, preg_b32, preg_b8);
+        }
+        for (uint16_t t = 0; t < tailGrps; ++t) {
+            QuantizeDnFp32TailGroupToFp8<SrcStaticCols, DstStaticCols>(
+                srcPtr, scalingPtr, dstPtr, fullGrps, remRows, vl_start, preg_b32, preg_b8);
+        }
+    }
+}
+
+// fp32: pair 2 full column VLs via DINTLV_B32 + P0/P1 + vor + single PK_B32 store (128B/store),
+// falling back to single-VL PK4_B32 for any odd/partial tail VL.
 template <uint32_t SrcStaticCols, uint32_t DstStaticCols>
 PTO_INTERNAL void calcQuantizedFP8Values_DN_float(
     __ubuf__ float* srcPtr, __ubuf__ float* scalingPtr, __ubuf__ uint8_t* dstPtr, unsigned validRows,
     unsigned validCols)
 {
     constexpr uint32_t grpSize = 32;
-    constexpr uint32_t b32ElementsPerVL = CCE_VL / sizeof(float); // B32 elements per VL
-    uint16_t num_vls_per_row = CeilDivision((uint32_t)validCols, b32ElementsPerVL);
+    constexpr uint32_t kPairElems = 2u * (CCE_VL / sizeof(float));
     uint16_t num_grps_per_col = CeilDivision((uint32_t)validRows, grpSize);
-    RegTensor<float> vf32_scaling, vf32_input;
-    vector_f8e4m3 vb8_out;
-    uint32_t preg_cols_b32 = validCols;
-    uint32_t preg_cols_b8 = validCols * 4;
-    for (uint16_t i = 0; i < num_vls_per_row; ++i) {
-        uint32_t vl_start = i * b32ElementsPerVL;
-        MaskReg preg_b32 = CreatePredicate<float>(preg_cols_b32);
-        MaskReg preg_b8 = CreatePredicate<uint8_t>(preg_cols_b8);
-        for (uint16_t j = 0; j < num_grps_per_col; ++j) {
-            uint32_t row_base = j * grpSize;
-            vlds(vf32_scaling, scalingPtr, vl_start + j * SrcStaticCols, NORM);
-            uint32_t rem_rows = validRows - row_base;
-            uint16_t groupLimit = static_cast<uint16_t>(rem_rows < grpSize ? rem_rows : grpSize);
-            for (uint16_t k = 0; k < groupLimit; ++k) {
-                uint32_t r = row_base + k;
-                vlds(vf32_input, srcPtr, r * SrcStaticCols + vl_start, NORM);
-                vmul(vf32_input, vf32_input, vf32_scaling, preg_b32, MODE_ZEROING);
-                vcvt(vb8_out, vf32_input, preg_b32, ROUND_R, RS_ENABLE, PART_P0);
-                vsts((vector_u8&)vb8_out, dstPtr, r * DstStaticCols + vl_start, PK4_B32, preg_b8);
-            }
+    uint16_t fullPairs = 0;
+    if constexpr ((DstStaticCols % 32 == 0) && (SrcStaticCols % 16 == 0)) {
+        fullPairs = static_cast<uint16_t>(validCols / kPairElems);
+        QuantizeDnFp32PairsToFp8<SrcStaticCols, DstStaticCols>(
+            srcPtr, scalingPtr, dstPtr, validRows, num_grps_per_col, fullPairs);
+    }
+    uint32_t doneCols = (uint32_t)fullPairs * kPairElems;
+    QuantizeDnFp32TailVlsToFp8<SrcStaticCols, DstStaticCols>(
+        srcPtr, scalingPtr, dstPtr, validRows, num_grps_per_col, doneCols, validCols - doneCols);
+}
+
+template <uint32_t StaticCols, bool MayHaveOddRow>
+PTO_INTERNAL void QuantizeDnBf16Group128PairedToFp4(
+    __ubuf__ bfloat16_t* srcPtr, __ubuf__ bfloat16_t* scalingPtr, __ubuf__ uint8_t* dstPtr, uint16_t grpIdx,
+    uint16_t rowsInGroup, MaskReg& pregB16All, MaskReg& pregB32All, MaskReg& pregB8All)
+{
+    constexpr uint32_t grpSize = 32;
+    uint32_t row_base = (uint32_t)grpIdx * grpSize;
+    vector_bf16 vb16_scaling, v_sc_e, v_sc_o;
+    vector_bool preg_nan_e, preg_nan_o;
+    vlds(vb16_scaling, scalingPtr, (uint32_t)grpIdx * StaticCols, NORM);
+    vdintlv((vector_u32&)v_sc_e, (vector_u32&)v_sc_o, (vector_u32&)vb16_scaling, (vector_u32&)vb16_scaling);
+    vcmps_gt(preg_nan_e, (vector_u16&)v_sc_e, (uint16_t)0x7F80, pregB16All);
+    vcmps_gt(preg_nan_o, (vector_u16&)v_sc_o, (uint16_t)0x7F80, pregB16All);
+    uint16_t pairs = static_cast<uint16_t>(rowsInGroup / 2u);
+    for (uint16_t p = 0; p < pairs; ++p) {
+        uint32_t r0 = row_base + (uint32_t)p * 2u;
+        vector_bf16 v_e, v_o;
+        vector_f4e2m1x2 vfp4_e, vfp4_o, vfp4;
+        vlds((vector_u32&)v_e, (vector_u32&)v_o, (__ubuf__ uint32_t*)(srcPtr + r0 * StaticCols), 0, DINTLV_B32);
+        vmul(v_e, v_e, v_sc_e, pregB16All, MODE_ZEROING);
+        vmul(v_o, v_o, v_sc_o, pregB16All, MODE_ZEROING);
+        vdup((vector_u16&)v_e, (uint16_t)0x7F80, preg_nan_e, MODE_MERGING);
+        vdup((vector_u16&)v_o, (uint16_t)0x7F80, preg_nan_o, MODE_MERGING);
+        vcvt(vfp4_e, v_e, pregB16All, ROUND_R, PART_P0);
+        vcvt(vfp4_o, v_o, pregB16All, ROUND_R, PART_P1);
+        vor((vector_u8&)vfp4, (vector_u8&)vfp4_e, (vector_u8&)vfp4_o, pregB8All, MODE_ZEROING);
+        vsts((vector_u16&)vfp4, (__ubuf__ uint16_t*)(dstPtr + (r0 * StaticCols) / 2u), 0, PK_B32, pregB32All);
+    }
+    if constexpr (MayHaveOddRow) {
+        uint16_t hasOddRow = static_cast<uint16_t>(rowsInGroup & 1u);
+        for (uint16_t t = 0; t < hasOddRow; ++t) {
+            uint32_t r = row_base + (uint32_t)(rowsInGroup - 1u);
+            vector_bf16 v_in, v_scaled;
+            vector_bool preg_scale_nan;
+            vector_f4e2m1x2 vfp4;
+            vcmps_gt(preg_scale_nan, (vector_u16&)vb16_scaling, (uint16_t)0x7F80, pregB16All);
+            vlds(v_in, srcPtr, r * StaticCols, NORM);
+            vmul(v_scaled, v_in, vb16_scaling, pregB16All, MODE_ZEROING);
+            vdup((vector_u16&)v_scaled, (uint16_t)0x7F80, preg_scale_nan, MODE_MERGING);
+            vcvt(vfp4, v_scaled, pregB16All, ROUND_R, PART_P0);
+            vsts((RegTensor<uint8_t>&)vfp4, dstPtr, (r * StaticCols) / 2u, PK4_B32, pregB16All);
         }
     }
 }
 
-// MXFP4 E2M1 DN stage 3 for BF16. Mirrors
-// calcQuantizedFP8Values_DN_B16 but emits FP4: bf16 multiply
-// (bf16 rounding) -> NaN->+Inf -> vcvt bf16->fp4 (PART_P0)
-// -> PK4_B32 store (128 bf16 -> 64 packed bytes, 2
-// nibbles/byte).
+template <uint32_t StaticCols>
+PTO_INTERNAL void QuantizeDnBf16Rows128PairedToFp4(
+    __ubuf__ bfloat16_t* srcPtr, __ubuf__ bfloat16_t* scalingPtr, __ubuf__ uint8_t* dstPtr, unsigned validRows,
+    uint16_t numGrpsPerCol)
+{
+    constexpr uint32_t grpSize = 32;
+    uint16_t fullGrps = static_cast<uint16_t>(validRows / grpSize);
+    uint16_t tailGrps = static_cast<uint16_t>(numGrpsPerCol - fullGrps);
+    uint16_t remRows = static_cast<uint16_t>(validRows - (uint32_t)fullGrps * grpSize);
+    MaskReg preg_b16_all = pset_b16(PAT_ALL);
+    MaskReg preg_b32_all = pset_b32(PAT_ALL);
+    MaskReg preg_b8_all = pset_b8(PAT_ALL);
+    for (uint16_t j = 0; j < fullGrps; ++j) {
+        QuantizeDnBf16Group128PairedToFp4<StaticCols, false>(
+            srcPtr, scalingPtr, dstPtr, j, (uint16_t)grpSize, preg_b16_all, preg_b32_all, preg_b8_all);
+    }
+    for (uint16_t t = 0; t < tailGrps; ++t) {
+        QuantizeDnBf16Group128PairedToFp4<StaticCols, true>(
+            srcPtr, scalingPtr, dstPtr, fullGrps, remRows, preg_b16_all, preg_b32_all, preg_b8_all);
+    }
+}
+
+template <uint32_t StaticCols>
+PTO_INTERNAL void QuantizeDnBf16GroupToFp4(
+    __ubuf__ bfloat16_t* srcPtr, __ubuf__ bfloat16_t* scalingPtr, __ubuf__ uint8_t* dstPtr, uint16_t grpIdx,
+    uint16_t rowsInGroup, uint32_t vlStart, MaskReg& pregB16)
+{
+    constexpr uint32_t grpSize = 32;
+    uint32_t row_base = (uint32_t)grpIdx * grpSize;
+    RegTensor<bfloat16_t> vb16_scaling, vb16_input;
+    vector_bf16 vb16_scaled;
+    vector_f4e2m1x2 vfp4;
+    vector_bool preg_scale_nan;
+    vlds(vb16_scaling, scalingPtr, vlStart + (uint32_t)grpIdx * StaticCols, NORM);
+    vcmps_gt(preg_scale_nan, (vector_u16&)vb16_scaling, (uint16_t)0x7F80, pregB16);
+    for (uint16_t k = 0; k < rowsInGroup; ++k) {
+        uint32_t r = row_base + k;
+        vlds(vb16_input, srcPtr, r * StaticCols + vlStart, NORM);
+        vmul(vb16_scaled, (vector_bf16&)vb16_input, (vector_bf16&)vb16_scaling, pregB16, MODE_ZEROING);
+        vdup((vector_u16&)vb16_scaled, (uint16_t)0x7F80, preg_scale_nan, MODE_MERGING);
+        vcvt(vfp4, vb16_scaled, pregB16, ROUND_R, PART_P0);
+        vsts((RegTensor<uint8_t>&)vfp4, dstPtr, (r * StaticCols + vlStart) / 2, PK4_B32, pregB16);
+    }
+}
+
+// MXFP4 E2M1 DN stage 3 for BF16. Hoists scale-NaN predicate outside the 32-row group loop.
+// When StaticCols == 128 and validCols == 128, pairs 2 consecutive rows via DINTLV_B32 +
+// vdintlv(scale, scale) + P0/P1 + PK_B32 (eliminating PK4_B32 store bottleneck).
 template <uint32_t StaticCols>
 PTO_INTERNAL void calcQuantizedFP4E2M1Values_DN_Bf16(
     __ubuf__ bfloat16_t* srcPtr, __ubuf__ bfloat16_t* scalingPtr, __ubuf__ uint8_t* dstPtr, unsigned validRows,
@@ -2335,59 +3280,59 @@ PTO_INTERNAL void calcQuantizedFP4E2M1Values_DN_Bf16(
 {
     constexpr uint32_t grpSize = 32;
     constexpr uint32_t b16ElementsPerVL = CCE_VL / sizeof(bfloat16_t);
-    uint16_t num_vls_per_row = CeilDivision((uint32_t)validCols, b16ElementsPerVL);
     uint16_t num_grps_per_col = CeilDivision((uint32_t)validRows, grpSize);
-    RegTensor<bfloat16_t> vb16_scaling, vb16_input;
-    vector_bf16 vb16_scaled;
-    vector_f4e2m1x2 vfp4;
+    if constexpr (StaticCols == b16ElementsPerVL) {
+        if (validCols == b16ElementsPerVL) {
+            QuantizeDnBf16Rows128PairedToFp4<StaticCols>(srcPtr, scalingPtr, dstPtr, validRows, num_grps_per_col);
+            return;
+        }
+    }
+    uint16_t num_vls_per_row = CeilDivision((uint32_t)validCols, b16ElementsPerVL);
+    uint16_t full_grps = static_cast<uint16_t>(validRows / grpSize);
+    uint16_t tail_grps = static_cast<uint16_t>(num_grps_per_col - full_grps);
+    uint16_t rem_rows = static_cast<uint16_t>(validRows - (uint32_t)full_grps * grpSize);
     uint32_t preg_cols_b16 = validCols;
     for (uint16_t i = 0; i < num_vls_per_row; ++i) {
-        uint32_t vl_start = i * b16ElementsPerVL;
+        uint32_t vl_start = (uint32_t)i * b16ElementsPerVL;
         MaskReg preg_b16 = CreatePredicate<bfloat16_t>(preg_cols_b16);
-        for (uint16_t j = 0; j < num_grps_per_col; ++j) {
-            uint32_t row_base = j * grpSize;
-            vlds(vb16_scaling, scalingPtr, vl_start + j * StaticCols, NORM);
-            uint32_t rem_rows = validRows - row_base;
-            uint16_t groupLimit = static_cast<uint16_t>(rem_rows < grpSize ? rem_rows : grpSize);
-            for (uint16_t k = 0; k < groupLimit; ++k) {
-                uint32_t r = row_base + k;
-                vlds(vb16_input, srcPtr, r * StaticCols + vl_start, NORM);
-                vmul(vb16_scaled, (vector_bf16&)vb16_input, (vector_bf16&)vb16_scaling, preg_b16, MODE_ZEROING);
-                SaturateBf16NaNToPosInf((vector_u16&)vb16_scaled, preg_b16);
-                vcvt(vfp4, vb16_scaled, preg_b16, ROUND_R, PART_P0);
-                uint32_t dst_byte_offset = r * StaticCols + vl_start;
-                vsts((RegTensor<uint8_t>&)vfp4, dstPtr, dst_byte_offset / 2, PK4_B32, preg_b16);
-            }
+        for (uint16_t j = 0; j < full_grps; ++j) {
+            QuantizeDnBf16GroupToFp4<StaticCols>(srcPtr, scalingPtr, dstPtr, j, (uint16_t)grpSize, vl_start, preg_b16);
+        }
+        for (uint16_t t = 0; t < tail_grps; ++t) {
+            QuantizeDnBf16GroupToFp4<StaticCols>(srcPtr, scalingPtr, dstPtr, full_grps, rem_rows, vl_start, preg_b16);
         }
     }
 }
 
-// Per-row FP16->MXFP4 E2M1 DN quantization. Keep the scaled values in FP32 and
-// use the same E2M1 magic-rounding path as the tail-axis implementation. An
-// intermediate FP32->BF16 conversion changes E2M1 tie decisions.
-template <uint32_t DstStaticRows, uint32_t StaticCols>
+// Per-row FP16->MXFP4 E2M1 DN quantization using exact ALU Round-to-Odd f32->bf16 +
+// hoisted scale-NaN + native hardware vcvt(bf16 -> f4e2m1x2, ROUND_R, PART_P0).
+template <bool AlignedDst, uint32_t StaticCols>
 PTO_INTERNAL void calcQuantizedFP4E2M1Values_DN_Fp16_Row(
     __ubuf__ half* srcPtr, __ubuf__ uint8_t* dstPtr, vector_f32& vf32_scaling_even, vector_f32& vf32_scaling_odd,
-    vector_u8& packIndex, uint32_t r, uint32_t vl_start, uint32_t packedBytes, MaskReg& preg_b16, MaskReg& preg_b32)
+    vector_u32& vLo16Mask, vector_u32& vHi16Mask, vector_u32& vBit16, vector_bool& preg_scale_nan, vector_u8& packIndex,
+    uint32_t r, uint32_t vl_start, uint32_t packedBytes, MaskReg& preg_b16, MaskReg& preg_b32)
 {
     RegTensor<half> vf16_input;
     vector_f32 vf32_even, vf32_odd;
-    vector_s32 vs32_even_code, vs32_odd_code;
-    vector_u8 vu8_packed;
+    vector_bf16 v_bf16_pair;
+    vector_f4e2m1x2 vfp4;
 
     vlds(vf16_input, srcPtr, r * StaticCols + vl_start, NORM);
     vcvt(vf32_even, (vector_f16&)vf16_input, preg_b16, PART_EVEN);
     vcvt(vf32_odd, (vector_f16&)vf16_input, preg_b16, PART_ODD);
     vmul(vf32_even, vf32_even, vf32_scaling_even, preg_b32, MODE_ZEROING);
     vmul(vf32_odd, vf32_odd, vf32_scaling_odd, preg_b32, MODE_ZEROING);
-    CalcE2M1SignedCodeI32(vs32_even_code, vf32_even, preg_b32);
-    CalcE2M1SignedCodeI32(vs32_odd_code, vf32_odd, preg_b32);
-    PackE2M1SignedCodeBytes(vu8_packed, vs32_even_code, vs32_odd_code, packIndex, preg_b32);
+    RtoF32PairToBf16(v_bf16_pair, vf32_even, vf32_odd, vLo16Mask, vHi16Mask, vBit16, preg_b32);
+    vdup((vector_u16&)v_bf16_pair, (uint16_t)0x7F80, preg_scale_nan, MODE_MERGING);
+    vcvt(vfp4, v_bf16_pair, preg_b16, ROUND_R, PART_P0);
     uint32_t dst_byte_offset = r * StaticCols + vl_start;
-    if constexpr ((StaticCols / 2) % 32 == 0) {
-        MaskReg preg_b8 = CreatePredicate<uint8_t>(packedBytes);
-        vsts(vu8_packed, dstPtr, dst_byte_offset / 2, NORM_B8, preg_b8);
+    if constexpr (AlignedDst) {
+        (void)packIndex;
+        (void)packedBytes;
+        vsts((RegTensor<uint8_t>&)vfp4, dstPtr, dst_byte_offset / 2, PK4_B32, preg_b16);
     } else {
+        vector_u8 vu8_packed;
+        vselr(vu8_packed, (RegTensor<uint8_t>&)vfp4, packIndex);
         UnalignReg ureg;
         __ubuf__ uint8_t* writePtr = dstPtr + dst_byte_offset / 2;
         mem_bar(VST_VST);
@@ -2396,9 +3341,53 @@ PTO_INTERNAL void calcQuantizedFP4E2M1Values_DN_Fp16_Row(
     }
 }
 
-// MXFP4 E2M1 DN stage 3 for FP16. Scaling is stored as BF16 and widened
-// to FP32 once per group; the FP32 product goes directly through E2M1 magic
-// rounding and software nibble packing.
+template <bool RowAligned32, bool MayHaveOddRow, uint32_t StaticCols>
+PTO_INTERNAL void QuantizeDnFp16GroupRows(
+    __ubuf__ half* srcPtr, __ubuf__ half* scalingPtr, __ubuf__ uint8_t* dstPtr, vector_u32& vLo16Mask,
+    vector_u32& vHi16Mask, vector_u32& vBit16, vector_u8& packIndex, uint16_t grpIdx, uint16_t groupLimit,
+    uint32_t vlStart, uint32_t packedBytes, MaskReg& pregB16, MaskReg& pregB32)
+{
+    constexpr uint32_t grpSize = 32;
+    uint32_t rowBase = (uint32_t)grpIdx * grpSize;
+    vector_bf16 vb16_scaling;
+    vector_f32 vf32_scaling_even, vf32_scaling_odd;
+    vector_bool preg_scale_nan;
+    vlds(
+        (vector_u16&)vb16_scaling, (__ubuf__ uint16_t*)(scalingPtr + vlStart + (uint32_t)grpIdx * StaticCols), 0, NORM);
+    vcmps_gt(preg_scale_nan, (vector_u16&)vb16_scaling, (uint16_t)0x7F80, pregB16);
+    vcvt(vf32_scaling_even, vb16_scaling, pregB16, PART_EVEN);
+    vcvt(vf32_scaling_odd, vb16_scaling, pregB16, PART_ODD);
+    if constexpr (RowAligned32) {
+        for (uint16_t k = 0; k < groupLimit; ++k) {
+            calcQuantizedFP4E2M1Values_DN_Fp16_Row<true, StaticCols>(
+                srcPtr, dstPtr, vf32_scaling_even, vf32_scaling_odd, vLo16Mask, vHi16Mask, vBit16, preg_scale_nan,
+                packIndex, rowBase + k, vlStart, packedBytes, pregB16, pregB32);
+        }
+    } else {
+        uint16_t pairs = static_cast<uint16_t>(groupLimit / 2u);
+        for (uint16_t p = 0; p < pairs; ++p) {
+            uint32_t r0 = rowBase + (uint32_t)p * 2u;
+            calcQuantizedFP4E2M1Values_DN_Fp16_Row<true, StaticCols>(
+                srcPtr, dstPtr, vf32_scaling_even, vf32_scaling_odd, vLo16Mask, vHi16Mask, vBit16, preg_scale_nan,
+                packIndex, r0, vlStart, packedBytes, pregB16, pregB32);
+            calcQuantizedFP4E2M1Values_DN_Fp16_Row<false, StaticCols>(
+                srcPtr, dstPtr, vf32_scaling_even, vf32_scaling_odd, vLo16Mask, vHi16Mask, vBit16, preg_scale_nan,
+                packIndex, r0 + 1u, vlStart, packedBytes, pregB16, pregB32);
+        }
+        if constexpr (MayHaveOddRow) {
+            uint16_t hasOddRow = static_cast<uint16_t>(groupLimit & 1u);
+            for (uint16_t t = 0; t < hasOddRow; ++t) {
+                calcQuantizedFP4E2M1Values_DN_Fp16_Row<true, StaticCols>(
+                    srcPtr, dstPtr, vf32_scaling_even, vf32_scaling_odd, vLo16Mask, vHi16Mask, vBit16, preg_scale_nan,
+                    packIndex, rowBase + (uint32_t)(groupLimit - 1u), vlStart, packedBytes, pregB16, pregB32);
+            }
+        }
+    }
+}
+
+// MXFP4 E2M1 DN stage 3 for FP16. Scaling is stored as BF16 and widened to FP32 once per
+// group; the FP32 product goes through exact ALU Round-to-Odd f32->bf16 + hardware vcvt.
+// When (StaticCols / 2) is 16 mod 32, even rows are still 32 B aligned and emit direct PK4_B32.
 template <uint32_t DstStaticRows, uint32_t StaticCols>
 PTO_INTERNAL void calcQuantizedFP4E2M1Values_DN_Fp16(
     __ubuf__ half* srcPtr, __ubuf__ half* scalingPtr, __ubuf__ uint8_t* dstPtr, unsigned validRows, unsigned validCols)
@@ -2407,35 +3396,37 @@ PTO_INTERNAL void calcQuantizedFP4E2M1Values_DN_Fp16(
     constexpr uint32_t b16ElementsPerVL = CCE_VL / sizeof(half);
     uint16_t num_vls_per_row = CeilDivision((uint32_t)validCols, b16ElementsPerVL);
     uint16_t num_grps_per_col = CeilDivision((uint32_t)validRows, grpSize);
-    vector_bf16 vb16_scaling;
-    vector_f32 vf32_scaling_even, vf32_scaling_odd;
-    MaskReg preg_idx = pset_b8(PAT_ALL);
+    uint16_t full_grps = static_cast<uint16_t>(validRows / grpSize);
+    uint16_t tail_grps = static_cast<uint16_t>(num_grps_per_col - full_grps);
+    uint16_t rem_rows = static_cast<uint16_t>(validRows - (uint32_t)full_grps * grpSize);
+    vector_u32 v_lo16_mask, v_hi16_mask, v_bit16;
+    vbr(v_lo16_mask, (uint32_t)0x0000FFFFu);
+    vbr(v_hi16_mask, (uint32_t)0xFFFF0000u);
+    vbr(v_bit16, (uint32_t)0x00010000u);
     vector_u8 packIndex;
-    vci((RegTensor<int8_t>&)packIndex, (int8_t)0, INC_ORDER);
-    vmuls((RegTensor<int16_t>&)packIndex, (RegTensor<int16_t>&)packIndex, (int16_t)4, preg_idx);
+    constexpr bool kRowAligned32 = ((StaticCols / 2) % 32 == 0);
+    if constexpr (!kRowAligned32) {
+        MaskReg preg_idx = pset_b8(PAT_ALL);
+        vci((RegTensor<int8_t>&)packIndex, (int8_t)0, INC_ORDER);
+        vmuls((RegTensor<int16_t>&)packIndex, (RegTensor<int16_t>&)packIndex, (int16_t)4, preg_idx);
+    }
     uint32_t preg_cols_b16 = validCols;
     uint32_t preg_cols_b32 = CeilDivision(validCols, 2U);
     for (uint16_t i = 0; i < num_vls_per_row; ++i) {
-        uint32_t vl_start = i * b16ElementsPerVL;
+        uint32_t vl_start = (uint32_t)i * b16ElementsPerVL;
         uint32_t packedBytesBefore = preg_cols_b32;
         MaskReg preg_b16 = CreatePredicate<half>(preg_cols_b16);
         MaskReg preg_b32 = CreatePredicate<float>(preg_cols_b32);
         uint32_t packedBytes = packedBytesBefore - preg_cols_b32;
-        for (uint16_t j = 0; j < num_grps_per_col; ++j) {
-            uint32_t row_base = j * grpSize;
-            // Scaling bits are bf16 (stage 2 writes bf16) but the tile is typed
-            // half when T=half; load as bf16 via a u16 cast (matches non-DN FP16).
-            vlds((vector_u16&)vb16_scaling, (__ubuf__ uint16_t*)(scalingPtr + vl_start + j * StaticCols), 0, NORM);
-            vcvt(vf32_scaling_even, vb16_scaling, preg_b16, PART_EVEN);
-            vcvt(vf32_scaling_odd, vb16_scaling, preg_b16, PART_ODD);
-            uint32_t rem_rows = validRows - row_base;
-            uint16_t groupLimit = static_cast<uint16_t>(rem_rows < grpSize ? rem_rows : grpSize);
-            for (uint16_t k = 0; k < groupLimit; ++k) {
-                uint32_t r = row_base + k;
-                calcQuantizedFP4E2M1Values_DN_Fp16_Row<DstStaticRows, StaticCols>(
-                    srcPtr, dstPtr, vf32_scaling_even, vf32_scaling_odd, packIndex, r, vl_start, packedBytes, preg_b16,
-                    preg_b32);
-            }
+        for (uint16_t j = 0; j < full_grps; ++j) {
+            QuantizeDnFp16GroupRows<kRowAligned32, false, StaticCols>(
+                srcPtr, scalingPtr, dstPtr, v_lo16_mask, v_hi16_mask, v_bit16, packIndex, j, (uint16_t)grpSize,
+                vl_start, packedBytes, preg_b16, preg_b32);
+        }
+        for (uint16_t t = 0; t < tail_grps; ++t) {
+            QuantizeDnFp16GroupRows<kRowAligned32, true, StaticCols>(
+                srcPtr, scalingPtr, dstPtr, v_lo16_mask, v_hi16_mask, v_bit16, packIndex, full_grps, rem_rows, vl_start,
+                packedBytes, preg_b16, preg_b32);
         }
     }
 }
@@ -2596,7 +3587,6 @@ __tf__ PTO_INTERNAL void TQuant_MXFP8_Impl_DN(
     __VEC_SCOPE__
     {
         ZeroPadSourceTile<T, TileDataSrc::Cols>(srcPtr, validRows, validCols);
-        mem_bar(VST_VLD);
         TQuant_MXFP8_DN<scale_alg, interleave, T, TileDataSrc::Cols, TileDataOut::Cols, TileDataExp::Cols>(
             srcPtr, (__ubuf__ uint8_t*)expPtr, (__ubuf__ uint8_t*)dstPtr, maxPtr, scalingPtr, validRows, validCols);
     }
@@ -2649,7 +3639,6 @@ __tf__ PTO_INTERNAL void TQuant_MXFP4_E2M1_Impl_DN(
     __VEC_SCOPE__
     {
         ZeroPadSourceTile<T, TileDataSrc::Cols>(srcPtr, validRows, validCols);
-        mem_bar(VST_VLD);
         TQuant_MXFP4_E2M1_DN<scale_alg, interleave, T, TileDataOut::Rows, TileDataSrc::Cols, TileDataExp::Cols>(
             srcPtr, (__ubuf__ uint8_t*)expPtr, (__ubuf__ uint8_t*)dstPtr, maxPtr, scalingPtr, validRows, validCols);
     }
@@ -2677,10 +3666,7 @@ PTO_INTERNAL void TQUANT_IMPL(TileDataOut& dst, TileDataSrc& src, TileDataPara& 
     }
 }
 
-// Tmp-aware overload to keep the INT8 SYM/ASYM interface
-// identical to A2/A3. A5 broadcasts scale/offset natively
-// (vlds BRC_B32) and needs no scratch tile, so tmp is
-// unused.
+// Tmp-aware INT8 overload for interface parity; A5 broadcasts scale/offset natively.
 template <QuantType quant_type, typename TileDataOut, typename TileDataSrc, typename TileDataPara, typename TileDataTmp>
 PTO_INTERNAL void TQUANT_IMPL(
     TileDataOut& dst, TileDataSrc& src, TileDataPara& scale, [[maybe_unused]] TileDataTmp& tmp,
@@ -2737,110 +3723,87 @@ PTO_INTERNAL void TQUANT_IMPL(
 }
 
 template <
+    QuantType quant_type, QuantScaleAlg scale_alg, bool Exp2DStrided, typename TileDataOut, typename TileDataSrc,
+    typename TileDataExp, typename TileDataMax, typename TileDataScaling>
+PTO_INTERNAL void DispatchTQuantMxNd(
+    TileDataOut& dst, TileDataSrc& src, TileDataExp& exp, TileDataMax& max, TileDataScaling& scaling)
+{
+    if constexpr (quant_type == QuantType::MXFP8) {
+        TQuant_MXFP8_Impl<scale_alg, Exp2DStrided, TileDataOut, TileDataSrc, TileDataExp, TileDataMax, TileDataScaling>(
+            dst.data(), exp.data(), max.data(), scaling.data(), src.data(), src.GetValidRow(), src.GetValidCol());
+    } else {
+        TQuant_MXFP4_E2M1_Impl<
+            scale_alg, Exp2DStrided, TileDataOut, TileDataSrc, TileDataExp, TileDataMax, TileDataScaling>(
+            dst.data(), exp.data(), max.data(), scaling.data(), src.data(), src.GetValidRow(), src.GetValidCol());
+    }
+}
+
+template <
     QuantType quant_type, QuantScaleAlg scale_alg, typename TileDataOut, typename TileDataSrc, typename TileDataExp,
     typename TileDataMax, typename TileDataScaling>
 PTO_INTERNAL void TQUANT_IMPL(
     TileDataOut& dst, TileDataSrc& src, TileDataExp* exp, TileDataMax* max, TileDataScaling* scaling)
 {
-    using T = typename TileDataSrc::DType;
-    using OutT = typename TileDataOut::DType;
-    CheckTQuantMxTypes<quant_type, T, OutT>();
+    CheckTQuantMxTypes<quant_type, typename TileDataSrc::DType, typename TileDataOut::DType>();
     constexpr bool exp2D = (TileDataExp::Rows > 1);
-    constexpr int maxN = TileDataMax::Rows * TileDataMax::Cols;
-    FlatTile1D<TileDataMax> flatMax(1, maxN);
+    FlatTile1D<TileDataMax> flatMax(1, TileDataMax::Rows * TileDataMax::Cols);
     TRESHAPE_IMPL(flatMax, *max);
-    constexpr int scalN = TileDataScaling::Rows * TileDataScaling::Cols;
-    FlatTile1D<TileDataScaling> flatScaling(1, scalN);
+    FlatTile1D<TileDataScaling> flatScaling(1, TileDataScaling::Rows * TileDataScaling::Cols);
     TRESHAPE_IMPL(flatScaling, *scaling);
-    // The CTRL write below is temporary: keep the caller's register and put it
-    // back after quantization.
     const uint64_t savedCtrl = get_ctrl();
     set_ctrl(static_cast<uint64_t>(1) << 50);
     if constexpr (exp2D) {
-        // Pass exp as-is (2D) so the kernel can write at
-        // `row * TileDataExp::Cols`.
-        if constexpr (quant_type == QuantType::MXFP8) {
-            TQuant_MXFP8_Impl<
-                scale_alg, true, TileDataOut, TileDataSrc, TileDataExp, FlatTile1D<TileDataMax>,
-                FlatTile1D<TileDataScaling>>(
-                dst.data(), exp->data(), flatMax.data(), flatScaling.data(), src.data(), src.GetValidRow(),
-                src.GetValidCol());
-        } else {
-            TQuant_MXFP4_E2M1_Impl<
-                scale_alg, true, TileDataOut, TileDataSrc, TileDataExp, FlatTile1D<TileDataMax>,
-                FlatTile1D<TileDataScaling>>(
-                dst.data(), exp->data(), flatMax.data(), flatScaling.data(), src.data(), src.GetValidRow(),
-                src.GetValidCol());
-        }
+        DispatchTQuantMxNd<quant_type, scale_alg, true>(dst, src, *exp, flatMax, flatScaling);
     } else {
-        constexpr int expN = TileDataExp::Rows * TileDataExp::Cols;
-        FlatTile1D<TileDataExp> flatExp(1, expN);
+        FlatTile1D<TileDataExp> flatExp(1, TileDataExp::Rows * TileDataExp::Cols);
         TRESHAPE_IMPL(flatExp, *exp);
-        if constexpr (quant_type == QuantType::MXFP8) {
-            TQuant_MXFP8_Impl<
-                scale_alg, false, TileDataOut, TileDataSrc, FlatTile1D<TileDataExp>, FlatTile1D<TileDataMax>,
-                FlatTile1D<TileDataScaling>>(
-                dst.data(), flatExp.data(), flatMax.data(), flatScaling.data(), src.data(), src.GetValidRow(),
-                src.GetValidCol());
-        } else {
-            TQuant_MXFP4_E2M1_Impl<
-                scale_alg, false, TileDataOut, TileDataSrc, FlatTile1D<TileDataExp>, FlatTile1D<TileDataMax>,
-                FlatTile1D<TileDataScaling>>(
-                dst.data(), flatExp.data(), flatMax.data(), flatScaling.data(), src.data(), src.GetValidRow(),
-                src.GetValidCol());
-        }
+        DispatchTQuantMxNd<quant_type, scale_alg, false>(dst, src, flatExp, flatMax, flatScaling);
         TRESHAPE_IMPL(*exp, flatExp);
     }
     set_ctrl(savedCtrl);
 }
 
-// Generic grp_axis + mx_alg dispatch (5-tile). grp_axis=0
-// (DN) calls the *_Impl_DN pipeline, grp_axis=1 (ND) calls
-// the scale-alg ND pipeline. For DN, interleave=true writes
-// E8M0 directly as [groupPair, col, groupInPair], matching
-// aclnnDynamicMxQuant's non-tail-axis output. All
-// validation lives here (impl layer), not in the
-// pto_instr.hpp wrapper. The single MxQuantAlg tag is
-// decoded inline (no helper functions) to a (QuantType,
-// QuantScaleAlg) pair.
+template <typename TileDataSrc, typename TileDataExp>
+PTO_INTERNAL void ValidateDnInterleaveShape(TileDataSrc& src, TileDataExp* exp)
+{
+    constexpr uint32_t interleavedExpRows = (TileDataSrc::Rows + 63) / 64;
+    constexpr uint32_t interleavedExpCols = ((TileDataSrc::Cols * 2 + 31) / 32) * 32;
+    PTO_STATIC_ASSERT(TileDataSrc::Rows % 64 == 0, "Fix: DN interleave requires 64-aligned tile rows.");
+    PTO_STATIC_ASSERT(
+        TileDataExp::Rows == interleavedExpRows && TileDataExp::Cols == interleavedExpCols,
+        "Fix: DN interleaved exponent tile shape must be [ceil(M/64), align32(2*N)].");
+    PTO_ASSERT(
+        src.GetValidRow() % 64 == 0,
+        "Fix: DN interleave requires src.GetValidRow() to be a multiple of 64. src.GetValidRow()=%u.",
+        static_cast<unsigned>(src.GetValidRow()));
+    PTO_ASSERT(
+        exp->GetValidRow() == CeilDivision(src.GetValidRow(), 64U) && exp->GetValidCol() == src.GetValidCol() * 2,
+        "Fix: DN interleaved exponent valid shape must be [ceil(validM/64), 2*validN]. "
+        "exp actual: validRow=%u, validCol=%u; src: validRow=%u, validCol=%u; "
+        "exp expected: validRow=%u, validCol=%u.",
+        static_cast<unsigned>(exp->GetValidRow()), static_cast<unsigned>(exp->GetValidCol()),
+        static_cast<unsigned>(src.GetValidRow()), static_cast<unsigned>(src.GetValidCol()),
+        static_cast<unsigned>(CeilDivision(src.GetValidRow(), 64U)), static_cast<unsigned>(src.GetValidCol() * 2));
+}
+
+// Generic grp_axis + mx_alg dispatch (5-tile). grp_axis=0 (DN) calls *_Impl_DN,
+// grp_axis=1 (ND) forwards to the ND pipeline. For DN, interleave=true writes E8M0
+// directly as [groupPair, col, groupInPair].
 template <
     int grp_axis, MxQuantAlg mx_alg, bool interleave, typename TileDataOut, typename TileDataSrc, typename TileDataExp,
     typename TileDataMax, typename TileDataScaling>
 PTO_INTERNAL void TQUANT_IMPL(
     TileDataOut& dst, TileDataSrc& src, TileDataExp* exp, TileDataMax* max, TileDataScaling* scaling)
 {
-    using T = typename TileDataSrc::DType;
-    using OutT = typename TileDataOut::DType;
     constexpr bool isFp8 = (mx_alg == MxQuantAlg::OcpMxFp8E4M3 || mx_alg == MxQuantAlg::NvMxFp8E4M3);
     constexpr bool isNv = (mx_alg == MxQuantAlg::NvMxFp8E4M3 || mx_alg == MxQuantAlg::NvMxFp4E2M1);
     constexpr QuantType quant_type = isFp8 ? QuantType::MXFP8 : QuantType::MXFP4_E2M1;
     constexpr QuantScaleAlg scale_alg = isNv ? QuantScaleAlg::NV : QuantScaleAlg::OCP;
-    CheckTQuantMxTypes<quant_type, T, OutT>();
+    CheckTQuantMxTypes<quant_type, typename TileDataSrc::DType, typename TileDataOut::DType>();
     if constexpr (grp_axis == 0) {
         if constexpr (interleave) {
-            constexpr uint32_t interleavedExpRows = (TileDataSrc::Rows + 63) / 64;
-            constexpr uint32_t interleavedExpCols = ((TileDataSrc::Cols * 2 + 31) / 32) * 32;
-            PTO_STATIC_ASSERT(TileDataSrc::Rows % 64 == 0, "Fix: DN interleave requires 64-aligned tile rows.");
-            PTO_STATIC_ASSERT(
-                TileDataExp::Rows == interleavedExpRows && TileDataExp::Cols == interleavedExpCols,
-                "Fix: DN interleaved exponent tile shape must be [ceil(M/64), align32(2*N)].");
-            PTO_ASSERT(
-                src.GetValidRow() % 64 == 0,
-                "Fix: DN interleave requires src.GetValidRow() to be a multiple of 64. src.GetValidRow()=%u.",
-                static_cast<unsigned>(src.GetValidRow()));
-            PTO_ASSERT(
-                exp->GetValidRow() == CeilDivision(src.GetValidRow(), 64U) &&
-                    exp->GetValidCol() == src.GetValidCol() * 2,
-                "Fix: DN interleaved exponent valid shape must be [ceil(validM/64), 2*validN]. "
-                "exp actual: validRow=%u, validCol=%u; src: validRow=%u, validCol=%u; "
-                "exp expected: validRow=%u, validCol=%u.",
-                static_cast<unsigned>(exp->GetValidRow()), static_cast<unsigned>(exp->GetValidCol()),
-                static_cast<unsigned>(src.GetValidRow()), static_cast<unsigned>(src.GetValidCol()),
-                static_cast<unsigned>(CeilDivision(src.GetValidRow(), 64U)),
-                static_cast<unsigned>(src.GetValidCol() * 2));
+            ValidateDnInterleaveShape(src, exp);
         }
-        // The CTRL write below is temporary: keep the caller's register and put it
-        // back after quantization.
         const uint64_t savedCtrl = get_ctrl();
         set_ctrl(static_cast<uint64_t>(1) << 50);
         if constexpr (quant_type == QuantType::MXFP8) {

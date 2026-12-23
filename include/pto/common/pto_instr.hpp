@@ -3161,6 +3161,17 @@ TDEQUANT(TileDataDst& dst, TileDataSrc& src, TileDataPara& scale, TileDataPara& 
 }
 
 template <
+    auto quant_type, typename TileDataDst, typename TileDataSrc, typename TileDataExp, typename TileDataScratch,
+    typename... WaitEvents>
+PTO_INST RecordEvent
+TDEQUANT(TileDataDst& dst, TileDataSrc& src, TileDataExp& exp, TileDataScratch& scratch, WaitEvents&... events)
+{
+    detail::PtoWaitEvents(events...);
+    MAP_INSTR_IMPL_T(TDEQUANT, PTO_TEMPLATE_ARGS(quant_type), dst, src, exp, scratch);
+    return {};
+}
+
+template <
     auto PrecisionType = RemAlgorithm::DEFAULT, typename TileDataDst, typename TileDataSrc0, typename TileDataSrc1,
     typename TileDataTmp, typename... WaitEvents>
 PTO_INST RecordEvent

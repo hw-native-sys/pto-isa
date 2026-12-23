@@ -8,14 +8,7 @@ INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A
 See LICENSE in the root of the software repository for the full text of the License.
 */
 
-// Copyright (c) 2026 Huawei Technologies Co., Ltd.
-//
-// Arch-independent helpers shared by the a5 and a6 TQuant implementations.
-// Every function here is byte-for-byte equivalent on both targets (the only
-// historical difference was the CCE_VL / REPEAT_BYTE spelling, both 256 B on
-// dav-c310-vec and dav-920r1-vec). This header must be included AFTER the
-// per-arch common.hpp/utils.hpp so the CCE intrinsics and CreatePredicate are
-// visible; it deliberately includes nothing arch-specific itself.
+// Arch-independent TQuant helpers shared by a5 and a6; include after per-arch common/utils.hpp.
 #ifndef PTO_NPU_COMMON_TQUANT_SHARED_HPP
 #define PTO_NPU_COMMON_TQUANT_SHARED_HPP
 
@@ -152,10 +145,7 @@ PTO_INTERNAL MaskReg TQuantPSetTyped(U dist)
     }
 }
 
-// Convert two FP16 vectors to BF16 while explicitly preserving Inf/NaN values.
-// The saturating f16->bf16 cast used by the quantization path would otherwise
-// silently change NaN/Inf behavior; stage 2 relies on the reduced max having
-// bf16 exp==0x7F80 to emit the E8M0 NaN/Inf sentinel.
+// Convert two FP16 vectors to BF16 while preserving Inf (0x7F80) and NaN (0x7FC0).
 template <typename SrcHalfVec, typename DstBf16Vec>
 PTO_INTERNAL void Fp16ToBf16PreserveSpecial(
     SrcHalfVec& src0, SrcHalfVec& src1, DstBf16Vec& dst0, DstBf16Vec& dst1, MaskReg& preg_vl0, MaskReg& preg_vl1)
@@ -199,86 +189,156 @@ PTO_INTERNAL void Fp16ToBf16PreserveSpecial(
     vsel((vector_u16&)dst1, vu16_bf16_nan, (vector_u16&)dst1, preg_nan_1);
 }
 
-// Reduce one 256-element DINTLV_B16 window to 8 per-block abs raw maxima.
-// OCP follows dynamic_mx_quant_tail_axis_fp8: FP16 is first converted to BF16
-// then both FP16/BF16 paths reduce BF16 abs bits. NV/cuBLAS reduces FP16 as
-// numeric FP16, so callers can disable that conversion.
+// Convert already-abs'd FP16 bits (0x0000..0x7FFF) to BF16 abs bits, preserving
+// Inf (0x7C00 -> 0x7F80) and NaN (>0x7C00 -> 0x7FC0).
+PTO_INTERNAL void Fp16AbsToBf16PreserveSpecial(RegTensor<uint16_t>& vu16_abs, MaskReg& preg)
+{
+    constexpr uint16_t kFp16InfBits = 0x7C00;
+    constexpr uint16_t kBf16InfBits = 0x7F80;
+    constexpr uint16_t kBf16NanBits = 0x7FC0;
+
+    RegTensor<uint16_t> vu16_bf16_inf, vu16_bf16_nan;
+    vector_bf16 v_bf16;
+    vector_bool preg_inf, preg_nan;
+
+    vbr(vu16_bf16_inf, kBf16InfBits);
+    vbr(vu16_bf16_nan, kBf16NanBits);
+    vcmps_eq(preg_inf, vu16_abs, kFp16InfBits, preg);
+    vcmps_gt(preg_nan, vu16_abs, kFp16InfBits, preg);
+    vcvt(v_bf16, (vector_f16&)vu16_abs, preg, ROUND_Z);
+    vsel((vector_u16&)v_bf16, vu16_bf16_inf, (vector_u16&)v_bf16, preg_inf);
+    vsel(vu16_abs, vu16_bf16_nan, (vector_u16&)v_bf16, preg_nan);
+}
+
+// Convert even/odd FP32 vectors into one BF16 pair vector using Round-to-Odd (RTO),
+// eliminating double rounding before hardware vcvt(bf16 -> f4e2m1x2, ROUND_R).
+template <typename DstBf16Vec>
+PTO_INTERNAL void RtoF32PairToBf16(
+    DstBf16Vec& outPair, vector_f32 vEven, vector_f32 vOdd, vector_u32& vLo16Mask, vector_u32& vHi16Mask,
+    vector_u32& vBit16, MaskReg& preg_f32)
+{
+    vector_u32 v_t0, v_t1, v_e_lo, v_o_hi;
+
+    vand(v_t0, (vector_u32&)vEven, vLo16Mask, preg_f32, MODE_ZEROING);
+    vand(v_t1, (vector_u32&)vOdd, vLo16Mask, preg_f32, MODE_ZEROING);
+    vadd(v_t0, v_t0, vLo16Mask, preg_f32, MODE_ZEROING);
+    vadd(v_t1, v_t1, vLo16Mask, preg_f32, MODE_ZEROING);
+    vand(v_t0, v_t0, vBit16, preg_f32, MODE_ZEROING);
+    vand(v_t1, v_t1, vBit16, preg_f32, MODE_ZEROING);
+    vor(v_e_lo, (vector_u32&)vEven, v_t0, preg_f32, MODE_ZEROING);
+    vand(v_o_hi, (vector_u32&)vOdd, vHi16Mask, preg_f32, MODE_ZEROING);
+    vshrs(v_e_lo, v_e_lo, 16, preg_f32, MODE_ZEROING);
+    vor(v_o_hi, v_o_hi, v_t1, preg_f32, MODE_ZEROING);
+    vor((vector_u32&)outPair, v_e_lo, v_o_hi, preg_f32, MODE_ZEROING);
+}
+
+template <typename T, bool fp16AsBf16ForMax = true>
+PTO_INTERNAL void AbsReduceMax_b16_DintlvMask(
+    __ubuf__ T* srcPtr, uint32_t offset, MaskReg& preg0, MaskReg& preg1, RegTensor<uint16_t>& vu16_abs_mask,
+    RegTensor<T>& vb16_max)
+{
+    RegTensor<T> vb16_in_1, vb16_in_2;
+    RegTensor<uint16_t> vu16_abs_1, vu16_abs_2;
+    vlds(vb16_in_1, vb16_in_2, srcPtr, offset, DINTLV_B16);
+    if constexpr (std::is_same<T, half>::value && fp16AsBf16ForMax) {
+        vector_bf16 vb16_bf16_1, vb16_bf16_2;
+        Fp16ToBf16PreserveSpecial(vb16_in_1, vb16_in_2, vb16_bf16_1, vb16_bf16_2, preg0, preg1);
+        vand(vu16_abs_1, (vector_u16&)vb16_bf16_1, vu16_abs_mask, preg0, MODE_ZEROING);
+        vand(vu16_abs_2, (vector_u16&)vb16_bf16_2, vu16_abs_mask, preg1, MODE_ZEROING);
+    } else {
+        vand(vu16_abs_1, (vector_u16&)vb16_in_1, vu16_abs_mask, preg0, MODE_ZEROING);
+        vand(vu16_abs_2, (vector_u16&)vb16_in_2, vu16_abs_mask, preg1, MODE_ZEROING);
+    }
+    vmax(vu16_abs_1, vu16_abs_1, vu16_abs_2, preg0, MODE_ZEROING);
+    vcgmax((vector_u16&)vb16_max, vu16_abs_1, preg0, MODE_ZEROING);
+}
+
+// Reduce one 256-element DINTLV_B16 window to 8 per-group abs maxima.
 template <typename T, bool fp16AsBf16ForMax = true>
 PTO_INTERNAL void AbsReduceMax_b16_DintlvWindow(
     __ubuf__ T* srcPtr, uint32_t offset, uint32_t remaining, RegTensor<T>& vb16_max)
 {
-    constexpr uint16_t kBf16AbsMask = 0x7FFF;
-    RegTensor<T> vb16_in_1, vb16_in_2;
-    RegTensor<uint16_t> vu16_abs_1, vu16_abs_2, vu16_bf16_abs_mask;
+    RegTensor<uint16_t> vu16_abs_mask;
     uint32_t even_count = (remaining + 1) / 2;
     uint32_t odd_count = remaining / 2;
     MaskReg preg_vl0 = CreatePredicate<T>(even_count);
     MaskReg preg_vl1 = CreatePredicate<T>(odd_count);
-    vlds(vb16_in_1, vb16_in_2, srcPtr, offset, DINTLV_B16);
-
-    vbr(vu16_bf16_abs_mask, kBf16AbsMask);
-    if constexpr (std::is_same<T, half>::value && fp16AsBf16ForMax) {
-        vector_bf16 vb16_bf16_1, vb16_bf16_2;
-        Fp16ToBf16PreserveSpecial(vb16_in_1, vb16_in_2, vb16_bf16_1, vb16_bf16_2, preg_vl0, preg_vl1);
-        vand(vu16_abs_1, (vector_u16&)vb16_bf16_1, vu16_bf16_abs_mask, preg_vl0, MODE_ZEROING);
-        vand(vu16_abs_2, (vector_u16&)vb16_bf16_2, vu16_bf16_abs_mask, preg_vl1, MODE_ZEROING);
-    } else {
-        vand(vu16_abs_1, (vector_u16&)vb16_in_1, vu16_bf16_abs_mask, preg_vl0, MODE_ZEROING);
-        vand(vu16_abs_2, (vector_u16&)vb16_in_2, vu16_bf16_abs_mask, preg_vl1, MODE_ZEROING);
-    }
-
-    vmax(vu16_abs_1, vu16_abs_1, vu16_abs_2, preg_vl0, MODE_ZEROING);
-    vcgmax((vector_u16&)vb16_max, vu16_abs_1, preg_vl0, MODE_ZEROING);
+    vbr(vu16_abs_mask, (uint16_t)0x7FFF);
+    AbsReduceMax_b16_DintlvMask<T, fp16AsBf16ForMax>(srcPtr, offset, preg_vl0, preg_vl1, vu16_abs_mask, vb16_max);
 }
 
-// Assumption: input total size is a multiple of 32 VLs.
-// Uses 2 VLs per inner iteration (1 DINTLV + 1 vcgmax + 1 vstus) to avoid
-// WAW hazard on the vstus auto-increment scalar register when using 2 vstus per iteration.
-template <typename T, bool fp16AsBf16ForMax = true>
+// Flat complete-window B16 abs-max reduction for 32-VL-aligned tiles using static PAT_ALL.
+template <typename T>
+PTO_INTERNAL void AbsReduceMax_b16_ND_CompleteFlat(__ubuf__ T* srcPtr, __ubuf__ T* maxPtr, unsigned vl_count)
+{
+    constexpr uint16_t kBf16AbsMask = 0x7FFF;
+    constexpr uint32_t elements_per_vl = CCE_VL / sizeof(T);
+    constexpr uint32_t grps_per_inner_loop = (2u * elements_per_vl) / 32u;
+    constexpr uint32_t blks_per_vl = CCE_VL / BLOCK_BYTE_SIZE;
+    RegTensor<T> vb16_in_1, vb16_in_2, vb16_max_1;
+    RegTensor<uint16_t> vu16_abs_1, vu16_abs_2, vu16_bf16_abs_mask;
+    vector_align ureg_max;
+    MaskReg preg_complete = pset_b16(PAT_ALL);
+    vbr(vu16_bf16_abs_mask, kBf16AbsMask);
+    uint16_t windowCount = static_cast<uint16_t>(vl_count / 2u);
+    for (uint16_t w = 0; w < windowCount; ++w) {
+        uint32_t offset = (uint32_t)w * 2u * elements_per_vl;
+        uint32_t grp_offset = (uint32_t)w * grps_per_inner_loop;
+        vlds(vb16_in_1, vb16_in_2, srcPtr, offset, DINTLV_B16);
+        vand(vu16_abs_1, (vector_u16&)vb16_in_1, vu16_bf16_abs_mask, preg_complete, MODE_ZEROING);
+        vand(vu16_abs_2, (vector_u16&)vb16_in_2, vu16_bf16_abs_mask, preg_complete, MODE_ZEROING);
+        vmax(vu16_abs_1, vu16_abs_1, vu16_abs_2, preg_complete, MODE_ZEROING);
+        vcgmax((vector_u16&)vb16_max_1, vu16_abs_1, preg_complete, MODE_ZEROING);
+        vstus(ureg_max, blks_per_vl, vb16_max_1, maxPtr + grp_offset);
+    }
+    vstas(ureg_max, maxPtr + (uint32_t)windowCount * grps_per_inner_loop, 0);
+}
+
+template <typename T, bool fp16AsBf16ForMax = true, bool completeWindows = false>
 PTO_INTERNAL void AbsReduceMax_b16_ND_largesizes(
     __ubuf__ T* srcPtr, __ubuf__ T* maxPtr, unsigned vl_count, unsigned total_elements_count)
 {
-    constexpr uint16_t kBf16AbsMask = 0x7FFF;
+    if constexpr (completeWindows && !(std::is_same<T, half>::value && fp16AsBf16ForMax)) {
+        AbsReduceMax_b16_ND_CompleteFlat<T>(srcPtr, maxPtr, vl_count);
+        return;
+    }
+    constexpr uint32_t kElemsPerVl = CCE_VL / sizeof(T);
+    constexpr uint32_t kGrpsPerInner = (2u * kElemsPerVl) / 32u;
+    constexpr uint32_t kGrpsPerOuter = (32u * kElemsPerVl) / 32u;
+    constexpr uint32_t kBlksPerVl = CCE_VL / BLOCK_BYTE_SIZE;
     RegTensor<T> vb16_in_1, vb16_in_2, vb16_max_1;
-    RegTensor<uint16_t> vu16_abs_1, vu16_abs_2, vu16_bf16_abs_mask;
+    RegTensor<uint16_t> vu16_abs_1, vu16_abs_2, vu16_abs_mask;
     vector_bf16 vb16_bf16_1, vb16_bf16_2;
     vector_align ureg_max;
-    uint32_t total_count = total_elements_count;
-    constexpr uint32_t grp_size = 32;
-    constexpr uint32_t elements_per_vl = CCE_VL / sizeof(T);     // 256 B / 2 B = 128 elements per VL
-    constexpr uint32_t grps_per_vl = elements_per_vl / grp_size; // 128 / 32 = 4 groups per VL
-    constexpr uint32_t num_vl_per_inner_loop = 2;                // 2 VLs per inner loop (1 DINTLV load)
-    constexpr uint32_t num_vl_per_outer_loop = 32;
-    constexpr uint32_t grps_per_inner_loop = num_vl_per_inner_loop * grps_per_vl; // 2 * 4 = 8 grps per inner loop
-    constexpr uint32_t grps_per_outer_loop = num_vl_per_outer_loop * grps_per_vl; // 32 * 4 = 128
-    constexpr uint32_t blks_per_vl = CCE_VL / BLOCK_BYTE_SIZE;                    // 8 blocks per VL
-    static constexpr auto distValue =
-        std::integral_constant<::DistVST, static_cast<::DistVST>(GetDistVst<T, DistVST::DIST_NORM>())>();
-    vbr(vu16_bf16_abs_mask, kBf16AbsMask);
-    uint16_t outerLoopLimit = static_cast<uint16_t>(vl_count / num_vl_per_outer_loop);
-    constexpr uint16_t innerLoopLimit = static_cast<uint16_t>(num_vl_per_outer_loop / num_vl_per_inner_loop);
-    for (uint16_t i = 0; i < outerLoopLimit; ++i) {     // 32 VLs per outer loop
-        for (uint16_t j = 0; j < innerLoopLimit; ++j) { // 2 VLs per inner loop
-            MaskReg preg_vl0 = CreatePredicate<T>(total_count);
-            MaskReg preg_vl1 = CreatePredicate<T>(total_count);
-            uint32_t offset = (i * num_vl_per_outer_loop + j * num_vl_per_inner_loop) * elements_per_vl;
-            uint32_t grp_offset = grps_per_outer_loop * i + grps_per_inner_loop * j;
-            vlds(vb16_in_1, vb16_in_2, srcPtr, offset, DINTLV_B16); // loads 2 VLs (256 bf16 elements)
-
+    [[maybe_unused]] uint32_t total_count = total_elements_count;
+    [[maybe_unused]] MaskReg preg_complete;
+    if constexpr (completeWindows) {
+        preg_complete = pset_b16(PAT_ALL);
+    }
+    vbr(vu16_abs_mask, (uint16_t)0x7FFF);
+    uint16_t outerLoopLimit = static_cast<uint16_t>(vl_count / 32u);
+    for (uint16_t i = 0; i < outerLoopLimit; ++i) {
+        for (uint16_t j = 0; j < 16u; ++j) {
+            MaskReg preg_vl0 = preg_complete, preg_vl1 = preg_complete;
+            if constexpr (!completeWindows) {
+                preg_vl0 = CreatePredicate<T>(total_count);
+                preg_vl1 = CreatePredicate<T>(total_count);
+            }
+            uint32_t offset = ((uint32_t)i * 32u + (uint32_t)j * 2u) * kElemsPerVl;
+            vlds(vb16_in_1, vb16_in_2, srcPtr, offset, DINTLV_B16);
             if constexpr (std::is_same<T, half>::value && fp16AsBf16ForMax) {
                 Fp16ToBf16PreserveSpecial(vb16_in_1, vb16_in_2, vb16_bf16_1, vb16_bf16_2, preg_vl0, preg_vl1);
-                vand(vu16_abs_1, (vector_u16&)vb16_bf16_1, vu16_bf16_abs_mask, preg_vl0, MODE_ZEROING);
-                vand(vu16_abs_2, (vector_u16&)vb16_bf16_2, vu16_bf16_abs_mask, preg_vl1, MODE_ZEROING);
+                vand(vu16_abs_1, (vector_u16&)vb16_bf16_1, vu16_abs_mask, preg_vl0, MODE_ZEROING);
+                vand(vu16_abs_2, (vector_u16&)vb16_bf16_2, vu16_abs_mask, preg_vl1, MODE_ZEROING);
             } else {
-                vand(vu16_abs_1, (vector_u16&)vb16_in_1, vu16_bf16_abs_mask, preg_vl0, MODE_ZEROING);
-                vand(vu16_abs_2, (vector_u16&)vb16_in_2, vu16_bf16_abs_mask, preg_vl1, MODE_ZEROING);
+                vand(vu16_abs_1, (vector_u16&)vb16_in_1, vu16_abs_mask, preg_vl0, MODE_ZEROING);
+                vand(vu16_abs_2, (vector_u16&)vb16_in_2, vu16_abs_mask, preg_vl1, MODE_ZEROING);
             }
-
             vmax(vu16_abs_1, vu16_abs_1, vu16_abs_2, preg_vl0, MODE_ZEROING);
             vcgmax((vector_u16&)vb16_max_1, vu16_abs_1, preg_vl0, MODE_ZEROING);
-            vstus(ureg_max, blks_per_vl, vb16_max_1, maxPtr + grp_offset);
+            vstus(ureg_max, kBlksPerVl, vb16_max_1, maxPtr + kGrpsPerOuter * i + kGrpsPerInner * j);
         }
-        vstas(ureg_max, maxPtr + grps_per_outer_loop * i, 0);
+        vstas(ureg_max, maxPtr + kGrpsPerOuter * i, 0);
     }
 }
 
@@ -306,11 +366,7 @@ PTO_INTERNAL void ApplyHalfScalingToFP8Window(
     vmul(vb32_cvt_4, vb32_cvt_4, vb32_scaling, preg_f32_2_odd, MODE_ZEROING);
 }
 
-// B16 (BF16/FP16) -> FP8. FP16 uses BF16 reciprocal scale, matching dynamic_mx_quant:
-// convert input and BF16 scale to fp32, multiply in fp32, then downcast to fp8.
-// Quantize one 256-element DINTLV_B16 window to FP8: scale via broadcast of
-// 8 per-group scaling values, upcast b16->fp32 (EVEN/ODD), downcast fp32->fp8
-// (PART_P0-P3 pack mod-4 bytes), OR-combine, and store.
+// Quantize one 256-element DINTLV_B16 window to FP8 (with per-lane tail masking).
 template <typename T>
 PTO_INTERNAL void CalcQuantizedFP8Values_B16_Window(
     __ubuf__ T* srcPtr, __ubuf__ T* scalingPtr, __ubuf__ uint8_t* dstPtr, uint16_t i, uint32_t offset_b16,
@@ -355,6 +411,41 @@ PTO_INTERNAL void CalcQuantizedFP8Values_B16_Window(
     vcvt(vb8_p1, vb32_cvt_3, preg_f32_2_even, ROUND_R, RS_ENABLE, PART_P1);
     vcvt(vb8_p2, vb32_cvt_2, preg_f32_1_odd, ROUND_R, RS_ENABLE, PART_P2);
     vcvt(vb8_p3, vb32_cvt_4, preg_f32_2_odd, ROUND_R, RS_ENABLE, PART_P3);
+    vor(vb8_or1, vb8_p0, vb8_p1, preg_b8);
+    vor(vb8_or2, vb8_p2, vb8_p3, preg_b8);
+    vor(vb8_out, vb8_or1, vb8_or2, preg_b8);
+    vsts((vector_u8&)vb8_out, (__ubuf__ uint8_t*)dstPtr, i * elementsPerVL_b8, NORM_B8, preg_b8);
+}
+
+// Quantize one complete 256-element DINTLV_B16 window to FP8 using hoisted PAT_ALL masks.
+template <typename T>
+PTO_INTERNAL void CalcQuantizedFP8Values_B16_FullWindow(
+    __ubuf__ T* srcPtr, __ubuf__ T* scalingPtr, __ubuf__ uint8_t* dstPtr, uint16_t i, uint32_t offset_b16,
+    MaskReg& preg_b16, MaskReg& preg_f32, MaskReg& preg_b8)
+{
+    constexpr uint32_t elementsPerVL_b8 = CCE_VL / sizeof(uint8_t);
+    RegTensor<T> vb16_scaling, vb16_in_1, vb16_in_2, vb16_out_1, vb16_out_2;
+    vector_f32 vb32_cvt_1, vb32_cvt_2, vb32_cvt_3, vb32_cvt_4;
+    vector_f8e4m3 vb8_or1, vb8_or2, vb8_out, vb8_p0, vb8_p1, vb8_p2, vb8_p3;
+    vlds(vb16_in_1, vb16_in_2, srcPtr, offset_b16, DINTLV_B16);
+    if constexpr (std::is_same<T, half>::value) {
+        ApplyHalfScalingToFP8Window(
+            vb32_cvt_1, vb32_cvt_2, vb32_cvt_3, vb32_cvt_4, vb16_in_1, vb16_in_2, (__ubuf__ half*)scalingPtr, i,
+            preg_b16, preg_b16, preg_f32, preg_f32, preg_f32, preg_f32);
+    } else {
+        vlds((vector_u16&)vb16_scaling, (__ubuf__ uint16_t*)scalingPtr, 8 * i, E2B_B16);
+        vmul(vb16_out_1, vb16_in_1, vb16_scaling, preg_b16, MODE_ZEROING);
+        vmul(vb16_out_2, vb16_in_2, vb16_scaling, preg_b16, MODE_ZEROING);
+        vcvt(vb32_cvt_1, vb16_out_1, preg_b16, PART_EVEN);
+        vcvt(vb32_cvt_2, vb16_out_1, preg_b16, PART_ODD);
+        vcvt(vb32_cvt_3, vb16_out_2, preg_b16, PART_EVEN);
+        vcvt(vb32_cvt_4, vb16_out_2, preg_b16, PART_ODD);
+    }
+    // fp32->fp8 P0..P3 writes to bytes 0..3 of each 32-bit slot; pair with mod-4 index.
+    vcvt(vb8_p0, vb32_cvt_1, preg_f32, ROUND_R, RS_ENABLE, PART_P0);
+    vcvt(vb8_p1, vb32_cvt_3, preg_f32, ROUND_R, RS_ENABLE, PART_P1);
+    vcvt(vb8_p2, vb32_cvt_2, preg_f32, ROUND_R, RS_ENABLE, PART_P2);
+    vcvt(vb8_p3, vb32_cvt_4, preg_f32, ROUND_R, RS_ENABLE, PART_P3);
     vor(vb8_or1, vb8_p0, vb8_p1, preg_b8);
     vor(vb8_or2, vb8_p2, vb8_p3, preg_b8);
     vor(vb8_out, vb8_or1, vb8_or2, preg_b8);
@@ -560,63 +651,43 @@ PTO_INTERNAL void PadMaxWriteToAlignment(
     vstas(ureg_max, writePtr, 0, POST_UPDATE);
 }
 
-// Packed 2D AbsReduceMax: rows are read with srcCols stride, but max is written
-// tightly as [validRows, validGroupsPerRow]. This keeps max/scaling scratch sized
-// by the real tail-axis shape instead of the static tile tail.
-template <QuantScaleAlg scale_alg, typename T>
+// Packed 2D B16 abs-max reduction using static PAT_ALL for full windows and a hoisted tail mask.
+template <QuantScaleAlg scale_alg, typename T, bool fp16AsBf16ForMax = (scale_alg != QuantScaleAlg::NV)>
 PTO_INTERNAL void AbsReduceMax_b16_ND_2D_Packed(
     __ubuf__ T* srcPtr, __ubuf__ T* maxPtr, unsigned validRows, unsigned validCols, unsigned srcCols)
 {
-    RegTensor<T> vb16_max;
-    vector_align ureg_max;
-    constexpr uint32_t grp_size = 32;
-    constexpr uint32_t elements_per_vl = CCE_VL / sizeof(T);
-    constexpr uint32_t elements_per_dintlv = 2 * elements_per_vl;
-    constexpr uint32_t grps_per_dintlv = elements_per_dintlv / grp_size;
-    uint32_t groupsPerRow = CeilDivision((uint32_t)validCols, grp_size);
-    uint32_t elemsPerRow = groupsPerRow * grp_size;
-    uint16_t loopNumPerRow = (uint16_t)CeilDivision(elemsPerRow, elements_per_dintlv);
-    if (loopNumPerRow == 1) {
-        __ubuf__ T* writePtr = maxPtr;
-        for (uint16_t row = 0; row < (uint16_t)validRows; ++row) {
-            uint32_t srcRowOff = (uint32_t)row * srcCols;
-            if constexpr (scale_alg == QuantScaleAlg::NV && std::is_same<T, half>::value)
-                AbsReduceMax_b16_DintlvWindow<T, false>(srcPtr, srcRowOff, elemsPerRow, vb16_max);
-            else
-                AbsReduceMax_b16_DintlvWindow<T>(srcPtr, srcRowOff, elemsPerRow, vb16_max);
-            uint32_t outCount = groupsPerRow;
-            vstus(ureg_max, outCount, vb16_max, writePtr, POST_UPDATE);
-        }
-        PadMaxWriteToAlignment<T>(vb16_max, ureg_max, writePtr, (uint32_t)validRows * groupsPerRow);
-        return;
-    }
+    constexpr uint32_t kElemsPerDintlv = 2u * (CCE_VL / sizeof(T));
+    constexpr uint32_t kGrpsPerDintlv = kElemsPerDintlv / 32u;
+    uint32_t groupsPerRow = CeilDivision((uint32_t)validCols, 32u);
+    uint16_t fullWindows = static_cast<uint16_t>(groupsPerRow / kGrpsPerDintlv);
+    uint32_t tailGrps = groupsPerRow - (uint32_t)fullWindows * kGrpsPerDintlv;
+    uint16_t tailWindows = static_cast<uint16_t>(CeilDivision(groupsPerRow, kGrpsPerDintlv) - fullWindows);
+    uint32_t tailHalf = tailGrps * 16u;
+    MaskReg pregAll = pset_b16(PAT_ALL);
+    MaskReg pregTail = CreatePredicate<T>(tailHalf);
+    RegTensor<uint16_t> vu16AbsMask;
+    vbr(vu16AbsMask, (uint16_t)0x7FFF);
+
+    RegTensor<T> vb16Max;
+    vector_align uregMax;
     __ubuf__ T* writePtr = maxPtr;
     for (uint16_t row = 0; row < (uint16_t)validRows; ++row) {
-        uint32_t srcRowOff = (uint32_t)row * srcCols;
-        for (uint16_t i = 0; i < loopNumPerRow; ++i) {
-            uint32_t colOff = (uint32_t)i * elements_per_dintlv;
-            uint32_t remaining = (elemsPerRow > colOff) ? (elemsPerRow - colOff) : 0;
-            if (remaining > elements_per_dintlv)
-                remaining = elements_per_dintlv;
-            if constexpr (scale_alg == QuantScaleAlg::NV && std::is_same<T, half>::value)
-                AbsReduceMax_b16_DintlvWindow<T, false>(srcPtr, srcRowOff + colOff, remaining, vb16_max);
-            else
-                AbsReduceMax_b16_DintlvWindow<T>(srcPtr, srcRowOff + colOff, remaining, vb16_max);
-
-            uint32_t grpsWritten = (uint32_t)i * grps_per_dintlv;
-            uint32_t grpsRemaining = (groupsPerRow > grpsWritten) ? (groupsPerRow - grpsWritten) : 0;
-            uint32_t grpsThisIter = (grpsRemaining > grps_per_dintlv) ? grps_per_dintlv : grpsRemaining;
-            vstus(ureg_max, grpsThisIter, vb16_max, writePtr, POST_UPDATE);
+        __ubuf__ T* srcRow = srcPtr + (uint32_t)row * srcCols;
+        for (uint16_t w = 0; w < fullWindows; ++w) {
+            AbsReduceMax_b16_DintlvMask<T, fp16AsBf16ForMax>(
+                srcRow, (uint32_t)w * kElemsPerDintlv, pregAll, pregAll, vu16AbsMask, vb16Max);
+            vstus(uregMax, kGrpsPerDintlv, vb16Max, writePtr, POST_UPDATE);
+        }
+        for (uint16_t t = 0; t < tailWindows; ++t) {
+            AbsReduceMax_b16_DintlvMask<T, fp16AsBf16ForMax>(
+                srcRow, (uint32_t)fullWindows * kElemsPerDintlv, pregTail, pregTail, vu16AbsMask, vb16Max);
+            vstus(uregMax, tailGrps, vb16Max, writePtr, POST_UPDATE);
         }
     }
-    vstas(ureg_max, writePtr, 0, POST_UPDATE);
+    PadMaxWriteToAlignment<T>(vb16Max, uregMax, writePtr, (uint32_t)validRows * groupsPerRow);
 }
 
-// Zero-pad columns [validCols, StaticCols) of a 16-bit
-// source tile at VL-aligned offsets (full-VL vlds -> vsel ->
-// vsts). Sub-VL stores at non-VL-aligned offsets are
-// unreliable on some hardware revisions. Requires StaticCols
-// | elemPerVL. Must be called from inside a __VEC_SCOPE__.
+// Zero-pad columns [validCols, StaticCols) for 16-bit tiles where StaticCols divides VL.
 template <typename T, unsigned StaticCols>
 PTO_INTERNAL void ZeroPadColumns_VLAligned(__ubuf__ T* srcPtr, unsigned validRows, unsigned validCols)
 {
