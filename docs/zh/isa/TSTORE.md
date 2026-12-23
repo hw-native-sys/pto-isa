@@ -188,6 +188,9 @@ AICORE inline void storeRows(__gm__ float* output, Source& src)
         - A5 通过 `PTO_ASSERT` 检查这些条件，且断言只在定义 `_DEBUG` 时启用。非 debug 构建会直接把有效尺寸传给 DMA，不会按目标视图边界裁剪写入；调用方必须提供尺寸匹配的目标视图。
 - **有效区域**:
     - 实现使用 `src.GetValidRow()` / `src.GetValidCol()` 作为传输大小。
+    - A2/A3 后端上，`TileType::Vec` 的 ND/DN/NZ 存储保留 64 位 `GlobalTensor` 元素步长。GM gap 单位为字节；
+      超过 `UINT32_MAX` 时，使用 64 位目标偏移逐 burst 搬运。构造大步长表达式时须使用 64 位操作数，
+      并确保 GM 存储覆盖所有访问地址。
 
 ## 示例
 
