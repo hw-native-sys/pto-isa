@@ -50,7 +50,9 @@ def load_manifest(path: Path) -> List[Dict[str, object]]:
 
 def header_instructions(path: Path) -> List[str]:
     text = path.read_text(encoding="utf-8", errors="ignore")
-    names = re.findall(r"PTO_INST\s+(?:void|RecordEvent)\s+([A-Z][A-Z0-9_]+)\s*\(", text)
+    names = re.findall(
+        r"PTO_INST\s+(?:void|RecordEvent|(?:[A-Za-z_]\w*::)*[A-Za-z_]\w*)\s+([A-Z][A-Z0-9_]+)\s*\(", text
+    )
     out: List[str] = []
     seen: set[str] = set()
     for n in names:
