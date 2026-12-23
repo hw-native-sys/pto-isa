@@ -210,6 +210,17 @@ src[M×N] (fp32)
   ──feed to cube MMAD_MX──────────────────▶ C[M×N]
 ```
 
+## Ascend 950PR (A5) Algorithmic Techniques
+
+The A5 DN path optimizes all three quantization stages for the 2-EXU vector pipeline while preserving the exact RowMajor data and `M̂ × N` (or interleaved) exponent contracts:
+
+- **Stage 1 (4-accumulator peeled axis-0 abs-max):** Reduces 32-row groups strictly vertically using four independent vector accumulators (`vmax` on dual-issuable ADD units, zero SLIDE instructions). Iteration 0 initializes the four accumulators directly from the first four rows (peeled initialization), and the remaining 7 iterations run in a zero-start `RV_VLOOPv2` hardware loop.
+- **Stage 2 (batched exponent and scale extraction):** Runs the vectorized OCP/NV bit-manipulation extractors across full column VLs using hoisted static predicates, handling the optional `interleave=true` pair layout directly during store.
+- **Stage 3 (paired stores & alignment-aware FP4 emission):**
+  - **FP32→MXFP8:** Pairs consecutive full column VLs (128 floats) with `DINTLV_B32` + `PART_P0`/`PART_P1` + `vor` + a single `PK_B32` store (128 B/store), avoiding the `PK4_B32` store bottleneck.
+  - **BF16→MXFP4 (128-column tiles):** Pairs two consecutive rows with `DINTLV_B32`, splits the group's BF16 scale once per 32-row group via `vdintlv`, and writes 128 packed bytes per `PK_B32` store.
+  - **FP16→MXFP4:** Widens the group's BF16 scale to FP32 once per 32-row group and uses exact ALU Round-to-Odd FP32→BF16 + native hardware `bf16 → f4e2m1x2` conversion. When `(StaticCols / 2) mod 32 = 16`, even rows remain 32 B aligned and emit direct `PK4_B32` stores while only odd rows use byte-compacted unaligned streaming stores (`vselr` + `vstus`/`vstas`), cutting unaligned store overhead in half.
+
 ## Examples
 
 ```cpp
@@ -222,3 +233,46 @@ TMOV<0>(e8ZzTile, e8DnTile, tmpTile);
 ```
 
 See `tests/npu/a5/src/st/testcase/tquant_dn/` for a complete ST example (Stages 1–3).
+
+## Appendix: A5 DN Implementation Details
+
+### A.1 4-Accumulator Vertical Abs-Max Reduction
+
+Each axis-0 group spans 32 consecutive rows along the same column VL. Stage 1 processes 4 rows per step into 4 independent vector accumulators (`vmax0..vmax3`) so sign-bit clear (`vabs` for FP32, `vand(..., 0x7FFF)` for 16-bit floats) and `vmax` dual-issue on both ADD units with no cross-lane dependency:
+
+```text
+  step 0 (peeled): rows 0, 1, 2, 3  ──abs──► init vmax0, vmax1, vmax2, vmax3
+  steps 1..7     : rows 4k..4k+3    ──abs──► vmax0..3 = vmax(vmax0..3, abs0..3)
+  tree merge     : vmax(vmax(vmax0, vmax1), vmax(vmax2, vmax3)) ──► max[grp, colVL]
+```
+
+Full 32-row groups run with compile-time constant inner bounds, and any unaligned trailing group (`validRows mod 32 != 0`) executes in a dedicated tail pass with zero branches inside the group loops.
+
+### A.2 Paired-Column FP32→MXFP8 and Paired-Row BF16→MXFP4
+
+- **FP32→MXFP8 (`DINTLV_B32 + PK_B32`):** Pairs two adjacent column VLs (128 FP32 elements) per row, converting even/odd lanes into `PART_P0`/`PART_P1`, merging via `vor`, and writing 128 contiguous FP8 bytes in a single `PK_B32` store.
+- **BF16→MXFP4 (128-column tiles):** Pairs consecutive rows `2p` and `2p+1` within the same 32-row group so both rows share the same scale vector (deinterleaved once per 32-row group via `vdintlv`), writing 128 packed FP4 bytes per `PK_B32` store.
+
+### A.3 Alignment-Aware Even/Odd Row Stores for FP16→MXFP4
+
+When `(StaticCols / 2) mod 32 == 16` (for example `StaticCols = 480`, packed row stride = `240 B = 16 mod 32`), consecutive packed output rows alternate between 32 B-aligned and 16 B-aligned addresses:
+
+```text
+  row 2p   (offset  0 mod 32): vcvt(PART_P0) ──► direct vsts(..., PK4_B32)    [fast path]
+  row 2p+1 (offset 16 mod 32): vcvt(PART_P0) ──► vselr compact ──► vstus+vstas [unaligned safe]
+```
+
+Processing rows in `(even, odd)` pairs allows half of all rows to bypass `vselr` and unaligned streaming stores with zero runtime branch checks.
+
+### A.4 Interleaved E8M0 Output (`interleave=true`)
+
+When `interleave=true`, two consecutive 32-row groups (`g0 = 2p`, `g1 = 2p+1`) are combined directly during Stage 2 (B16) or in a compact post-pass (FP32) into the `[groupPair, col, groupInPair]` byte order expected by Cube `MMAD_MX`:
+
+```text
+  group 2p   E8M0: [e0(c0), e0(c1), e0(c2), ...]
+  group 2p+1 E8M0: [e1(c0), e1(c1), e1(c2), ...]
+                      │
+              vshls(e1, 8) + vor(e0, e1) ──► NORM_B16 / PK_B32
+                      ▼
+  exp[p] bytes   : [e0(c0), e1(c0), e0(c1), e1(c1), e0(c2), e1(c2), ...]
+```

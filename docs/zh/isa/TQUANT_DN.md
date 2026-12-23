@@ -130,6 +130,17 @@ src[M×N] (fp32)
   ──feed to cube MMAD_MX─────────────────▶ C[M×N]
 ```
 
+## Ascend 950PR（A5）算法与优化技术
+
+A5 的 DN 路径针对双 EXU 向量流水线对三个量化阶段进行了端到端优化，同时严格保持 RowMajor 数据输出与 `M̂ × N`（或交错）指数输出契约：
+
+- **阶段 1（4 累加器剥离首迭代的 axis-0 最大值归约）：** 使用 4 个独立向量累加器沿列垂直归约 32 行分组（全部在可双发射的 ADD 单元上执行 `vmax`，零 SLIDE 指令）。第 0 次迭代直接以前 4 行数据初始化 4 个累加器，其余 7 次迭代以零起始 `RV_VLOOPv2` 硬件循环执行。
+- **阶段 2（批量指数与缩放提取）：** 使用循环外提升的静态谓词在完整列 VL 上执行向量化 OCP/NV 位操作提取，并在存储阶段直接支持可选的 `interleave=true` 相邻行组交错布局。
+- **阶段 3（成对存储与对齐感知的 FP4 输出）：**
+  - **FP32→MXFP8：** 通过 `DINTLV_B32` + `PART_P0`/`PART_P1` + `vor` + 单次 `PK_B32` 存储（每次 128 B）将相邻两个完整列 VL（128 个 FP32）成对处理，规避 `PK4_B32` 存储瓶颈。
+  - **BF16→MXFP4（128 列 Tile）：** 通过 `DINTLV_B32` 将相邻两行成对加载，每 32 行组仅执行一次 `vdintlv` 拆分缩放向量，并以单次 `PK_B32` 存储写出 128 字节打包 FP4。
+  - **FP16→MXFP4：** 每 32 行组仅将 BF16 缩放上转为 FP32 一次，缩放后通过精确 ALU 向奇舍入（RTO）FP32→BF16 与原生硬件 `bf16 → f4e2m1x2` 完成编码。当 `(StaticCols / 2) mod 32 = 16` 时，偶数行物理地址仍满足 32 字节对齐并直接执行 `PK4_B32` 存储，仅奇数行使用字节压缩非对齐流式存储（`vselr` + `vstus`/`vstas`），将非对齐存储开销减半。
+
 ## 示例
 
 ```cpp
@@ -142,3 +153,46 @@ TMOV<0>(e8ZzTile, e8DnTile, tmpTile);
 ```
 
 完整 ST 示例（阶段 1–3）见 `tests/npu/a5/src/st/testcase/tquant_dn/`。
+
+## 附录：A5 DN 实现细节
+
+### A.1 四累加器纵向 Abs-Max 归约
+
+每个 axis-0 组沿同一列 VL 跨越 32 个连续行。阶段 1 每步读取 4 行并归约到 4 个独立向量累加器（`vmax0..vmax3`），使符号位清除（FP32 用 `vabs`，16 位浮点用 `vand(..., 0x7FFF)`）与 `vmax` 可在双 ADD 流水上无跨通道依赖并行发射：
+
+```text
+  第 0 步（剥离）：第 0, 1, 2, 3 行 ──abs──► 初始化 vmax0, vmax1, vmax2, vmax3
+  第 1..7 步    ：第 4k..4k+3 行   ──abs──► vmax0..3 = vmax(vmax0..3, abs0..3)
+  树形合并      ：vmax(vmax(vmax0, vmax1), vmax(vmax2, vmax3)) ──► max[grp, colVL]
+```
+
+完整 32 行组采用编译期常量循环次数，非对齐尾组（`validRows mod 32 != 0`）走独立尾段路径，组循环内部全程无分支。
+
+### A.2 成对列 FP32→MXFP8 与成对行 BF16→MXFP4
+
+- **FP32→MXFP8（`DINTLV_B32 + PK_B32`）：** 每行将相邻两个列 VL（128 个 FP32）成对加载，分别通过 `PART_P0`/`PART_P1` 量化并以 `vor` 合并，单次 `PK_B32` 写出 128 字节连续 FP8。
+- **BF16→MXFP4（128 列 Tile）：** 在同一 32 行组内将相邻两行 `2p` 与 `2p+1` 成对加载，每 32 行组仅对缩放向量做一次 `vdintlv` 拆分，单次 `PK_B32` 写出 128 字节打包 FP4。
+
+### A.3 FP16→MXFP4 奇偶行对齐感知写回
+
+当 `(StaticCols / 2) mod 32 == 16`（例如 `StaticCols = 480`，打包行步长 `240 B = 16 mod 32`）时，相邻打包输出行在 32 字节对齐与 16 字节对齐之间交替：
+
+```text
+  第 2p   行（偏移  0 mod 32）：vcvt(PART_P0) ──► 直接 vsts(..., PK4_B32)    [快速路径]
+  第 2p+1 行（偏移 16 mod 32）：vcvt(PART_P0) ──► vselr 压缩 ──► vstus+vstas [非对齐安全]
+```
+
+按 `(偶行, 奇行)` 成对处理后，一半输出行可直接绕过 `vselr` 与非对齐流式存储，且循环内零分支判断。
+
+### A.4 交错 E8M0 布局（`interleave=true`）
+
+开启 `interleave=true` 时，相邻两个 32 行组（`2p` 与 `2p+1`）在阶段 2（B16）或紧致后处理（FP32）中直接交错合并为 Cube `MMAD_MX` 所需的 `[groupPair, col, groupInPair]` 字节顺序：
+
+```text
+  第 2p   组 E8M0：[e0(c0), e0(c1), e0(c2), ...]
+  第 2p+1 组 E8M0：[e1(c0), e1(c1), e1(c2), ...]
+                      │
+              vshls(e1, 8) + vor(e0, e1) ──► NORM_B16 / PK_B32
+                      ▼
+  exp[p] 字节序列：[e0(c0), e1(c0), e0(c1), e1(c1), e0(c2), e1(c2), ...]
+```

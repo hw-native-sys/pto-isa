@@ -61,6 +61,9 @@ void LaunchTQuantMXFP4_E2M1_FP16(uint8_t* dst, uint16_t* src, uint8_t* dst_exp, 
 template <int validRows, int validCols, pto::QuantScaleAlg scaleAlg = pto::QuantScaleAlg::OCP>
 void LaunchTQuantMXFP4_E2M1_BF16(uint8_t* dst, uint16_t* src, uint8_t* dst_exp, void* stream);
 
+template <int validRows, int validCols, pto::QuantScaleAlg scaleAlg = pto::QuantScaleAlg::OCP>
+void LaunchTQuantMXFP4_E2M1_BF16_Exp1D(uint8_t* dst, uint16_t* src, uint8_t* dst_exp, void* stream);
+
 template <
     int staticRows, int staticCols, int validRows, int validCols, pto::QuantScaleAlg scaleAlg = pto::QuantScaleAlg::OCP>
 void LaunchTQuantMXFP4_E2M1_BF16_Exp2D(uint8_t* dst, uint16_t* src, uint8_t* dst_exp, void* stream);
@@ -341,6 +344,14 @@ void test_tquant_mxfp4_e2m1_bf16()
     });
 }
 
+template <int validRows, int validCols, pto::QuantScaleAlg scaleAlg = pto::QuantScaleAlg::OCP>
+void test_tquant_mxfp4_e2m1_bf16_exp1d()
+{
+    RunMxFp4E2M1Case<validRows, validCols>([](uint8_t* dst, uint16_t* src, uint8_t* dstExp, void* stream) {
+        LaunchTQuantMXFP4_E2M1_BF16_Exp1D<validRows, validCols, scaleAlg>(dst, src, dstExp, stream);
+    });
+}
+
 template <
     int staticRows, int staticCols, int validRows, int validCols, pto::QuantScaleAlg scaleAlg = pto::QuantScaleAlg::OCP>
 void test_tquant_mxfp4_e2m1_bf16_exp2d()
@@ -470,6 +481,7 @@ TEST_F(TQUANTTEST, case_mxfp8_fp32_7x64_nd) { test_tquant_mxfp8<7, 64, 0>(); }
 TEST_F(TQUANTTEST, case_mxfp8_fp32_33x64_nd) { test_tquant_mxfp8<33, 64, 0>(); }
 TEST_F(TQUANTTEST, case_mxfp8_fp32_13x192_nd) { test_tquant_mxfp8<13, 192, 0>(); }
 TEST_F(TQUANTTEST, case_mxfp8_nv_fp32_32x128_nd) { test_tquant_mxfp8<32, 128, 0, pto::QuantScaleAlg::NV>(); }
+TEST_F(TQUANTTEST, case_mxfp8_nv_fp32_128x128_nd) { test_tquant_mxfp8<128, 128, 0, pto::QuantScaleAlg::NV>(); }
 TEST_F(TQUANTTEST, case_mxfp8_nv_fp32_2x256_boundary_nd) { test_tquant_mxfp8<2, 256, 0, pto::QuantScaleAlg::NV>(); }
 
 // MXFP8 BF16
@@ -541,6 +553,11 @@ TEST_F(TQUANTTEST, case_mxfp8_bf16_1x198_nd) { test_tquant_mxfp8_bf16<1, 198, 0>
 
 // 2D exp coverage: keep one compact MXFP8 padded case for CI.
 TEST_F(TQUANTTEST, case_mxfp8_bf16_1x64_static3x128_exp2d_fuzz01_nd) { test_tquant_mxfp8_bf16_exp2d<3, 128, 1, 64>(); }
+TEST_F(TQUANTTEST, case_mxfp8_bf16_2x8256_exp2d_wide_nd) { test_tquant_mxfp8_bf16_exp2d<2, 8256, 2, 8256>(); }
+TEST_F(TQUANTTEST, case_mxfp8_bf16_32x128_static32x256_exp2d_nd) { test_tquant_mxfp8_bf16_exp2d<32, 256, 32, 128>(); }
+TEST_F(TQUANTTEST, case_mxfp8_bf16_16x640_static16x1024_exp2d_nd) { test_tquant_mxfp8_bf16_exp2d<16, 1024, 16, 640>(); }
+TEST_F(TQUANTTEST, case_mxfp8_bf16_8x2048_static8x2560_exp2d_nd) { test_tquant_mxfp8_bf16_exp2d<8, 2560, 8, 2048>(); }
+TEST_F(TQUANTTEST, case_mxfp8_bf16_8x2176_static8x2560_exp2d_nd) { test_tquant_mxfp8_bf16_exp2d<8, 2560, 8, 2176>(); }
 
 TEST_F(TQUANTTEST, case_mxfp8_bf16_32x128_nz) { test_tquant_mxfp8_bf16<32, 128, 1>(); }
 TEST_F(TQUANTTEST, case_mxfp8_bf16_64x128_nz) { test_tquant_mxfp8_bf16<64, 128, 1>(); }
@@ -605,6 +622,10 @@ TEST_F(TQUANTTEST, case_mxfp4_e2m1_bf16_2x128_exp_random_b_nd) { test_tquant_mxf
 TEST_F(TQUANTTEST, case_mxfp4_e2m1_bf16_2x128_mixed_nd) { test_tquant_mxfp4_e2m1_bf16<2, 128>(); }
 TEST_F(TQUANTTEST, case_mxfp4_e2m1_bf16_32x1024_mixed_nd) { test_tquant_mxfp4_e2m1_bf16<32, 1024>(); }
 TEST_F(TQUANTTEST, case_mxfp4_e2m1_bf16_32x1024_normal_nd) { test_tquant_mxfp4_e2m1_bf16<32, 1024>(); }
+TEST_F(TQUANTTEST, case_mxfp4_e2m1_bf16_128x128_normal_nd) { test_tquant_mxfp4_e2m1_bf16<128, 128>(); }
+TEST_F(TQUANTTEST, case_mxfp4_e2m1_bf16_128x256_normal_nd) { test_tquant_mxfp4_e2m1_bf16<128, 256>(); }
+TEST_F(TQUANTTEST, case_mxfp4_e2m1_bf16_128x128_exp1d_nd) { test_tquant_mxfp4_e2m1_bf16_exp1d<128, 128>(); }
+TEST_F(TQUANTTEST, case_mxfp4_e2m1_bf16_128x256_exp1d_nd) { test_tquant_mxfp4_e2m1_bf16_exp1d<128, 256>(); }
 
 TEST_F(TQUANTTEST, case_mxfp4_e2m1_nv_bf16_2x256_boundary_nd)
 {
@@ -619,6 +640,16 @@ TEST_F(TQUANTTEST, case_mxfp4_e2m1_nv_bf16_2x256_rounding_nd)
 TEST_F(TQUANTTEST, case_mxfp4_e2m1_nv_bf16_2x256_mixed_nd)
 {
     test_tquant_mxfp4_e2m1_bf16<2, 256, pto::QuantScaleAlg::NV>();
+}
+
+TEST_F(TQUANTTEST, case_mxfp4_e2m1_nv_bf16_128x128_mixed_nd)
+{
+    test_tquant_mxfp4_e2m1_bf16<128, 128, pto::QuantScaleAlg::NV>();
+}
+
+TEST_F(TQUANTTEST, case_mxfp4_e2m1_nv_bf16_128x128_exp1d_nd)
+{
+    test_tquant_mxfp4_e2m1_bf16_exp1d<128, 128, pto::QuantScaleAlg::NV>();
 }
 
 TEST_F(TQUANTTEST, case_mxfp4_e2m1_nv_bf16_2x128_static4x128_exp2d_nd)
