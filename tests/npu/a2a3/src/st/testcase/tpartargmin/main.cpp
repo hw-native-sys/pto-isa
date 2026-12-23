@@ -332,3 +332,7 @@ TEST_F(TPARTARGMINTest, case_half_uint32_small_32k_1)
 {
     this->Launch<aclFloat16, uint32_t, 128, 64, 128, 64, 128, 64, 128, 64, 128, 64, 128, 64, 128, 64, 111, 57, true>();
 }
+TEST_F(TPARTARGMINTest, case_half_uint32_wide_1x128)
+{
+    this->Launch<aclFloat16, uint32_t, 1, 128, 1, 128, 1, 128, 1, 128, 1, 128, 1, 128, 1, 128, 1, 128, true>();
+}
