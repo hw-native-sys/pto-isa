@@ -40,6 +40,28 @@ constexpr uint32_t kSdmaHandleQueueBits = 6U;
 constexpr uint32_t kSdmaHandlePostIdBits = 64U - kSdmaHandleQueueBits;
 constexpr uint64_t kSdmaHandlePostIdMask = (1ULL << kSdmaHandlePostIdBits) - 1ULL;
 
+PTO_INTERNAL uint32_t ResolveSdmaChannelCount(__gm__ uint8_t* workspace)
+{
+    if (workspace == nullptr) {
+        return 0U;
+    }
+#if defined(PTO_NPU_ARCH_A5)
+    const uint32_t count = ld_dev(reinterpret_cast<__gm__ uint32_t*>(workspace + kSdmaTotalQueueNumOffset), 0);
+    if (count != 0U && count <= kSdmaA5MaxChannels) {
+        return count;
+    }
+    if (count != 0U) {
+        return 0U;
+    }
+#endif
+    return kSdmaMaxChannelGroups;
+}
+
+PTO_INTERNAL uint32_t GetSdmaContextBytes(uint32_t channelCount)
+{
+    return channelCount > kSdmaLegacyContextChannelLimit ? kSdmaA5ContextWorkspaceBytes : kSdmaContextWorkspaceBytes;
+}
+
 PTO_INTERNAL uint64_t QueueCountToMask(uint32_t queueCount)
 {
     return queueCount == 0U ? 0ULL : (1ULL << queueCount) - 1ULL;
@@ -47,7 +69,7 @@ PTO_INTERNAL uint64_t QueueCountToMask(uint32_t queueCount)
 
 PTO_INTERNAL bool EncodeSdmaEventHandle(uint64_t postId, uint32_t queueCount, uint64_t& handle)
 {
-    if (postId == 0ULL || postId > kSdmaHandlePostIdMask || queueCount == 0U || queueCount > kSdmaMaxChannelGroups) {
+    if (postId == 0ULL || postId > kSdmaHandlePostIdMask || queueCount == 0U || queueCount > kSdmaMaxQueuesPerSession) {
         handle = 0ULL;
         return false;
     }
@@ -59,7 +81,7 @@ PTO_INTERNAL bool DecodeSdmaEventHandle(uint64_t handle, uint64_t& postId, uint3
 {
     postId = handle & kSdmaHandlePostIdMask;
     queueCount = static_cast<uint32_t>(handle >> kSdmaHandlePostIdBits);
-    if (postId == 0ULL || queueCount == 0U || queueCount > kSdmaMaxChannelGroups) {
+    if (postId == 0ULL || queueCount == 0U || queueCount > kSdmaMaxQueuesPerSession) {
         postId = 0ULL;
         queueCount = 0U;
         return false;
@@ -314,7 +336,7 @@ PTO_INTERNAL bool StoreSdmaDataSqesSimt(
     __gm__ BatchWriteChannelInfo* channels, __gm__ uint8_t* recvBuffer, __gm__ uint8_t* sendBuffer, uint64_t opcode,
     const SdmaConfig& config, const uint32_t* sqTail, const uint32_t* sqHead, UbTmpBuf& tmpBuf, uint32_t syncId)
 {
-    if (config.iter_num == 0U || config.queue_num == 0U || config.queue_num > kSdmaMaxChannelGroups) {
+    if (config.iter_num == 0U || config.queue_num == 0U || config.queue_num > kSdmaMaxQueuesPerSession) {
         return false;
     }
     const bool singleQueue = config.queue_num == 1U;
@@ -435,15 +457,16 @@ PTO_INTERNAL bool BuildTransferConfig(const SdmaBaseConfig& baseConfig, uint64_t
 }
 
 PTO_INTERNAL void PrepareWorkspace(
-    __gm__ uint8_t* workspace, const SdmaConfig& config, WorkspaceLayout& layout, uint32_t channelGroupIdx)
+    __gm__ uint8_t* workspace, const SdmaConfig& config, WorkspaceLayout& layout, uint32_t channelGroupIdx,
+    uint32_t channelCount)
 {
     const uint64_t perCoreRecvSize = static_cast<uint64_t>(config.queue_num) * kSdmaFlagLength;
     const uint64_t perGroupSendSize = static_cast<uint64_t>(config.queue_num) * kSdmaMinTransferBytes;
 
     // Event workspace layout:
-    // [send staging: kSdmaSendWorkspaceBytes — one 64B slot per queue per channel group]
+    // [send staging: channelCount * 64B — one slot per queue]
     // [recv records: channelGroupIdx * (queue_num * kSdmaFlagLength)]
-    __gm__ uint8_t* recvBase = workspace + kSdmaSendWorkspaceBytes;
+    __gm__ uint8_t* recvBase = workspace + channelCount * kSdmaMinTransferBytes;
     __gm__ uint8_t* myRecv = recvBase + static_cast<uint64_t>(channelGroupIdx) * perCoreRecvSize;
 
     layout.send_workspace = workspace + static_cast<uint64_t>(channelGroupIdx) * perGroupSendSize;
@@ -475,27 +498,27 @@ PTO_INTERNAL __gm__ uint8_t* GetSignalValueSlotAddr(__gm__ uint8_t* signalValueS
     return signalValueSlotsBase + (postId % kSdmaFlagPayloadDepth) * kSdmaSignalValueBytes;
 }
 
-PTO_INTERNAL __gm__ uint8_t* ResolveFlagPayloadBase(const SdmaExecContext& execCtx)
+PTO_INTERNAL __gm__ uint8_t* ResolveFlagPayloadBase(const SdmaExecContext& execCtx, uint32_t channelCount)
 {
-    return execCtx.contextGm + kSdmaContextWorkspaceBytes +
+    return execCtx.contextGm + GetSdmaContextBytes(channelCount) +
            static_cast<uint64_t>(execCtx.channelGroupIdx) * kSdmaFlagPayloadBytesPerGroup;
 }
 
-PTO_INTERNAL __gm__ uint8_t* ResolveSignalValueSlotsBase(const SdmaExecContext& execCtx)
+PTO_INTERNAL __gm__ uint8_t* ResolveSignalValueSlotsBase(const SdmaExecContext& execCtx, uint32_t channelCount)
 {
-    return execCtx.contextGm + kSdmaContextWorkspaceBytes +
-           static_cast<uint64_t>(kSdmaMaxChannelGroups) * kSdmaFlagPayloadBytesPerGroup +
+    return execCtx.contextGm + GetSdmaContextBytes(channelCount) +
+           static_cast<uint64_t>(channelCount) * kSdmaFlagPayloadBytesPerGroup +
            static_cast<uint64_t>(execCtx.channelGroupIdx) * kSdmaSignalValueSlotsBytesPerGroup;
 }
 
-PTO_INTERNAL __gm__ uint8_t* ResolvePostDoneBase(const SdmaExecContext& execCtx)
+PTO_INTERNAL __gm__ uint8_t* ResolvePostDoneBase(const SdmaExecContext& execCtx, uint32_t channelCount)
 {
     __gm__ uint8_t* workspace =
-        execCtx.contextGm + sizeof(BatchWriteFlagInfo) + kSdmaMaxChannel * sizeof(BatchWriteChannelInfo);
+        execCtx.contextGm + sizeof(BatchWriteFlagInfo) + channelCount * sizeof(BatchWriteChannelInfo);
     SdmaConfig config{};
     config.queue_num = execCtx.baseConfig.queue_num;
     WorkspaceLayout layout{};
-    PrepareWorkspace(workspace, config, layout, execCtx.channelGroupIdx);
+    PrepareWorkspace(workspace, config, layout, execCtx.channelGroupIdx, channelCount);
     return layout.recv_workspace;
 }
 

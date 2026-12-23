@@ -199,6 +199,9 @@ AICORE inline void storeRows(__gm__ float* output, Source& src)
     - These A5 constraints use `PTO_ASSERT`, which is active only when `_DEBUG` is defined. Non-debug builds pass the valid sizes to DMA without clipping writes to destination bounds, so callers must provide a matching destination view.
 - **Valid region**:
     - The implementation uses `src.GetValidRow()` / `src.GetValidCol()` as the transfer size.
+    - On the A2/A3 backend, `TileType::Vec` ND/DN/NZ stores preserve 64-bit `GlobalTensor` element strides. The GM
+      gap is in bytes; above `UINT32_MAX`, the implementation issues one burst at a time using 64-bit destination
+      offsets. Form large stride expressions with 64-bit operands and provide GM storage for every accessed address.
 
 ## Examples
 

@@ -29,6 +29,21 @@ namespace {
 std::vector<std::array<uint64_t, 9>> calls;
 }
 
+template <typename T>
+void copy_ubuf_to_cbuf(
+    T* dst, T* src, uint8_t sid, uint16_t nBurst, uint16_t lenBurst, uint16_t srcGap, uint16_t dstGap)
+{
+    (void)sid;
+    constexpr uint32_t burstBytes = pto::BLOCK_BYTE_SIZE;
+    const uint32_t srcStrideBytes = (lenBurst + srcGap) * burstBytes;
+    const uint32_t dstStrideBytes = (lenBurst + dstGap) * burstBytes;
+    for (uint16_t burst = 0; burst < nBurst; ++burst) {
+        std::memcpy(
+            reinterpret_cast<uint8_t*>(dst) + burst * dstStrideBytes,
+            reinterpret_cast<uint8_t*>(src) + burst * srcStrideBytes, lenBurst * burstBytes);
+    }
+}
+
 // Model only the A5 non-transposed load2d primitive; checks and address selection
 // below exercise the production A5 dispatcher and helper.
 template <typename T>
@@ -238,5 +253,26 @@ TEST(TExtractSmallMA5, RejectsInvalidDestinationColumns)
     for (int k : {0, 129}) {
         Left<half, CompactMode::Null, 128, 4, DYNAMIC> dst(k);
         Rejects([&] { Extract(dst, src, 0, 0); }, "invalid valid columns");
+    }
+}
+
+TEST(TExtractVecToMatA5, DynamicValidColUsesPhysicalRowStride)
+{
+    using Src = HostTile<Tile<TileType::Vec, int8_t, 8, 64, BLayout::RowMajor, DYNAMIC, DYNAMIC, SLayout::NoneBox>>;
+    using Dst = HostTile<Tile<TileType::Mat, int8_t, 16, 32, BLayout::RowMajor, DYNAMIC, DYNAMIC, SLayout::NoneBox>>;
+    Src src(8, 32);
+    Dst dst(4, 32);
+    for (int r = 0; r < 8; ++r) {
+        for (int c = 0; c < 64; ++c) {
+            src.SetElement(r, c, static_cast<int8_t>(r * 64 + c));
+        }
+    }
+
+    TEXTRACT_TILE_IMPL(dst, src, 1, 0);
+
+    for (int r = 0; r < 4; ++r) {
+        for (int c = 0; c < 32; ++c) {
+            EXPECT_EQ(dst.GetElement(r, c), static_cast<int8_t>((r + 1) * 64 + c));
+        }
     }
 }

@@ -148,6 +148,11 @@ PTO_INTERNAL void TGATHERB_IMPL(TileDataDst& dst, TileDataSrc& src, TileDataOffs
     constexpr unsigned dstRowStride = TileDataDst::RowStride;
     constexpr unsigned offsetRowStride = TileDataOffset::RowStride;
     unsigned validRow = dst.GetValidRow();
+    if constexpr (TileDataDst::ValidRow == DYNAMIC) {
+        if (validRow == 0) {
+            return;
+        }
+    }
     if constexpr (TileDataDst::ValidCol > 0) {
         constexpr unsigned validCol = static_cast<unsigned>(TileDataDst::ValidCol);
         constexpr uint16_t repeatTimes = static_cast<uint16_t>((validCol + elementsPerRepeat - 1) / elementsPerRepeat);
@@ -164,6 +169,9 @@ PTO_INTERNAL void TGATHERB_IMPL(TileDataDst& dst, TileDataSrc& src, TileDataOffs
         }
     } else {
         unsigned validCol = dst.GetValidCol();
+        if (validCol == 0) {
+            return;
+        }
         uint16_t repeatTimes = CeilDivision(validCol, elementsPerRepeat);
         uint32_t remainEleNum = validCol % elementsPerRepeat ?: elementsPerRepeat;
         if constexpr (staticRepeatTimes > TileDataDst::Rows) {

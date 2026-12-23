@@ -353,6 +353,64 @@ void runTloadFractalZ5DValid(__gm__ T* out, __gm__ T* src)
     }
 }
 
+// NCDHW [N, C, D, H, W] -> FRACTAL_Z_3D [D*C1*H*W, N1, 16, C0].
+template <typename T, int srcN, int srcC, int D, int H, int W>
+void runTloadNCDHW2FractalZ3D(__gm__ T* out, __gm__ T* src)
+{
+    constexpr int C0 = 32 / sizeof(T);
+    constexpr int C1 = (srcC + C0 - 1) / C0;
+    constexpr int N1 = (srcN + 15) / 16;
+    constexpr int DC1HW = D * C1 * H * W;
+    constexpr uint32_t totalElements = DC1HW * N1 * 16 * C0;
+
+    using GShape = Shape<srcN, srcC, D, H, W>;
+    using GStride = Stride<(int64_t)srcC * D * H * W, (int64_t)D * H * W, (int64_t)H * W, (int64_t)W, 1>;
+    using GlobalData = GlobalTensor<T, GShape, GStride, Layout::NCDHW>;
+
+    using TShape = ConvTileShape<DC1HW, N1, 16, C0>;
+    using MyTile = ConvTile<TileType::Mat, T, totalElements * sizeof(T), Layout::FRACTAL_Z_3D, TShape>;
+
+    MyTile convTile;
+    std::vector<T> localBuffer(totalElements, static_cast<T>(kValidSentinel));
+    convTile.data() = reinterpret_cast<typename MyTile::TileDType>(localBuffer.data());
+
+    GlobalData srcGlobal(src);
+    TLOAD(convTile, srcGlobal);
+
+    for (uint32_t i = 0; i < totalElements; i++) {
+        out[i] = convTile.data()[i];
+    }
+}
+
+template <typename T, int srcN, int srcC, int D, int H, int W, int v0, int v1, int v2, int v3>
+void runTloadNCDHW2FractalZ3DValid(__gm__ T* out, __gm__ T* src)
+{
+    constexpr int C0 = 32 / sizeof(T);
+    constexpr int C1 = (srcC + C0 - 1) / C0;
+    constexpr int N1 = (srcN + 15) / 16;
+    constexpr int DC1HW = D * C1 * H * W;
+    constexpr uint32_t totalElements = DC1HW * N1 * 16 * C0;
+
+    using GShape = Shape<srcN, srcC, D, H, W>;
+    using GStride = Stride<(int64_t)srcC * D * H * W, (int64_t)D * H * W, (int64_t)H * W, (int64_t)W, 1>;
+    using GlobalData = GlobalTensor<T, GShape, GStride, Layout::NCDHW>;
+
+    using TShape = ConvTileShape<DC1HW, N1, 16, C0>;
+    using VShape = ConvTileShape<v0, v1, v2, v3>;
+    using MyTile = ConvTile<TileType::Mat, T, totalElements * sizeof(T), Layout::FRACTAL_Z_3D, TShape, VShape>;
+
+    MyTile convTile;
+    std::vector<T> localBuffer(totalElements, static_cast<T>(kValidSentinel));
+    convTile.data() = reinterpret_cast<typename MyTile::TileDType>(localBuffer.data());
+
+    GlobalData srcGlobal(src);
+    TLOAD(convTile, srcGlobal);
+
+    for (uint32_t i = 0; i < totalElements; i++) {
+        out[i] = convTile.data()[i];
+    }
+}
+
 // Unified Dispatcher for GTest
 enum class TLoadConvCase {
     NC1HWC0Static,
@@ -367,6 +425,8 @@ enum class TLoadConvCase {
     FRACTAL_Z4DValidStatic,
     FRACTAL_Z5DValidStatic,
     FRACTAL_Z5DValidDynamic,
+    NCDHW2FZ3DStatic,
+    NCDHW2FZ3DValidStatic,
 };
 
 template <typename T, TLoadConvCase caseKey, int s0, int s1, int s2, int s3, int s4>
@@ -395,6 +455,9 @@ void LaunchTLoadConv(uint8_t* out, uint8_t* src, int64_t n, uint64_t* gLog, void
         (void)n;
         (void)s4;
         runTloadFractalZ5D<T, s0, s1, s2, s3>((__gm__ T*)out, (__gm__ T*)src);
+    } else if constexpr (caseKey == TLoadConvCase::NCDHW2FZ3DStatic) {
+        (void)n;
+        runTloadNCDHW2FractalZ3D<T, s0, s1, s2, s3, s4>((__gm__ T*)out, (__gm__ T*)src);
     }
 }
 
@@ -414,6 +477,8 @@ void LaunchTLoadConvValid(uint8_t* out, uint8_t* src)
         runTloadFractalZ5DValid<T, s0, s1, s2, s3, v0, v1, v2, v3, false>((__gm__ T*)out, (__gm__ T*)src);
     } else if constexpr (caseKey == TLoadConvCase::FRACTAL_Z5DValidDynamic) {
         runTloadFractalZ5DValid<T, s0, s1, s2, s3, v0, v1, v2, v3, true>((__gm__ T*)out, (__gm__ T*)src);
+    } else if constexpr (caseKey == TLoadConvCase::NCDHW2FZ3DValidStatic) {
+        runTloadNCDHW2FractalZ3DValid<T, s0, s1, s2, s3, s4, v0, v1, v2, v3>((__gm__ T*)out, (__gm__ T*)src);
     }
 }
 
@@ -436,6 +501,12 @@ template void LaunchTLoadConv<half, TLoadConvCase::NC1HWC0DynN, 4, 2, 4, 4, 1>(
     uint8_t*, uint8_t*, int64_t, uint64_t*, void*);
 template void LaunchTLoadConv<float, TLoadConvCase::NC1HWC0DynNGlobal, 4, 2, 3, 5, 1>(
     uint8_t*, uint8_t*, int64_t, uint64_t*, void*);
+template void LaunchTLoadConv<int8_t, TLoadConvCase::NCDHW2FZ3DStatic, 5, 45, 2, 2, 2>(
+    uint8_t*, uint8_t*, int64_t, uint64_t*, void*);
+template void LaunchTLoadConv<float, TLoadConvCase::NCDHW2FZ3DStatic, 17, 17, 2, 2, 2>(
+    uint8_t*, uint8_t*, int64_t, uint64_t*, void*);
+template void LaunchTLoadConv<half, TLoadConvCase::NCDHW2FZ3DStatic, 3, 17, 2, 3, 4>(
+    uint8_t*, uint8_t*, int64_t, uint64_t*, void*);
 #ifdef CPU_SIM_BFLOAT_ENABLED
 template void LaunchTLoadConv<bfloat16_t, TLoadConvCase::NC1HWC0Static, 1, 2, 4, 4, 1>(
     uint8_t*, uint8_t*, int64_t, uint64_t*, void*);
@@ -453,6 +524,8 @@ template void LaunchTLoadConvValid<half, TLoadConvCase::FRACTAL_Z4DValidStatic, 
 template void LaunchTLoadConvValid<int8_t, TLoadConvCase::FRACTAL_Z5DValidStatic, 4, 2, 6, 16, 1, 3, 1, 4, 10, 1>(
     uint8_t*, uint8_t*);
 template void LaunchTLoadConvValid<int8_t, TLoadConvCase::FRACTAL_Z5DValidDynamic, 2, 3, 4, 8, 1, 1, 2, 3, 6, 1>(
+    uint8_t*, uint8_t*);
+template void LaunchTLoadConvValid<half, TLoadConvCase::NCDHW2FZ3DValidStatic, 3, 17, 2, 3, 4, 40, 1, 10, 16, 1>(
     uint8_t*, uint8_t*);
 #ifdef CPU_SIM_BFLOAT_ENABLED
 template void LaunchTLoadConvValid<bfloat16_t, TLoadConvCase::NC1HWC0ValidStatic, 1, 2, 4, 4, 1, 1, 1, 3, 3, 1>(

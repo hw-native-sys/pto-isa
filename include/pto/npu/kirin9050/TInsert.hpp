@@ -44,6 +44,11 @@ __tf__ PTO_INTERNAL void TInsertImpl(
     uint32_t dstOffset;
     ComputeNZBlockParams<T, DstTileData, SrcTileData>(
         validRow, validCol, dstRow, burstNum, burstLen, srcGap, dstGap, dstOffset, indexRow, indexCol);
+    if constexpr (SrcTileData::ValidRow == DYNAMIC || SrcTileData::ValidCol == DYNAMIC) {
+        if (burstNum == 0 || burstLen == 0) {
+            return;
+        }
+    }
     __cbuf__ T* dstAddr2 = dstAddr + dstOffset;
     CopyUbufToCbuf(dstAddr2, srcAddr, 0, burstNum, burstLen, srcGap, dstGap);
 }
@@ -61,11 +66,16 @@ __tf__ PTO_INTERNAL void TInsertSplitImpl(
     uint32_t c0Size = BLOCK_BYTE_SIZE / typeSize;
     constexpr uint32_t nzRow = FRACTAL_NZ_ROW;
 
-    uint32_t byteValidCol = isFp4Type ? validCol / 2 : validCol;
+    uint32_t byteValidCol = isFp4Type ? CeilDivision(validCol, 2) : validCol;
     uint32_t byteIndexCol = isFp4Type ? indexCol / 2 : indexCol;
     uint32_t alignedRow = CeilDivision(validRow, nzRow) * nzRow;
     uint16_t totalBurstNum = static_cast<uint16_t>(CeilDivision(byteValidCol, c0Size));
     uint16_t burstLen = (alignedRow * c0Size * typeSize) / BLOCK_BYTE_SIZE;
+    if constexpr (SrcTileData::ValidRow == DYNAMIC || SrcTileData::ValidCol == DYNAMIC) {
+        if (totalBurstNum == 0 || burstLen == 0) {
+            return;
+        }
+    }
     uint16_t partBurstNum = totalBurstNum / SplitCount;
     uint16_t lastBurstNum = totalBurstNum - partBurstNum * (SplitCount - 1);
     uint32_t srcStrideRows;

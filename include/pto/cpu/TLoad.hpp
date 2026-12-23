@@ -212,9 +212,12 @@ PTO_INTERNAL void CheckConvTileData(TileData& dst, GlobalData& src)
     constexpr bool isSameLayout =
         (GlobalData::layout == pto::Layout::NC1HWC0 && TileData::layout == pto::Layout::NC1HWC0) ||
         (GlobalData::layout == pto::Layout::FRACTAL_Z && TileData::layout == pto::Layout::FRACTAL_Z) ||
-        (GlobalData::layout == pto::Layout::NDC1HWC0 && TileData::layout == pto::Layout::NDC1HWC0);
+        (GlobalData::layout == pto::Layout::NDC1HWC0 && TileData::layout == pto::Layout::NDC1HWC0) ||
+        (GlobalData::layout == pto::Layout::NCDHW && TileData::layout == pto::Layout::FRACTAL_Z_3D);
     static_assert(
-        isSameLayout == true, "Fix: Src and Dst layout must be the same in case of NC1HWC0, NDC1HWC0 or FRACTAL_Z!");
+        isSameLayout == true,
+        "Fix: Src and Dst layout must be the same in case of NC1HWC0, NDC1HWC0 or FRACTAL_Z, or be NCDHW -> "
+        "FRACTAL_Z_3D!");
 
     constexpr uint32_t c0ElemCount = C0_SIZE_BYTE / sizeof(typename TileData::DType);
 
@@ -546,6 +549,60 @@ PTO_INLINE void TLoadConvTileFractalZ4D(
     }
 }
 
+// NCDHW [N,C,D,H,W] -> FRACTAL_Z_3D [D*C1*H*W, N1, 16, C0]. The flat destination dimension follows
+// (d, c1, h, w); padding inside the valid box is zero-filled while slots outside it stay untouched.
+template <typename ConTile, typename GlobalData>
+PTO_INLINE void TLoadConvTileNCDHW2FractalZ3D(ConTile& dst, GlobalData& src, const std::vector<int64_t>& srcStrides)
+{
+    using T = typename ConTile::DType;
+    constexpr int64_t c0 = static_cast<int64_t>(GetC0ElemCount<T>());
+    static_assert(ConTile::totalDimCount == 4, "Fix: FRACTAL_Z_3D ConvTile must be [D*C1*H*W, N1, 16, C0]!");
+
+    const int64_t dstN1 = dst.GetShape(GlobalTensorDim::DIM_1);
+    const int64_t dstN0 = dst.GetShape(GlobalTensorDim::DIM_2);
+    const int64_t dstC0 = dst.GetShape(GlobalTensorDim::DIM_3);
+    const int64_t srcN = src.GetShape(GlobalTensorDim::DIM_0);
+    const int64_t srcC = src.GetShape(GlobalTensorDim::DIM_1);
+    const int64_t srcD = src.GetShape(GlobalTensorDim::DIM_2);
+    const int64_t srcH = src.GetShape(GlobalTensorDim::DIM_3);
+    const int64_t srcW = src.GetShape(GlobalTensorDim::DIM_4);
+    const int64_t v0 = dst.GetValidShape(GlobalTensorDim::DIM_0);
+    const int64_t v1 = dst.GetValidShape(GlobalTensorDim::DIM_1);
+    const int64_t v2 = dst.GetValidShape(GlobalTensorDim::DIM_2);
+    const int64_t v3 = dst.GetValidShape(GlobalTensorDim::DIM_3);
+
+    assert(dstN0 == FRACTAL_NZ_ROW && "Fix: FRACTAL_Z_3D destination N0 must be 16!");
+    assert(dstC0 == c0 && "Fix: FRACTAL_Z_3D destination C0 must equal the 32-byte C0 block!");
+    assert(srcD > 0 && srcH > 0 && srcW > 0 && "Fix: NCDHW spatial dimensions must be positive!");
+    PTO_CPU_ASSERT(srcC > 0, "NCDHW source channel count must be positive.");
+
+    const int64_t c1Count = (srcC + c0 - 1) / c0;
+    for (int64_t i0 = 0; i0 < v0; ++i0) {
+        const int64_t w = i0 % srcW;
+        const int64_t hw = i0 / srcW;
+        const int64_t h = hw % srcH;
+        const int64_t dc1 = hw / srcH;
+        const int64_t d = dc1 / c1Count;
+        const int64_t c1 = dc1 % c1Count;
+        for (int64_t i1 = 0; i1 < v1; ++i1) {
+            for (int64_t i2 = 0; i2 < v2; ++i2) {
+                const int64_t n = i1 * dstN0 + i2;
+                for (int64_t i3 = 0; i3 < v3; ++i3) {
+                    const int64_t c = c1 * c0 + i3;
+                    const int64_t dstOffset = ((i0 * dstN1 + i1) * dstN0 + i2) * dstC0 + i3;
+                    if (d >= srcD || n >= srcN || c >= srcC) {
+                        dst.SetElement(dstOffset, T(0));
+                    } else {
+                        const int64_t srcOffset = n * srcStrides[0] + c * srcStrides[1] + d * srcStrides[2] +
+                                                  h * srcStrides[3] + w * srcStrides[4];
+                        dst.SetElement(dstOffset, src.GetElement(static_cast<size_t>(srcOffset)));
+                    }
+                }
+            }
+        }
+    }
+}
+
 template <typename ConTile, typename GlobalData>
 PTO_INLINE void TLoadConvTileFractalZ5D(
     ConTile& dst, GlobalData& src, const std::vector<int64_t>& tile_shapes, const std::vector<int64_t>& srcShapes,
@@ -608,6 +665,8 @@ __tf__ PTO_INLINE void TLOAD_CONVTILE_IMPL(ConTile& dst, GlobalData& src)
         } else {
             TLoadConvTileFractalZ5D<ConTile, GlobalData>(dst, src, tile_shapes, srcShapes, srcStrides);
         }
+    } else if constexpr (GlobalData::layout == pto::Layout::NCDHW && ConTile::layout == pto::Layout::FRACTAL_Z_3D) {
+        TLoadConvTileNCDHW2FractalZ3D<ConTile, GlobalData>(dst, src, srcStrides);
     }
 }
 

@@ -42,7 +42,7 @@ def compile_cpp(kernel_cpp: str, verbose: bool = False, timeout: int = 120) -> s
         print(f"compile {kernel_cpp} with command: \n", command)
 
     try:
-        subprocess.run(command, timeout=timeout)
+        subprocess.run(command, check=True, timeout=timeout)
     except Exception as e:
         raise RuntimeError(f"Compile failed: {e}") from e
 

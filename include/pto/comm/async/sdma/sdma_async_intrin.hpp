@@ -75,16 +75,17 @@ PTO_INTERNAL void SeedResumedPostCounters(
 // AsyncSession can initialize that session's runtime state in place.
 PTO_INTERNAL bool InitializeRuntimeCtx(const SdmaExecContext& execCtx, SdmaRuntimeContext& runtimeCtx)
 {
-    if (execCtx.contextGm == nullptr || !IsValidTmpBuffer(execCtx.tmpBuf)) {
+    if (execCtx.contextGm == nullptr || !IsValidTmpBuffer(execCtx.tmpBuf) || execCtx.baseConfig.queue_num == 0U ||
+        execCtx.baseConfig.queue_num > kSdmaMaxQueuesPerSession) {
         return false;
     }
-
+    const uint32_t channelCount = ResolveSdmaChannelCount(execCtx.contextGm);
+    if (execCtx.channelGroupIdx >= channelCount / execCtx.baseConfig.queue_num) {
+        return false;
+    }
+    runtimeCtx.channelCount = static_cast<uint8_t>(channelCount);
     UbTmpBuf tmpBuf = execCtx.tmpBuf;
-    runtimeCtx.postDoneBase = ResolvePostDoneBase(execCtx);
-    if (runtimeCtx.postDoneBase == nullptr || execCtx.baseConfig.queue_num == 0U ||
-        execCtx.baseConfig.queue_num > kSdmaMaxChannelGroups) {
-        return false;
-    }
+    runtimeCtx.postDoneBase = ResolvePostDoneBase(execCtx, channelCount);
     static_assert(
         kPostDoneStrideBytes + sizeof(uint64_t) <= kSdmaFlagLength,
         "The persistent next post ID must remain inside the per-queue record region.");
@@ -151,8 +152,8 @@ PTO_INTERNAL bool BuildSdmaSession(
     if (channelGroupIdx == kAutoChannelGroupIdx) {
         channelGroupIdx = static_cast<uint32_t>(get_block_idx() * get_subblockdim() + get_subblockid());
     }
-    if (workspace == nullptr || syncId > 7 || baseConfig.queue_num == 0 || baseConfig.queue_num > kSdmaMaxChannel ||
-        channelGroupIdx >= (kSdmaMaxChannel / baseConfig.queue_num)) {
+    if (workspace == nullptr || syncId > kSdmaMaxSyncId || baseConfig.queue_num == 0 ||
+        baseConfig.queue_num > kSdmaMaxQueuesPerSession) {
         session.valid = false;
         return false;
     }
@@ -181,8 +182,8 @@ PTO_INTERNAL bool BuildSdmaSession(
     if (channelGroupIdx == kAutoChannelGroupIdx) {
         channelGroupIdx = static_cast<uint32_t>(get_block_idx() * get_subblockdim() + get_subblockid());
     }
-    if (syncId > 7 || baseConfig.queue_num == 0 || baseConfig.queue_num > kSdmaMaxChannel ||
-        channelGroupIdx >= (kSdmaMaxChannel / baseConfig.queue_num) || workspace == nullptr) {
+    if (workspace == nullptr || syncId > kSdmaMaxSyncId || baseConfig.queue_num == 0 ||
+        baseConfig.queue_num > kSdmaMaxQueuesPerSession) {
         session.valid = false;
         return false;
     }

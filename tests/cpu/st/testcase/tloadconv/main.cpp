@@ -28,6 +28,8 @@ enum class TLoadConvCase {
     FRACTAL_Z4DValidStatic,
     FRACTAL_Z5DValidStatic,
     FRACTAL_Z5DValidDynamic,
+    NCDHW2FZ3DStatic,
+    NCDHW2FZ3DValidStatic,
 };
 
 template <typename T, TLoadConvCase caseKey, int s0, int s1, int s2, int s3, int s4>
@@ -191,3 +193,34 @@ TEST_F(TLoadConvTest, case_5HD_valid_bf16)
     tload_test<bfloat16_t, TLoadConvCase::NC1HWC0ValidStatic, 1, 2, 4, 4, 1, 1, 1, 3, 3, 1>();
 }
 #endif
+
+TEST_F(TLoadConvTest, case_NCDHW_FZ3D_padding_int8)
+{
+    tload_test<int8_t, TLoadConvCase::NCDHW2FZ3DStatic, 5, 45, 2, 2, 2>();
+}
+
+TEST_F(TLoadConvTest, case_NCDHW_FZ3D_multi_fp32)
+{
+    tload_test<float, TLoadConvCase::NCDHW2FZ3DStatic, 17, 17, 2, 2, 2>();
+}
+
+TEST_F(TLoadConvTest, case_NCDHW_FZ3D_fp16) { tload_test<half, TLoadConvCase::NCDHW2FZ3DStatic, 3, 17, 2, 3, 4>(); }
+
+TEST_F(TLoadConvTest, case_NCDHW_FZ3D_valid_fp16)
+{
+    tload_test<half, TLoadConvCase::NCDHW2FZ3DValidStatic, 3, 17, 2, 3, 4, 40, 1, 10, 16, 1>();
+}
+
+TEST_F(TLoadConvTest, case_NCDHW_FZ3D_rejects_zero_channels)
+{
+    using namespace pto;
+    using Src = GlobalTensor<int8_t, Shape<1, 0, 1, 1, 1>, Stride<1, 1, 1, 1, 1>, Layout::NCDHW>;
+    using Dst = ConvTile<TileType::Mat, int8_t, 16 * 32, Layout::FRACTAL_Z_3D, ConvTileShape<1, 1, 16, 32>>;
+    int8_t srcStorage = 0;
+    int8_t dstStorage[16 * 32] = {};
+    Src src(&srcStorage);
+    Dst dst;
+    dst.data() = dstStorage;
+
+    EXPECT_DEATH(TLOAD(dst, src), "NCDHW source channel count must be positive");
+}

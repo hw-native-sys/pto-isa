@@ -268,7 +268,7 @@ PTO_INTERNAL void ComputeNZBlockParams(
     constexpr uint32_t typeSize = sizeof(T);
     constexpr bool isFp4Type = std::is_same_v<T, float4_e2m1x2_t> || std::is_same_v<T, float4_e1m2x2_t>;
     uint32_t c0Size = BLOCK_BYTE_SIZE / typeSize;
-    uint32_t byteValidCol = isFp4Type ? validCol / 2 : validCol;
+    uint32_t byteValidCol = isFp4Type ? CeilDivision(validCol, 2) : validCol;
     uint32_t byteIndexCol = isFp4Type ? indexCol / 2 : indexCol;
     burstNum = static_cast<uint16_t>(CeilDivision(byteValidCol, c0Size));
     burstLen = (validRow * c0Size * sizeof(T)) / BLOCK_BYTE_SIZE;
@@ -298,6 +298,11 @@ __tf__ PTO_INTERNAL void TInsertImpl(
     uint32_t dstOffset;
     ComputeNZBlockParams<T, DstTileData, SrcTileData>(
         validRow, validCol, dstRow, burstNum, burstLen, srcGap, dstGap, dstOffset, indexRow, indexCol);
+    if constexpr (SrcTileData::ValidRow == DYNAMIC || SrcTileData::ValidCol == DYNAMIC) {
+        if (burstNum == 0 || burstLen == 0) {
+            return;
+        }
+    }
     __cbuf__ T* dstAddr2 = dstAddr + dstOffset;
     copy_ubuf_to_cbuf(dstAddr2, srcAddr, 0, burstNum, burstLen, srcGap, dstGap);
 }
@@ -360,6 +365,11 @@ PTO_INTERNAL void TInsertVecToVecImpl(DstTileData& dst, SrcTileData& src, uint16
         ComputeNZBlockParams<T, DstTileData, SrcTileData>(
             validRow, validCol, static_cast<uint32_t>(DstTileData::Rows), burstNum, burstLen, srcGap, dstGap, dstOffset,
             indexRow, indexCol);
+        if constexpr (SrcTileData::ValidRow == DYNAMIC || SrcTileData::ValidCol == DYNAMIC) {
+            if (burstNum == 0 || burstLen == 0) {
+                return;
+            }
+        }
         __ubuf__ T* dstAddr = (__ubuf__ T*)GetTilePtr(dst.data());
         __ubuf__ T* srcAddr = (__ubuf__ T*)GetTilePtr(src.data());
         pto_copy_ubuf_to_ubuf(
@@ -468,14 +478,19 @@ __tf__ PTO_INTERNAL void TInsertSplitImpl(
 
     constexpr uint32_t typeSize = sizeof(T);
     constexpr bool isFp4Type = false;
-    uint32_t c0Size = BLOCK_BYTE_SIZE / typeSize;
+    constexpr uint32_t c0Size = BLOCK_BYTE_SIZE / typeSize;
     constexpr uint32_t nzRow = FRACTAL_NZ_ROW;
 
-    uint32_t byteValidCol = isFp4Type ? validCol / 2 : validCol;
+    uint32_t byteValidCol = isFp4Type ? CeilDivision(validCol, 2) : validCol;
     uint32_t byteIndexCol = isFp4Type ? indexCol / 2 : indexCol;
     uint32_t alignedRow = CeilDivision(validRow, nzRow) * nzRow;
     uint16_t totalBurstNum = static_cast<uint16_t>(CeilDivision(byteValidCol, c0Size));
     uint16_t burstLen = (alignedRow * c0Size * typeSize) / BLOCK_BYTE_SIZE;
+    if constexpr (SrcTileData::ValidRow == DYNAMIC || SrcTileData::ValidCol == DYNAMIC) {
+        if (totalBurstNum == 0 || burstLen == 0) {
+            return;
+        }
+    }
     uint16_t partBurstNum = totalBurstNum / SplitCount;
     uint16_t lastBurstNum = totalBurstNum - partBurstNum * (SplitCount - 1);
     uint32_t srcStrideRows;
@@ -496,24 +511,40 @@ __tf__ PTO_INTERNAL void TInsertSplitImpl(
     uint32_t dstOffset = colBlockOffset + rowOffset;
 
     __cbuf__ T* dstAddr0 = dstAddr + dstOffset;
-    copy_ubuf_to_cbuf(dstAddr0, srcAddr, 0, partBurstNum, burstLen, srcGap, dstGap);
+    if constexpr (SrcTileData::ValidCol > 0) {
+        constexpr uint32_t staticByteValidCol = isFp4Type ? (SrcTileData::ValidCol + 1) / 2 : SrcTileData::ValidCol;
+        constexpr uint16_t staticTotalBurstNum = static_cast<uint16_t>((staticByteValidCol + c0Size - 1) / c0Size);
+        constexpr uint16_t staticPartBurstNum = staticTotalBurstNum / SplitCount;
+        if constexpr (SplitCount >= 2 && staticPartBurstNum > 0) {
+            copy_ubuf_to_cbuf(dstAddr0, srcAddr, 0, partBurstNum, burstLen, srcGap, dstGap);
+            if constexpr (SplitCount >= 4) {
+                __ubuf__ T* src1 = srcAddr + partBurstNum * srcBlockSize;
+                __cbuf__ T* dst1 = dstAddr0 + partBurstNum * dstBlockSize;
+                copy_ubuf_to_cbuf(dst1, src1, 0, partBurstNum, burstLen, srcGap, dstGap);
 
-    if constexpr (SplitCount >= 2) {
-        __ubuf__ T* src1 = srcAddr + partBurstNum * srcBlockSize;
-        __cbuf__ T* dst1 = dstAddr0 + partBurstNum * dstBlockSize;
-        uint16_t burst1Num = (SplitCount == 2) ? lastBurstNum : partBurstNum;
-        copy_ubuf_to_cbuf(dst1, src1, 0, burst1Num, burstLen, srcGap, dstGap);
+                __ubuf__ T* src2 = srcAddr + 2 * partBurstNum * srcBlockSize;
+                __cbuf__ T* dst2 = dstAddr0 + 2 * partBurstNum * dstBlockSize;
+                copy_ubuf_to_cbuf(dst2, src2, 0, partBurstNum, burstLen, srcGap, dstGap);
+            }
+        }
+    } else if constexpr (SplitCount >= 2) {
+        if (partBurstNum > 0) {
+            copy_ubuf_to_cbuf(dstAddr0, srcAddr, 0, partBurstNum, burstLen, srcGap, dstGap);
+            if constexpr (SplitCount >= 4) {
+                __ubuf__ T* src1 = srcAddr + partBurstNum * srcBlockSize;
+                __cbuf__ T* dst1 = dstAddr0 + partBurstNum * dstBlockSize;
+                copy_ubuf_to_cbuf(dst1, src1, 0, partBurstNum, burstLen, srcGap, dstGap);
+
+                __ubuf__ T* src2 = srcAddr + 2 * partBurstNum * srcBlockSize;
+                __cbuf__ T* dst2 = dstAddr0 + 2 * partBurstNum * dstBlockSize;
+                copy_ubuf_to_cbuf(dst2, src2, 0, partBurstNum, burstLen, srcGap, dstGap);
+            }
+        }
     }
 
-    if constexpr (SplitCount >= 4) {
-        __ubuf__ T* src2 = srcAddr + 2 * partBurstNum * srcBlockSize;
-        __cbuf__ T* dst2 = dstAddr0 + 2 * partBurstNum * dstBlockSize;
-        copy_ubuf_to_cbuf(dst2, src2, 0, partBurstNum, burstLen, srcGap, dstGap);
-
-        __ubuf__ T* src3 = srcAddr + 3 * partBurstNum * srcBlockSize;
-        __cbuf__ T* dst3 = dstAddr0 + 3 * partBurstNum * dstBlockSize;
-        copy_ubuf_to_cbuf(dst3, src3, 0, lastBurstNum, burstLen, srcGap, dstGap);
-    }
+    __ubuf__ T* srcLast = srcAddr + (SplitCount - 1) * partBurstNum * srcBlockSize;
+    __cbuf__ T* dstLast = dstAddr0 + (SplitCount - 1) * partBurstNum * dstBlockSize;
+    copy_ubuf_to_cbuf(dstLast, srcLast, 0, lastBurstNum, burstLen, srcGap, dstGap);
 }
 
 template <TInsertMode mode, typename DstTileData, typename SrcTileData>

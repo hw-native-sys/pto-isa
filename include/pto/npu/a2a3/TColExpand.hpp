@@ -57,7 +57,7 @@ PTO_INTERNAL void TCOLEXPAND_IMPL(TileDataOut& dst, TileDataIn& src)
     using T = typename TileDataIn::DType;
     int validRow = dst.GetValidRow();
     int validCol = dst.GetValidCol();
-    TColExpandCheck<T, TileDataOut, TileDataIn>(validRow, validCol, dst.GetValidCol());
+    TColExpandCheck<T, TileDataOut, TileDataIn>(validRow, src.GetValidCol(), dst.GetValidCol());
     if (validRow == 0 || validCol == 0 || src.GetValidRow() == 0 || src.GetValidCol() == 0) {
         return;
     }

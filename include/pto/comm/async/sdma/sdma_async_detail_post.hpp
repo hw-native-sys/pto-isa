@@ -19,10 +19,10 @@ namespace sdma {
 namespace detail {
 
 // Per-post view of the SQ ring positions. The authoritative copy lives in the GM channel info, so
-// each post reloads it instead of carrying 2 * kSdmaMaxChannelGroups words in the session.
+// each post reloads it instead of carrying 2 * kSdmaMaxQueuesPerSession words in the session.
 struct SdmaSqCursor {
-    uint32_t sqTail[kSdmaMaxChannelGroups];
-    uint32_t sqHead[kSdmaMaxChannelGroups];
+    uint32_t sqTail[kSdmaMaxQueuesPerSession];
+    uint32_t sqHead[kSdmaMaxQueuesPerSession];
 };
 
 // Plain scalar loads, matching how AddOneMemcpySqe reads sq_base / sq_depth from the same lines.
@@ -232,7 +232,7 @@ PTO_INTERNAL void WarmupSdmaSqPages(__gm__ BatchWriteChannelInfo* channel)
 template <typename = void>
 PTO_INTERNAL bool WarmupSdmaControlPathForAiv(__gm__ uint8_t* workspace, uint32_t aivIdx, uint32_t syncId = 0U)
 {
-    if (workspace == nullptr || aivIdx >= kSdmaMaxChannel || syncId > 7U) {
+    if (workspace == nullptr || aivIdx >= ResolveSdmaChannelCount(workspace) || syncId > kSdmaMaxSyncId) {
         return false;
     }
 
@@ -351,9 +351,10 @@ PTO_INTERNAL bool PrepareSdmaPostBase(
     uint64_t messageLen, const SdmaSession& session, SdmaConfig& config, SdmaPostState& state)
 {
     const SdmaExecContext& execCtx = session.execCtx;
-    if (!session.valid || !BuildTransferConfig(execCtx.baseConfig, messageLen, config) || config.iter_num == 0U ||
-        config.queue_num == 0U || config.queue_num > kSdmaMaxChannelGroups ||
-        execCtx.channelGroupIdx >= kSdmaMaxChannel / config.queue_num) {
+    if (!session.valid || execCtx.contextGm == nullptr ||
+        !BuildTransferConfig(execCtx.baseConfig, messageLen, config) || config.iter_num == 0U ||
+        config.queue_num == 0U || config.queue_num > kSdmaMaxQueuesPerSession ||
+        execCtx.channelGroupIdx >= session.runtimeCtx.channelCount / config.queue_num) {
         return false;
     }
 
@@ -373,7 +374,7 @@ PTO_INTERNAL bool ReserveSdmaPostEvent(const SdmaSession& session, SdmaPostState
     }
 
     postId = runtimeCtx.nextPostId + 1ULL;
-    state.flagPayload = GetFlagPayloadAddr(ResolveFlagPayloadBase(session.execCtx), postId);
+    state.flagPayload = GetFlagPayloadAddr(ResolveFlagPayloadBase(session.execCtx, runtimeCtx.channelCount), postId);
     if (!StoreFlagPayload(postId, state.postQueueCount, state.flagPayload, session, state.tmpBuf) ||
         !EncodeSdmaEventHandle(postId, state.postQueueCount, state.eventHandle)) {
         return false;
@@ -505,7 +506,8 @@ PTO_INTERNAL bool BeginSdmaNotifyPost(
     if (!ReserveSdmaPostEvent(session, state, postId)) {
         return false;
     }
-    notifyState.signalValueSlot = GetSignalValueSlotAddr(ResolveSignalValueSlotsBase(session.execCtx), postId);
+    notifyState.signalValueSlot =
+        GetSignalValueSlotAddr(ResolveSignalValueSlotsBase(session.execCtx, runtimeCtx.channelCount), postId);
     StoreSignalValue(signalValue, notifyState.signalValueSlot);
     UpdateSdmaRuntimeContext(session, state, postId);
     return true;

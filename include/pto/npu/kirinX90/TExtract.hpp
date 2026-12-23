@@ -121,15 +121,42 @@ __tf__ PTO_INTERNAL void TExtractVecToMat(
     constexpr int32_t c0Size = BLOCK_BYTE_SIZE / sizeof(T);
     uint32_t offset = SrcTile::Rows * c0Size * (indexCol / c0Size) + (indexRow * c0Size + (indexCol % c0Size));
     if constexpr (SrcTile::isRowMajor && (SrcTile::SFractal == SLayout::NoneBox)) {
-        offset = indexRow * srcValidCol + indexCol;
+        offset = indexRow * SrcTile::RowStride + indexCol;
     }
 
     __ubuf__ T* srcPtr = (__ubuf__ T*)__cce_get_tile_ptr(src) + offset;
     __cbuf__ T* dstPtr = (__cbuf__ T*)__cce_get_tile_ptr(dst);
+    if constexpr (DstTile::ValidRow == DYNAMIC || DstTile::ValidCol == DYNAMIC) {
+        if (dstValidRow == 0 || dstValidCol == 0) {
+            return;
+        }
+    }
     if constexpr (SrcTile::isRowMajor && (SrcTile::SFractal == SLayout::NoneBox)) {
-        uint16_t blockLen = dstValidRow * dstValidCol * sizeof(T) / BLOCK_BYTE_SIZE;
-        // dst, src, sid, nBurst, lenBurst, srcStride, dstStride
-        copy_ubuf_to_cbuf(dstPtr, srcPtr, 0, 1, blockLen, 0, 0);
+        if constexpr (DstTile::ValidCol > 0) {
+            if constexpr (DstTile::ValidCol == SrcTile::RowStride && DstTile::ValidCol == DstTile::RowStride) {
+                uint16_t blockLen = dstValidRow * DstTile::ValidCol * sizeof(T) / BLOCK_BYTE_SIZE;
+                copy_ubuf_to_cbuf(dstPtr, srcPtr, 0, 1, blockLen, 0, 0);
+            } else {
+                constexpr uint16_t rowBurstLen = static_cast<uint16_t>(DstTile::ValidCol * sizeof(T) / BLOCK_BYTE_SIZE);
+                constexpr uint16_t srcGap =
+                    static_cast<uint16_t>((SrcTile::RowStride - DstTile::ValidCol) * sizeof(T) / BLOCK_BYTE_SIZE);
+                constexpr uint16_t dstGap =
+                    static_cast<uint16_t>((DstTile::RowStride - DstTile::ValidCol) * sizeof(T) / BLOCK_BYTE_SIZE);
+                copy_ubuf_to_cbuf(dstPtr, srcPtr, 0, static_cast<uint16_t>(dstValidRow), rowBurstLen, srcGap, dstGap);
+            }
+        } else {
+            if (dstValidCol == SrcTile::RowStride && dstValidCol == DstTile::RowStride) {
+                uint16_t blockLen = dstValidRow * dstValidCol * sizeof(T) / BLOCK_BYTE_SIZE;
+                copy_ubuf_to_cbuf(dstPtr, srcPtr, 0, 1, blockLen, 0, 0);
+            } else {
+                uint16_t rowBurstLen = static_cast<uint16_t>(dstValidCol * sizeof(T) / BLOCK_BYTE_SIZE);
+                uint16_t srcGap =
+                    static_cast<uint16_t>((SrcTile::RowStride - dstValidCol) * sizeof(T) / BLOCK_BYTE_SIZE);
+                uint16_t dstGap =
+                    static_cast<uint16_t>((DstTile::RowStride - dstValidCol) * sizeof(T) / BLOCK_BYTE_SIZE);
+                copy_ubuf_to_cbuf(dstPtr, srcPtr, 0, static_cast<uint16_t>(dstValidRow), rowBurstLen, srcGap, dstGap);
+            }
+        }
     } else if constexpr (!SrcTile::isRowMajor && (SrcTile::SFractal == SLayout::RowMajor)) {
         uint16_t blockCout = CeilDivision(dstValidCol, c0Size);
         uint32_t alignRow = (dstValidRow + FRACTAL_NZ_ROW - 1) / FRACTAL_NZ_ROW * FRACTAL_NZ_ROW;

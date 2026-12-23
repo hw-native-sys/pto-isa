@@ -364,8 +364,8 @@ PTO_INTERNAL void CheckStaticForVecAndMat()
 template <typename GlobalData, typename TileData>
 PTO_INTERNAL void TStoreUb2gmNd2nd(
     typename GlobalData::DType* dstAddr, __ubuf__ typename TileData::DType* srcAddr, int gShape0, int gShape1,
-    int gShape2, int gShape3, int gShape4, int gStride0, int gStride1, int gStride2, int gStride3, int gStride4,
-    int validRow, int validCol)
+    int gShape2, int gShape3, int gShape4, int64_t gStride0, int64_t gStride1, int64_t gStride2, int64_t gStride3,
+    int64_t gStride4, int validRow, int validCol)
 {
     PTO_ASSERT(validCol == gShape4, "The validCol of TileData must be equal to the 5th dim(Shape4) of ND shape!");
     PTO_ASSERT(
@@ -374,7 +374,16 @@ PTO_INTERNAL void TStoreUb2gmNd2nd(
     PTO_ASSERT(gShape3 < 4096, "The gshape3 (which equals nBurst) must be less than 4096");
     uint16_t nBurst = gShape3;
     uint32_t lenBurst = validCol * sizeof(typename TileData::DType);
-    uint32_t gmGap = (gStride3 - gShape4) * sizeof(typename TileData::DType);
+    // A2/A3 GM gap field supports at most UINT32_MAX bytes; split bursts beyond that
+    // (and for negative gaps, which the field cannot encode) and address each burst directly.
+    const int64_t gmGapElements = gStride3 - gShape4;
+    constexpr int64_t maxGmGapElements =
+        static_cast<int64_t>(UINT32_MAX) / static_cast<int64_t>(sizeof(typename TileData::DType));
+    const bool splitBursts = gmGapElements < 0 || gmGapElements > maxGmGapElements;
+    uint32_t gmGap = 0;
+    if (!splitBursts) {
+        gmGap = static_cast<uint32_t>(gmGapElements * static_cast<int64_t>(sizeof(typename TileData::DType)));
+    }
     uint32_t ubGap = ((TileData::Cols - validCol) * sizeof(typename TileData::DType)) >> SHIFT_BLOCK_BYTE;
     typename GlobalData::DType* dstGlobalAddr = dstAddr;
     __ubuf__ typename TileData::DType* srcTileAddr = srcAddr;
@@ -391,7 +400,15 @@ PTO_INTERNAL void TStoreUb2gmNd2nd(
             for (uint32_t k = 0; k < gShape2; k++) {
                 dstGlobalAddr = dstAddr + dstAddr0 + dstAddr1 + static_cast<int64_t>(k) * gStride2;
                 srcTileAddr = srcAddr + srcAddr0 + srcAddr1 + static_cast<int64_t>(k) * srcStride2;
-                TStoreUb2gmInstr<GlobalData, TileData>(dstGlobalAddr, srcTileAddr, nBurst, lenBurst, gmGap, ubGap);
+                if (splitBursts) {
+                    for (uint32_t burst = 0; burst < nBurst; ++burst) {
+                        auto* dstBurstAddr = dstGlobalAddr + static_cast<int64_t>(burst) * gStride3;
+                        auto* srcBurstAddr = srcTileAddr + static_cast<int64_t>(burst) * TileData::Cols;
+                        TStoreUb2gmInstr<GlobalData, TileData>(dstBurstAddr, srcBurstAddr, 1, lenBurst, 0, ubGap);
+                    }
+                } else {
+                    TStoreUb2gmInstr<GlobalData, TileData>(dstGlobalAddr, srcTileAddr, nBurst, lenBurst, gmGap, ubGap);
+                }
             }
         }
     }
@@ -400,8 +417,8 @@ PTO_INTERNAL void TStoreUb2gmNd2nd(
 template <typename GlobalData, typename TileData>
 PTO_INTERNAL void TStoreUb2gmDn2dn(
     typename GlobalData::DType* dstAddr, __ubuf__ typename TileData::DType* srcAddr, int gShape0, int gShape1,
-    int gShape2, int gShape3, int gShape4, int gStride0, int gStride1, int gStride2, int gStride3, int gStride4,
-    int validRow, int validCol)
+    int gShape2, int gShape3, int gShape4, int64_t gStride0, int64_t gStride1, int64_t gStride2, int64_t gStride3,
+    int64_t gStride4, int validRow, int validCol)
 {
     PTO_ASSERT(validRow == gShape3, "The validCol of TileData must be equal to the 4th dim(Shape3) of DN shape!");
     PTO_ASSERT(
@@ -410,7 +427,16 @@ PTO_INTERNAL void TStoreUb2gmDn2dn(
     PTO_ASSERT(gShape4 < 4096, "The gshape4 (which equals nBurst) must be less than 4096");
     uint16_t nBurst = gShape4;
     uint32_t lenBurst = validRow * sizeof(typename TileData::DType);
-    uint32_t gmGap = (gStride4 - gShape3) * sizeof(typename TileData::DType);
+    // A2/A3 GM gap field supports at most UINT32_MAX bytes; split bursts beyond that
+    // (and for negative gaps, which the field cannot encode) and address each burst directly.
+    const int64_t gmGapElements = gStride4 - gShape3;
+    constexpr int64_t maxGmGapElements =
+        static_cast<int64_t>(UINT32_MAX) / static_cast<int64_t>(sizeof(typename TileData::DType));
+    const bool splitBursts = gmGapElements < 0 || gmGapElements > maxGmGapElements;
+    uint32_t gmGap = 0;
+    if (!splitBursts) {
+        gmGap = static_cast<uint32_t>(gmGapElements * static_cast<int64_t>(sizeof(typename TileData::DType)));
+    }
     uint32_t ubGap = ((TileData::Rows - gShape3) * sizeof(typename TileData::DType)) >> SHIFT_BLOCK_BYTE;
     typename GlobalData::DType* dstGlobalAddr = dstAddr;
     __ubuf__ typename TileData::DType* srcTileAddr = srcAddr;
@@ -427,7 +453,15 @@ PTO_INTERNAL void TStoreUb2gmDn2dn(
             for (uint32_t k = 0; k < gShape2; k++) {
                 dstGlobalAddr = dstAddr + dstAddr0 + dstAddr1 + static_cast<int64_t>(k) * gStride2;
                 srcTileAddr = srcAddr + srcAddr0 + srcAddr1 + static_cast<int64_t>(k) * srcStride2;
-                TStoreUb2gmInstr<GlobalData, TileData>(dstGlobalAddr, srcTileAddr, nBurst, lenBurst, gmGap, ubGap);
+                if (splitBursts) {
+                    for (uint32_t burst = 0; burst < nBurst; ++burst) {
+                        auto* dstBurstAddr = dstGlobalAddr + static_cast<int64_t>(burst) * gStride4;
+                        auto* srcBurstAddr = srcTileAddr + static_cast<int64_t>(burst) * TileData::Rows;
+                        TStoreUb2gmInstr<GlobalData, TileData>(dstBurstAddr, srcBurstAddr, 1, lenBurst, 0, ubGap);
+                    }
+                } else {
+                    TStoreUb2gmInstr<GlobalData, TileData>(dstGlobalAddr, srcTileAddr, nBurst, lenBurst, gmGap, ubGap);
+                }
             }
         }
     }
@@ -436,8 +470,8 @@ PTO_INTERNAL void TStoreUb2gmDn2dn(
 template <typename GlobalData, typename TileData>
 PTO_INTERNAL void TStoreUb2gmNz2nz(
     typename GlobalData::DType* dstAddr, __ubuf__ typename TileData::DType* srcAddr, int gShape0, int gShape1,
-    int gShape2, int gShape3, int gShape4, int gStride0, int gStride1, int gStride2, int gStride3, int gStride4,
-    int validRow, int validCol)
+    int gShape2, int gShape3, int gShape4, int64_t gStride0, int64_t gStride1, int64_t gStride2, int64_t gStride3,
+    int64_t gStride4, int validRow, int validCol)
 {
     static_assert(
         GlobalData::staticShape[3] == FRACTAL_NZ_ROW &&
@@ -449,7 +483,16 @@ PTO_INTERNAL void TStoreUb2gmNz2nz(
     PTO_ASSERT(gShape1 < 4096, "The gshape1 (which equals nBurst) must be less than 4096");
     uint16_t nBurst = gShape1;
     uint32_t lenBurst = validRow * C0_SIZE_BYTE;
-    uint32_t gmGap = (gStride1 - validRow * gShape4) * sizeof(typename TileData::DType);
+    // A2/A3 GM gap field supports at most UINT32_MAX bytes; split bursts beyond that
+    // (and for negative gaps, which the field cannot encode) and address each burst directly.
+    const int64_t gmGapElements = gStride1 - static_cast<int64_t>(validRow) * gShape4;
+    constexpr int64_t maxGmGapElements =
+        static_cast<int64_t>(UINT32_MAX) / static_cast<int64_t>(sizeof(typename TileData::DType));
+    const bool splitBursts = gmGapElements < 0 || gmGapElements > maxGmGapElements;
+    uint32_t gmGap = 0;
+    if (!splitBursts) {
+        gmGap = static_cast<uint32_t>(gmGapElements * static_cast<int64_t>(sizeof(typename TileData::DType)));
+    }
     uint32_t ubGap = TileData::Rows - validRow;
 
     typename GlobalData::DType* dstGlobalAddr = dstAddr;
@@ -459,16 +502,24 @@ PTO_INTERNAL void TStoreUb2gmNz2nz(
     for (uint32_t i = 0; i < gShape0; i++) {
         dstGlobalAddr = dstAddr + static_cast<int64_t>(i) * gStride0;
         srcTileAddr = srcAddr + static_cast<int64_t>(i) * tileStride;
-        TStoreUb2gmInstr<GlobalData, TileData>(dstGlobalAddr, srcTileAddr, nBurst, lenBurst, gmGap, ubGap);
+        if (splitBursts) {
+            const int64_t srcBurstStride = static_cast<int64_t>(TileData::Rows) * gShape4;
+            for (uint32_t burst = 0; burst < nBurst; ++burst) {
+                auto* dstBurstAddr = dstGlobalAddr + static_cast<int64_t>(burst) * gStride1;
+                auto* srcBurstAddr = srcTileAddr + static_cast<int64_t>(burst) * srcBurstStride;
+                TStoreUb2gmInstr<GlobalData, TileData>(dstBurstAddr, srcBurstAddr, 1, lenBurst, 0, ubGap);
+            }
+        } else {
+            TStoreUb2gmInstr<GlobalData, TileData>(dstGlobalAddr, srcTileAddr, nBurst, lenBurst, gmGap, ubGap);
+        }
     }
 }
 
 template <typename GlobalData, typename TileData, TStoreL2Hint l2Control = TStoreL2Hint::NormalFirstVictim>
-
 __tf__ PTO_INTERNAL void TStore(
     typename GlobalData::DType __out__* dst, typename TileData::TileDType __in__ src, int gShape0, int gShape1,
-    int gShape2, int gShape3, int gShape4, int gStride0, int gStride1, int gStride2, int gStride3, int gStride4,
-    int validRow, int validCol)
+    int gShape2, int gShape3, int gShape4, int64_t gStride0, int64_t gStride1, int64_t gStride2, int64_t gStride3,
+    int64_t gStride4, int validRow, int validCol)
 {
     (void)l2Control;
     __ubuf__ typename TileData::DType* srcAddr = (__ubuf__ typename TileData::DType*)__cce_get_tile_ptr(src);

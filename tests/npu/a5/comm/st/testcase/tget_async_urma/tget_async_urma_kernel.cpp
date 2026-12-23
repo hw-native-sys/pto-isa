@@ -65,8 +65,10 @@ AICORE bool ProbeSdmaResources(__gm__ uint8_t* workspace, __gm__ MixResources* r
     result->group[1] = async.cfg.sdma.channelGroupIdx;
     result->done[0] = reinterpret_cast<uint64_t>(typed.runtimeCtx.postDoneBase);
     result->done[1] = reinterpret_cast<uint64_t>(async.rt.sdma.postDoneBase);
-    result->flag[0] = reinterpret_cast<uint64_t>(sdma::detail::ResolveFlagPayloadBase(typed.execCtx));
-    result->flag[1] = reinterpret_cast<uint64_t>(sdma::detail::ResolveFlagPayloadBase(bridge.execCtx));
+    result->flag[0] =
+        reinterpret_cast<uint64_t>(sdma::detail::ResolveFlagPayloadBase(typed.execCtx, typed.runtimeCtx.channelCount));
+    result->flag[1] = reinterpret_cast<uint64_t>(
+        sdma::detail::ResolveFlagPayloadBase(bridge.execCtx, bridge.runtimeCtx.channelCount));
     return true;
 }
 #endif

@@ -54,7 +54,7 @@ PTO_INTERNAL void ComputeNZBlockParams(
     constexpr uint32_t typeSize = sizeof(T);
     constexpr bool isFp4Type = std::is_same_v<T, float4_e2m1x2_t> || std::is_same_v<T, float4_e1m2x2_t>;
     uint32_t c0Size = BLOCK_BYTE_SIZE / typeSize;
-    uint32_t byteValidCol = isFp4Type ? validCol / 2 : validCol;
+    uint32_t byteValidCol = isFp4Type ? CeilDivision(validCol, 2) : validCol;
     uint32_t byteIndexCol = isFp4Type ? indexCol / 2 : indexCol;
     burstNum = static_cast<uint16_t>(CeilDivision(byteValidCol, c0Size));
     burstLen = (validRow * c0Size * sizeof(T)) / BLOCK_BYTE_SIZE;
@@ -112,6 +112,11 @@ __tf__ PTO_INTERNAL void TInsertVecToVecNZImpl(
     uint32_t dstOffset;
     ComputeNZBlockParams<T, DstTileData, SrcTileData>(
         validRow, validCol, dstRow, burstNum, burstLen, srcGap, dstGap, dstOffset, indexRow, indexCol);
+    if constexpr (SrcTileData::ValidRow == DYNAMIC || SrcTileData::ValidCol == DYNAMIC) {
+        if (burstNum == 0 || burstLen == 0) {
+            return;
+        }
+    }
     __ubuf__ T* dstStart = dstAddr + dstOffset;
     pto_copy_ubuf_to_ubuf((__ubuf__ void*)dstStart, (__ubuf__ void*)srcAddr, burstNum, burstLen, srcGap, dstGap);
 }

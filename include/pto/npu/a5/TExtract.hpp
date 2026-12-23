@@ -449,10 +449,15 @@ __tf__ PTO_INTERNAL void TExtractVecToVecNZImpl(
     constexpr uint32_t typeSize = sizeof(T);
     constexpr bool isFp4Type = std::is_same_v<T, float4_e2m1x2_t> || std::is_same_v<T, float4_e1m2x2_t>;
     constexpr uint32_t c0Size = BLOCK_BYTE_SIZE / typeSize;
-    uint32_t byteValidCol = isFp4Type ? validCol / 2 : validCol;
+    uint32_t byteValidCol = isFp4Type ? CeilDivision(validCol, 2) : validCol;
     uint32_t byteIndexCol = isFp4Type ? indexCol / 2 : indexCol;
     uint16_t burstNum = static_cast<uint16_t>(CeilDivision(byteValidCol, c0Size));
     uint16_t burstLen = (validRow * c0Size * typeSize) / BLOCK_BYTE_SIZE;
+    if constexpr (DstTileData::ValidRow == DYNAMIC || DstTileData::ValidCol == DYNAMIC) {
+        if (burstNum == 0 || burstLen == 0) {
+            return;
+        }
+    }
     uint32_t colBlockOffset = (byteIndexCol / c0Size) * srcRow * c0Size;
     uint32_t rowOffset = indexRow * c0Size + (byteIndexCol % c0Size);
     uint32_t srcOffset = colBlockOffset + rowOffset;

@@ -163,3 +163,80 @@ void launchTExtractNDVecScalar(uint8_t* out, uint8_t* srcIn, uint8_t* dstInitIn,
 template void launchTExtractNDVecScalar<1>(uint8_t* out, uint8_t* srcIn, uint8_t* dstInitIn, void* stream);
 template void launchTExtractNDVecScalar<2>(uint8_t* out, uint8_t* srcIn, uint8_t* dstInitIn, void* stream);
 template void launchTExtractNDVecScalar<3>(uint8_t* out, uint8_t* srcIn, uint8_t* dstInitIn, void* stream);
+
+template <int DstCols>
+__global__ AICORE void RunTExtractVecToMatDynamicStride(
+    __gm__ int8_t* out, __gm__ int8_t* src, uint32_t srcVC, uint32_t dstVR, uint32_t dstVC, uint16_t idxR,
+    uint16_t idxC)
+{
+    using SrcTile = Tile<TileType::Vec, int8_t, 8, 64, BLayout::RowMajor, DYNAMIC, DYNAMIC, SLayout::NoneBox>;
+    using DstTile = Tile<TileType::Mat, int8_t, 16, DstCols, BLayout::RowMajor, DYNAMIC, DYNAMIC, SLayout::NoneBox>;
+
+    SrcTile srcTile(8, srcVC);
+    DstTile dstTile(dstVR, dstVC);
+    TASSIGN(srcTile, 0x0);
+    TASSIGN(dstTile, 0x0);
+
+    constexpr uint16_t dstBlocks = (16 * DstCols) / BLOCK_BYTE_SIZE;
+    constexpr uint16_t srcBlocks = (8 * 64) / BLOCK_BYTE_SIZE;
+
+    __ubuf__ int8_t* ubAddr = srcTile.data();
+    __cbuf__ int8_t* matAddr = dstTile.data();
+    __gm__ int8_t* sentinelGm = src;
+    __gm__ int8_t* dataGm = src + 16 * DstCols;
+
+    uint8_t syncId = 0;
+    uint8_t eventIdNum = 16;
+
+#if defined(__DAV_VEC__)
+    copy_gm_to_ubuf((__ubuf__ void*)ubAddr, (__gm__ void*)sentinelGm, 0, 1, dstBlocks, 0, 0);
+    pipe_barrier(PIPE_ALL);
+    copy_ubuf_to_cbuf((__cbuf__ void*)matAddr, (__ubuf__ void*)ubAddr, 0, 1, dstBlocks, 0, 0);
+    pipe_barrier(PIPE_ALL);
+
+    copy_gm_to_ubuf((__ubuf__ void*)ubAddr, (__gm__ void*)dataGm, 0, 1, srcBlocks, 0, 0);
+    pipe_barrier(PIPE_ALL);
+
+    TEXTRACT(dstTile, srcTile, idxR, idxC);
+    set_intra_block(PIPE_MTE3, syncId);
+#endif
+
+#if defined(__DAV_CUBE__)
+    wait_intra_block(PIPE_MTE1, syncId);
+    wait_intra_block(PIPE_MTE1, syncId + eventIdNum);
+    set_flag(PIPE_MTE3, PIPE_MTE1, EVENT_ID0);
+    wait_flag(PIPE_MTE3, PIPE_MTE1, EVENT_ID0);
+    copy_cbuf_to_ubuf((__ubuf__ void*)ubAddr, (__cbuf__ void*)matAddr, 0, 1, dstBlocks, 0, 0);
+    copy_cbuf_to_ubuf((__ubuf__ void*)ubAddr, (__cbuf__ void*)matAddr, 1, 1, dstBlocks, 0, 0);
+    set_flag(PIPE_MTE1, PIPE_MTE3, EVENT_ID0);
+    wait_flag(PIPE_MTE1, PIPE_MTE3, EVENT_ID0);
+    set_intra_block(PIPE_MTE1, syncId);
+    set_intra_block(PIPE_MTE1, syncId + eventIdNum);
+#endif
+
+#if defined(__DAV_VEC__)
+    wait_intra_block(PIPE_MTE3, syncId);
+    using OutTile = Tile<TileType::Vec, int8_t, 16, DstCols, BLayout::RowMajor, 16, DstCols>;
+    using OutGlobal = GlobalTensor<
+        int8_t, pto::Shape<1, 1, 1, 16, DstCols>, pto::Stride<16 * DstCols, 16 * DstCols, 16 * DstCols, DstCols, 1>>;
+    OutTile outTile;
+    TASSIGN(outTile, 0x0);
+    OutGlobal outGlobal(out);
+    TSTORE(outGlobal, outTile);
+#endif
+}
+
+template <int DstCols>
+void launchTExtractVecToMatDynamicStride(
+    int8_t* out, int8_t* src, uint32_t srcVC, uint32_t dstVR, uint32_t dstVC, uint16_t idxR, uint16_t idxC,
+    void* stream)
+{
+    RunTExtractVecToMatDynamicStride<DstCols><<<1, nullptr, stream>>>(out, src, srcVC, dstVR, dstVC, idxR, idxC);
+}
+
+template void launchTExtractVecToMatDynamicStride<32>(
+    int8_t* out, int8_t* src, uint32_t srcVC, uint32_t dstVR, uint32_t dstVC, uint16_t idxR, uint16_t idxC,
+    void* stream);
+template void launchTExtractVecToMatDynamicStride<64>(
+    int8_t* out, int8_t* src, uint32_t srcVC, uint32_t dstVR, uint32_t dstVC, uint16_t idxR, uint16_t idxC,
+    void* stream);
