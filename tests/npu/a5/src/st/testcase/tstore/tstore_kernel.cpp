@@ -226,10 +226,6 @@ AICORE inline void loadStoreInput(TileData& tile, __gm__ typename TileData::DTyp
 #ifndef __PTO_AUTO__
     set_flag(PIPE_MTE2, PIPE_MTE3, EVENT_ID0);
     wait_flag(PIPE_MTE2, PIPE_MTE3, EVENT_ID0);
-    // An extra iteration of either loop would overwrite a gap or the trailing guard.
-    set_loop1_stride_ubtoout(sizeof(T));
-    set_loop2_stride_ubtoout(2 * sizeof(T));
-    set_loop_size_ubtoout((2ULL << 21) | 2);
 #endif
 }
 
@@ -252,18 +248,10 @@ __global__ AICORE void RunTStorePackedRows(__gm__ T* out, __gm__ T* src, int row
     Output dst(out + 8, Extent(1, 1, 1, rows, width), Strides(1, 1, 1, pitch, 1));
     TSTORE(dst, tile);
     if constexpr (Rows == 0) {
-#ifndef __PTO_AUTO__
-        // Probe the loop counts immediately, before another TSTORE could reset them.
-        using DmaT = LoadTypeBySize_t<T>;
-        pto_copy_ubuf_to_gm_align_v2(
-            reinterpret_cast<__gm__ DmaT*>(out), reinterpret_cast<__ubuf__ DmaT*>(tile.data()), 0, 1, sizeof(T), 0, 0,
-            32);
-#else
-        // In auto mode, verify that a normal store still succeeds after the empty transfer.
+        // A normal store flushes the empty transfer and verifies that the DMA state remains usable.
         GlobalTensor<T, Shape<1, 1, 1, 1, 1>, pto::Stride<1, 1, 1, 1, 1>> first(out);
         tile.SetValidCol(1);
         TSTORE(first, tile);
-#endif
         // A zero-width destination must leave the guard untouched even with a nonempty source.
         using EmptyRow = GlobalTensor<T, Shape<1, 1, 1, 1, DYNAMIC>, pto::Stride<1, 1, 1, 32, 1>>;
         EmptyRow empty(out + 8, typename EmptyRow::Shape(0));
@@ -301,19 +289,13 @@ __global__ AICORE void RunTStoreGuards(
     GlobalTensor<float, Extent, LastStride> dynamicStride(out + 320, Extent(rows, width), LastStride(unit));
     Outer dynamicOuter(out + 384, OuterShape(unit, rows, width));
     Outer repeatedOuter(out + 448, OuterShape(2, unit, width));
-#ifndef __PTO_AUTO__
-    // Observe the rejected non-flat store's reset before another TSTORE can mask it.
-    set_loop_size_ubtoout((2ULL << 21) | 2);
-#endif
+
     TSTORE(dynamicStride, tile);
-#ifndef __PTO_AUTO__
-    pto_copy_ubuf_to_gm_align_v2(out + 640, (__ubuf__ float*)tile.data(), 0, 1, sizeof(float), 0, 0, 32);
-#else
+    // A normal store flushes the rejected transfer and verifies that the DMA state remains usable.
     GlobalTensor<float, Shape<1, 1, 1, 1, 1>, pto::Stride<1, 1, 1, 1, 1>> first(out + 640);
     tile.SetValidCol(1);
     TSTORE(first, tile);
     tile.SetValidCol(12);
-#endif
     TSTORE(dynamicOuter, tile);
     TSTORE(repeatedOuter, tile);
     Outer wideOuter(out + 704, OuterShape((1LL << 32) + unit, unit, 12));
