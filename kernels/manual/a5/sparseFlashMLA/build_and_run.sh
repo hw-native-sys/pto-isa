@@ -38,7 +38,7 @@ while (($#)); do
             shift 2 ;;
         --validate-only|--keep-memory-logs) run_options+=("$1"); shift ;;
         --help|-h)
-            echo "Usage: $0 [--run-mode sim|npu] [--soc-version SOC] [--tile-n 64|128]"
+            echo "Usage: $0 [--run-mode sim|npu] [--soc-version SOC] [--tile-n 128]"
             echo "  [--build-dir DIR] [--jobs N] [--case NAME] [--core-limit N] [--sim-cores N]"
             echo "  [--run-dir DIR] [--keep-memory-logs] [--validate-only]"
             echo "  [--batch-size N] [--query-length N] [--num-heads 64|128]"

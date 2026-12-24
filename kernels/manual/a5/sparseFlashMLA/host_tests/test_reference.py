@@ -26,6 +26,7 @@ import gen_data
 import gen_validation
 from reference import (
     DIM,
+    TILE_N,
     TOKEN_BYTES,
     bf16,
     bf16_bits,
@@ -105,14 +106,28 @@ class FormatTests(unittest.TestCase):
 
 
 class AttentionTests(unittest.TestCase):
+    def test_lse_is_head_contiguous_in_batch_query_order(self):
+        q = query(batch=2, seq_q=3, heads=128)
+        scores = bf16(np.arange(6).reshape(2, 3, 1) + np.arange(128) / 32)
+        q[..., 0] = bf16_bits(scores)
+        indices = np.zeros((2, 3, 1), dtype=np.int32)
+        indices[1, 2, 0] = -1
+        scores[1, 2] = np.inf
+        for device in (False, True):
+            with self.subTest(device=device):
+                _, lse = sparse_attention(q, constant_cache([1]), indices, softmax_scale=1, device=device)
+                self.assertEqual(lse.shape, (2, 3, 128))
+                self.assertEqual(lse.dtype, np.float32)
+                self.assertTrue(lse.flags.c_contiguous)
+                np.testing.assert_array_equal(lse, scores)
+
     def test_physical_indices_duplicates_and_page_tails(self):
         cache = constant_cache([1, 2, 3, 4, 6], 3)
         index = np.array([[[4, 0, 4, -1, 2]]], dtype=np.int32)
-        for tile_n in (64, 128):
-            for device in (False, True):
-                out, lse = sparse_attention(query(), cache, index, tile_n=tile_n, device=device)
-                np.testing.assert_array_equal(out, bf16((6 + 1 + 6 + 3) / 4))
-                np.testing.assert_allclose(lse, np.log(4), atol=1e-6, rtol=0)
+        for device in (False, True):
+            out, lse = sparse_attention(query(), cache, index, device=device)
+            np.testing.assert_array_equal(out, bf16((6 + 1 + 6 + 3) / 4))
+            np.testing.assert_allclose(lse, np.log(4), atol=1e-6, rtol=0)
 
     def test_prefix_tail_is_never_gathered_or_validated(self):
         index = np.array([[[1, -1, 99999, -12345]]], dtype=np.int32)
@@ -126,39 +141,34 @@ class AttentionTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 sparse_attention(query(), constant_cache([1, 3]), np.array([[[bad]]], dtype=np.int32))
 
-    def test_lengths_at_both_tile_boundaries_and_persistent_rows(self):
+    def test_lengths_at_tile_boundaries_and_persistent_rows(self):
         lengths = np.array([0, 1, 63, 64, 65, 127, 128, 129, 257], dtype=np.int32)
         q = query(batch=len(lengths), seq_q=2, heads=128)
         index = np.zeros((len(lengths), 2, 257), dtype=np.int32)
         index[..., 1::2] = 1
-        for tile_n in (64, 128):
-            out, lse = sparse_attention(
-                q, constant_cache([1, 3]), index, topk_length=lengths, tile_n=tile_n, device=True
-            )
-            np.testing.assert_array_equal(out[0], 0)
-            self.assertTrue(np.all(np.isposinf(lse[0])))
-            for b, length in enumerate(lengths[1:], 1):
-                np.testing.assert_array_equal(out[b], bf16((length + 2 * (length // 2)) / length))
-                np.testing.assert_allclose(lse[b], np.log(length), atol=1e-6, rtol=0)
+        out, lse = sparse_attention(q, constant_cache([1, 3]), index, topk_length=lengths, device=True)
+        np.testing.assert_array_equal(out[0], 0)
+        self.assertTrue(np.all(np.isposinf(lse[0])))
+        for b, length in enumerate(lengths[1:], 1):
+            np.testing.assert_array_equal(out[b], bf16((length + 2 * (length // 2)) / length))
+            np.testing.assert_allclose(lse[b], np.log(length), atol=1e-6, rtol=0)
 
     def test_main_extra_scopes_use_one_joint_denominator(self):
         q = query()
         q[..., 0] = bf16_bits(1)
         index = np.zeros((1, 1, 1), dtype=np.int32)
-        for tile_n in (64, 128):
-            for device in (False, True):
-                out, lse = sparse_attention(
-                    q,
-                    constant_cache([1]),
-                    index,
-                    extra_kv_cache=constant_cache([3]),
-                    extra_indices=index,
-                    softmax_scale=1,
-                    tile_n=tile_n,
-                    device=device,
-                )
-                self.assertLess(np.abs(out[0, 0, 0, 0] - (np.exp(-2) + 3) / (np.exp(-2) + 1)), 0.02)
-                np.testing.assert_allclose(lse, np.logaddexp(1, 3), atol=1e-6, rtol=0)
+        for device in (False, True):
+            out, lse = sparse_attention(
+                q,
+                constant_cache([1]),
+                index,
+                extra_kv_cache=constant_cache([3]),
+                extra_indices=index,
+                softmax_scale=1,
+                device=device,
+            )
+            self.assertLess(np.abs(out[0, 0, 0, 0] - (np.exp(-2) + 3) / (np.exp(-2) + 1)), 0.02)
+            np.testing.assert_allclose(lse, np.logaddexp(1, 3), atol=1e-6, rtol=0)
 
     def test_empty_primary_and_valid_extra(self):
         for device in (False, True):
@@ -198,17 +208,17 @@ class AttentionTests(unittest.TestCase):
                     self.assertTrue(np.all(np.isposinf(lse)))
 
     def test_masked_tile_between_valid_tiles(self):
-        for tile_n in (64, 128):
-            indices = np.zeros((1, 1, 3 * tile_n), dtype=np.int32)
-            indices[..., tile_n : 2 * tile_n] = -1
-            indices[..., 2 * tile_n :] = 1
-            out, lse = sparse_attention(query(), constant_cache([1, 3]), indices, tile_n=tile_n, device=True)
-            np.testing.assert_array_equal(out, 2)
-            np.testing.assert_allclose(lse, np.log(2 * tile_n), atol=1e-6, rtol=0)
+        indices = np.zeros((1, 1, 3 * TILE_N), dtype=np.int32)
+        indices[..., TILE_N : 2 * TILE_N] = -1
+        indices[..., 2 * TILE_N :] = 1
+        out, lse = sparse_attention(query(), constant_cache([1, 3]), indices, device=True)
+        np.testing.assert_array_equal(out, 2)
+        np.testing.assert_allclose(lse, np.log(2 * TILE_N), atol=1e-6, rtol=0)
 
     def test_reject_invalid_attention_options(self):
         args = (query(), constant_cache([1]), np.zeros((1, 1, 1), dtype=np.int32))
         for options in (
+            {"tile_n": 64},
             {"tile_n": 256},
             {"p_scale": 256},
             {"topk_length": np.array([-1], np.int32)},
@@ -248,36 +258,51 @@ class FixtureTests(unittest.TestCase):
             self.assertEqual(manifest["query_format"], "bf16")
             self.assertEqual(manifest["pv_format"], "bf16")
             self.assertEqual(manifest["files"]["q.bin"]["dtype"], "uint16")
+            self.assertEqual(manifest["lse_layout"], "BQH")
+            self.assertIn("lse_layout=BQH\n", (Path(base) / "fixture.txt").read_text())
+            for name in ("golden_lse.bin", "device_ref_lse.bin"):
+                self.assertEqual(manifest["files"][name], {"dtype": "float32", "shape": [2, 2, 64]})
             self.assertNotIn("q_scale.bin", manifest["files"])
             for name, spec in manifest["files"].items():
                 self.assertEqual(
                     (Path(base) / name).stat().st_size, np.prod(spec["shape"]) * np.dtype(spec["dtype"]).itemsize
                 )
 
-    def test_same_inputs_and_exact_math_for_n64_n128(self):
+    def test_refresh_rewrites_legacy_lse_layout(self):
         with tempfile.TemporaryDirectory() as directory:
-            first, second = Path(directory) / "n64", Path(directory) / "n128"
-            original = gen_data.generate(
-                gen_data.parser().parse_args(
-                    [
-                        "--output",
-                        str(first),
-                        "--tile-n",
-                        "64",
-                        "--top-k",
-                        "257",
-                        "--extra-top-k",
-                        "33",
-                        "--page-size",
-                        "37",
-                        "--sink",
-                    ]
-                )
+            base = Path(directory)
+            gen_data.generate(
+                gen_data.parser().parse_args(["--output", directory, "--batch", "2", "--sq", "3", "--top-k", "5"])
             )
-            gen_data.reuse_inputs(first, second, 128)
-            for name in original["files"]:
-                if name not in ("device_ref.bin", "device_ref_lse.bin"):
-                    self.assertEqual((first / name).read_bytes(), (second / name).read_bytes(), name)
+            legacy, expected = load_arrays(base)
+            legacy.pop("lse_layout")
+            fixture_txt = base / "fixture.txt"
+            fixture_txt.write_text(fixture_txt.read_text().replace("lse_layout=BQH\n", ""))
+            for name in ("golden_lse.bin", "device_ref_lse.bin"):
+                transposed = expected[name].swapaxes(1, 2)
+                transposed.tofile(base / name)
+                legacy["files"][name]["shape"] = list(transposed.shape)
+            (base / "fixture.json").write_text(json.dumps(legacy))
+
+            gen_data.reuse_inputs(base, base, 128)
+            refreshed, actual = load_arrays(base)
+            self.assertEqual(refreshed["lse_layout"], "BQH")
+            self.assertIn("lse_layout=BQH\n", fixture_txt.read_text())
+            for name in ("golden_lse.bin", "device_ref_lse.bin"):
+                np.testing.assert_array_equal(actual[name], expected[name])
+                self.assertEqual((base / name).read_bytes(), expected[name].tobytes())
+
+    def test_reuse_accepts_comments_in_fixture_metadata(self):
+        with tempfile.TemporaryDirectory() as directory:
+            base = Path(directory)
+            gen_data.generate(gen_data.parser().parse_args(["--output", directory, "--top-k", "1"]))
+            fixture_txt = base / "fixture.txt"
+            generated = fixture_txt.read_text()
+            fixture_txt.write_text("# Handwritten notes\n\n" + generated + "# Example: query_length=2\n")
+
+            refreshed = gen_data.reuse_inputs(base, base, TILE_N)
+            self.assertEqual(refreshed["query_length"], 1)
+            self.assertEqual(fixture_txt.read_text(), generated)
 
     def test_reuse_rejects_missing_format_metadata(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -290,38 +315,37 @@ class FixtureTests(unittest.TestCase):
                     gen_data.reuse_inputs(directory, Path(directory) / "other", 128)
 
     def test_delayed_rescaling_matches_independent_closed_form(self):
-        for tile_n in (64, 128):
-            with tempfile.TemporaryDirectory() as directory:
-                case = gen_validation.generate_case("rescale", directory, tile_n)
-                metadata, arrays = load_arrays(directory)
-                self.assertEqual(case["nontrivial_rescale_head_updates"], 64)
-                self.assertEqual(metadata["nontrivial_rescale_head_updates"], 64)
-                decoded = dequantize_fp4_cache(arrays["kv_cache.bin"]).reshape(-1, DIM)[arrays["indices.bin"][0, 0]]
-                scores = decoded[:, 0] + 0.5 * decoded[:, 1]
-                maxima = scores.reshape(4, tile_n).max(axis=-1).astype(np.float64)
-                np.testing.assert_allclose(np.diff(maxima), 2, atol=0, rtol=0)
-                offsets = scores[:tile_n].astype(np.float64) - maxima[0]
-                local = np.exp(offsets)
-                weights = np.exp(maxima - maxima[-1])
-                denominator = local.sum() * weights.sum()
-                rounded_sum = bf16(local).astype(np.float64).sum()
-                # First three tiles retain the first anchor, then the six-logit
-                # jump flushes their pending segment before the fourth tile.
-                pending = sum(
-                    bf16(np.exp(offsets + shift)).astype(np.float64).sum() * value
-                    for shift, value in ((0, 1), (2, 2), (4, 3))
-                )
-                expected = (pending * np.exp(-6) + rounded_sum * 4) / denominator
-                actual = decode_bf16(arrays["device_ref.bin"])[0, 0, :, 16]
-                np.testing.assert_array_equal(actual, bf16(expected))
-                np.testing.assert_allclose(
-                    arrays["device_ref_lse.bin"], np.log(denominator) + maxima[-1], atol=2e-6, rtol=0
-                )
-                # Losing alpha in either state yields a visibly different output.
-                no_alpha_either = rounded_sum * 10 / (local.sum() * 4)
-                no_alpha_numerator = rounded_sum * 10 / denominator
-                self.assertGreater(float(np.min(np.abs(actual - no_alpha_either))), 0.5)
-                self.assertGreater(float(np.min(np.abs(actual - no_alpha_numerator))), 0.5)
+        with tempfile.TemporaryDirectory() as directory:
+            case = gen_validation.generate_case("rescale", directory)
+            metadata, arrays = load_arrays(directory)
+            self.assertEqual(case["nontrivial_rescale_head_updates"], 64)
+            self.assertEqual(metadata["nontrivial_rescale_head_updates"], 64)
+            decoded = dequantize_fp4_cache(arrays["kv_cache.bin"]).reshape(-1, DIM)[arrays["indices.bin"][0, 0]]
+            scores = decoded[:, 0] + 0.5 * decoded[:, 1]
+            maxima = scores.reshape(4, TILE_N).max(axis=-1).astype(np.float64)
+            np.testing.assert_allclose(np.diff(maxima), 2, atol=0, rtol=0)
+            offsets = scores[:TILE_N].astype(np.float64) - maxima[0]
+            local = np.exp(offsets)
+            weights = np.exp(maxima - maxima[-1])
+            denominator = local.sum() * weights.sum()
+            rounded_sum = bf16(local).astype(np.float64).sum()
+            # First three tiles retain the first anchor, then the six-logit
+            # jump flushes their pending segment before the fourth tile.
+            pending = sum(
+                bf16(np.exp(offsets + shift)).astype(np.float64).sum() * value
+                for shift, value in ((0, 1), (2, 2), (4, 3))
+            )
+            expected = (pending * np.exp(-6) + rounded_sum * 4) / denominator
+            actual = decode_bf16(arrays["device_ref.bin"])[0, 0, :, 16]
+            np.testing.assert_array_equal(actual, bf16(expected))
+            np.testing.assert_allclose(
+                arrays["device_ref_lse.bin"], np.log(denominator) + maxima[-1], atol=2e-6, rtol=0
+            )
+            # Losing alpha in either state yields a visibly different output.
+            no_alpha_either = rounded_sum * 10 / (local.sum() * 4)
+            no_alpha_numerator = rounded_sum * 10 / denominator
+            self.assertGreater(float(np.min(np.abs(actual - no_alpha_either))), 0.5)
+            self.assertGreater(float(np.min(np.abs(actual - no_alpha_numerator))), 0.5)
 
     def test_adversarial_cache_has_no_fp8_clipping(self):
         with tempfile.TemporaryDirectory() as directory:

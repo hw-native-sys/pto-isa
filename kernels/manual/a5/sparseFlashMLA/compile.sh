@@ -30,9 +30,9 @@ while (($#)); do
             shift 2 ;;
         --help|-h)
             echo "Usage: $0 [--build-dir DIR] [--run-mode sim|npu] [--soc-version SOC] [--jobs N]"
-            echo "  [--tile-n 64|128]"
+            echo "  [--tile-n 128]"
             echo "Default build directory: ${script_dir}/build"
-            echo "Default: tile128. Fixed: BF16 Q/K/V/P, FP4 cache, paired gather32, QK/PV unit flags."
+            echo "Fixed: tile128, BF16 Q/K/V/P, FP4 cache, DmaPaired gather32, QK/PV unit flags."
             echo "Tile layouts are checked against device memory capacity at compile time."
             exit 0 ;;
         *) echo "Unknown option: $1" >&2; exit 2 ;;
@@ -41,7 +41,7 @@ done
 [[ "$run_mode" == sim || "$run_mode" == npu ]] || { echo "Invalid runtime: $run_mode" >&2; exit 2; }
 [[ "$soc_version" =~ ^Ascend950 ]] || { echo "Requires A5 / Ascend950" >&2; exit 2; }
 [[ "$jobs" =~ ^[1-9][0-9]*$ ]] || { echo "--jobs must be positive" >&2; exit 2; }
-[[ "$tile_n" == 64 || "$tile_n" == 128 ]] || { echo "--tile-n must be 64 or 128" >&2; exit 2; }
+[[ "$tile_n" == 128 ]] || { echo "--tile-n must be 128" >&2; exit 2; }
 source "${script_dir}/tools/setup_cann.sh"
 set -u
 cmake -S "$script_dir" -B "$build_dir" \
