@@ -47,8 +47,9 @@ PTO_INTERNAL void TPartArgOps(
     __ubuf__ TVal* dstValPtr, __ubuf__ TIdx* dstIdxPtr, __ubuf__ TVal* srcVal0Ptr, __ubuf__ TIdx* srcIdx0Ptr,
     __ubuf__ TVal* srcVal1Ptr, __ubuf__ TIdx* srcIdx1Ptr, unsigned validRow, unsigned validCol)
 {
-    constexpr unsigned elementsPerRepeat = REPEAT_BYTE / sizeof(TVal);
     using TIdxSel = std::conditional_t<sizeof(TIdx) == sizeof(uint32_t), float, TVal>;
+    constexpr unsigned repeatElementSize = sizeof(TVal) > sizeof(TIdx) ? sizeof(TVal) : sizeof(TIdx);
+    constexpr unsigned elementsPerRepeat = REPEAT_BYTE / repeatElementSize;
     if (validRow == 0 || validCol == 0) {
         return;
     }

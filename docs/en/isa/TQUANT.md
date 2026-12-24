@@ -220,6 +220,19 @@ DN data FP8 mantissas share the same physical addresses as ND (the `(r,c)` eleme
 
 Unless otherwise specified, semantics are defined over the valid region and target-dependent behavior is marked as implementation-defined.
 
+## Ascend 950PR (A5) Algorithmic Techniques
+
+On Ascend 950PR (256 KB Unified Buffer, 2 EXUs with SLIDE on EXQ0 only), `TQUANT` keeps all three MX stages inside a single fused vector function (`__VEC_SCOPE__`) while maintaining the existing 1x tile contracts:
+
+- **Stage-2 FP16→BF16 abs-max promotion (MXFP8/MXFP4 OCP):** Because `abs(f16→bf16)` is monotonic in raw unsigned FP16 magnitude bits, Stage 1 reduces raw FP16 abs bits via `DINTLV_B16` + `vmax` + `vcgmax` and Stage 2 converts only the reduced group maxima (32× fewer conversions) while preserving `Inf` (`0x7C00 → 0x7F80`) and `NaN` (`> 0x7C00 → 0x7FC0`).
+- **Exact Round-to-Odd (RTO) FP16→MXFP4:** Scales in FP32, rounds FP32 pairs to BF16 using a branch-free sticky-bit Round-to-Odd sequence, then executes the native `bf16 → f4e2m1x2` hardware cast (`ROUND_R`) in pair layout (`DINTLV_B32` load + `PK_B32` store). RTO eliminates double rounding without software bit-field mantissa encoding and uses zero SLIDE instructions.
+- **Pair-layout BF16→MXFP4 and split-doubled BF16→MXFP8:** BF16→MXFP4 consumes 256-element pair streams directly (`DINTLV_B32` + `E2B_B16` scale broadcast + `PK_B32` store, zero `vintlv`). For contiguous BF16→MXFP8 tiles whose group count is a multiple of 256 (OCP) or 128 (NV) with distinct `max` and `scaling` tiles, Stage 2 writes 2×-duplicated BF16 scales across `scaling` (first half) and the already-consumed `max` scratch (second half) via self-interleaving (`INTLV_B16` for OCP, bit-shift merge for NV), allowing Stage 3 to run a 2-`vor` `PK_B32` pair leaf with zero extra scratch bytes.
+- **2D padded tiles (non-contiguous rows & wide exponent rows):**
+  - 2D abs-max reduction uses a static all-lanes predicate for all full 256-element windows and a single dynamic tail predicate hoisted once outside the row loop, avoiding per-iteration `PLT` instructions.
+  - 2D exponent scatter vectorizes power-of-2 row strides (32/64/128 B) without touching padding bytes, and chunks general rows wider than 256 B into 256 B full-VL transfers plus a predicated tail.
+  - When a padded 2D row has a partial final window (group count not divisible by 8), row scales are aligned into scratch once per row (one `VST_VLD` barrier per row) rather than per 8-group window.
+- **A5 INT8 SYM/ASYM:** Broadcasts per-row FP32 scale (and offset) via `BRC_B32`, uses hardware FP32→FP16 Round-to-Odd (`ROUND_O`) to avoid double rounding without the FP32→S32→FP32 round-trip, and pairs 128-element chunks via `DINTLV_B32` + `PK_B16` store (with 2-row unrolling for 128-column tiles).
+
 ## Examples
 
 ```cpp
@@ -242,3 +255,81 @@ TMOV<0>(e8ZzTile, e8DnTile, tmpTile);      // exp   DN→ZZ
 ```
 
 See `TQUANT_DN.md` for the DN→ZZ transform details and `tests/npu/a5/src/st/testcase/tquant_dn/` for a complete ST example.
+
+## Appendix: A5 Algorithm and Implementation Details
+
+### A.1 Three-Stage Fused Pipeline and FP16 Stage-2 Promotion
+
+All three MX stages execute inside one fused vector block so `max` and `scaling` remain hot in Unified Buffer:
+
+```text
+  src (UB) ──► [Stage 1: AbsReduceMax] ──► max (1 per 32 elems)
+                                              │
+  exp (UB) ◄── [Stage 2: Exp & Scale ] ◄──────┘  (FP16->BF16 max cast runs here: 32x fewer elems)
+                                              │
+  dst (UB) ◄── [Stage 3: Quantize    ] ◄──────┴── scaling + src
+```
+
+For OCP FP16 inputs, `abs(fp16_to_bf16(x))` is monotonically non-decreasing in the raw 15-bit magnitude of `x`. Stage 1 therefore clears bit 15 via bitwise `vand(..., 0x7FFF)` (preserving FP16/BF16 Inf and NaN bit patterns, which `vabs.f16` would alter), reduces raw magnitudes (`DINTLV_B16` + `vmax` + `vcgmax`), and Stage 2 converts only the reduced group maxima to BF16 while preserving `Inf` (`0x7C00 -> 0x7F80`) and `NaN` (`> 0x7C00 -> 0x7FC0`).
+
+### A.2 2D Exponent Scatter (`CopyExponentRows`)
+
+When the caller passes a 2D `exp` tile with `expColStride > validGroupsPerRow`, Stage 2 still extracts all groups flat across rows (128 groups/VL for OCP, 64 groups/VL for NV) and temporarily writes the 1 B/group packed E8M0 stream into the already-consumed 2 B/group `max` buffer. A dedicated scatter pass then writes each row into `exp` without touching padding columns `[validGroupsPerRow, expColStride)`:
+
+```text
+  Packed E8M0 in max scratch (1 B/group, tightly contiguous):
+  +--------+--------+--------+--------+
+  | row 0  | row 1  | row 2  | row 3  | ...   (each = validGroupsPerRow bytes)
+  +--------+--------+--------+--------+
+       │
+       ├── expColStride == 32, validGroupsPerRow in {2, 4}, rows >= 8:
+       │     E2B_B16 / E2B_B32 loads 8 rows per VL, masked NORM store writes col 0..g-1 only
+       │
+       ├── expColStride in {32, 64, 128} and validGroupsPerRow < expColStride:
+       │     vselr scatters (256 / expColStride) rows per 256 B VL, preg_valid masks pad bytes
+       │
+       └── General stride or wide rows (> 256 B/row):
+             per-row chunks of 256 B (full VLs) + 1 predicated tail (<= 255 B)
+       ▼
+  2D exp tile in UB (row stride = expColStride, pad bytes untouched):
+  +--------+------------+--------+------------+
+  | row 0  | pad (kept) | row 1  | pad (kept) | ...
+  +--------+------------+--------+------------+
+```
+
+### A.3 Split-Doubled BF16→MXFP8 Scales (Zero Extra UB)
+
+For contiguous BF16→MXFP8 tiles where total group count is a multiple of 256 (OCP) or 128 (NV) and `max` and `scaling` are distinct tiles, Stage 2 emits 2×-duplicated BF16 reciprocal scales without enlarging `scaling`:
+
+```text
+  Stage 2 reads max[0 .. G-1] (2 B/group):
+    First  G/2 groups ──► doubled (4 B/group) ──► scaling[0 .. G-1]
+                          ── mem_bar(VLD_VST) ──
+    Second G/2 groups ──► doubled (4 B/group) ──► max[0 .. G-1]   (strictly behind read cursor)
+
+  Stage 3 (pair leaf, 256 elems / iter):
+    E2B_B16 expands 8 doubled scales -> 32 lanes/group -> vmul -> vcvt(P0/P1) -> 2x vor -> PK_B32
+```
+
+Because `max` is consumed before the second half overwrites it, the first half peels iteration 0 so its loop trip count differs from the second half, preventing unsafe compiler loop fusion across the read-before-write boundary.
+
+### A.4 Exact Round-to-Odd (RTO) FP16→MXFP4 and Pair-Layout `PK_B32`
+
+Direct `FP32 -> BF16 (round-to-nearest) -> FP4 (round-to-nearest)` can double-round midpoint values. Instead, Stage 3 converts each scaled FP32 pair to BF16 using Round-to-Odd (setting bit 16 whenever any discarded low 16 bit is non-zero), which is provably free of double rounding before the native hardware `bf16 -> f4e2m1x2` (`ROUND_R`) instruction:
+
+```text
+  src (256 FP16/BF16 elems) ──DINTLV_B32──► pair_even (128) + pair_odd (128)
+                                                 │                  │
+                                        [scale + RTO if FP16]  [scale + RTO if FP16]
+                                                 │                  │
+                                        vcvt(ROUND_R, PART_P0) vcvt(ROUND_R, PART_P1)
+                                                 └────► vor ◄───────┘
+                                                         │
+                                              vsts(..., PK_B32) -> 128 B packed FP4
+```
+
+For aligned destinations (all flat 1D tiles and 32 B-aligned 2D rows), trailing `1..7` group tails reuse the exact same single-shot `DINTLV_B32 + PK_B32` window with masked predicates instead of a per-group `vselr + vstus` loop.
+
+### A.5 Per-Row Scale Staging and Loop Unswitching
+
+On padded 2D tiles whose valid group count per row is not a multiple of 8, `E2B_B16` requires 16 B-aligned scale addresses. Rather than copying scales and issuing a `VST_VLD` barrier for every 8-group window, Stage 3 stages the full row's scales once per row into aligned scratch (1 barrier per row), and hoists tail/padding mode checks once outside the row loop so every inner vector loop runs branch-free.

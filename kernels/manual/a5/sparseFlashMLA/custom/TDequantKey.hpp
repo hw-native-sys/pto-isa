@@ -16,19 +16,16 @@ See LICENSE in the root of the software repository for the full text of the Lice
 #if defined(__CCE_AICORE__)
 namespace flash_mla_bf16 {
 namespace custom {
-using RawKeyTile = Tile<TileType::Vec, uint8_t, K_CHUNK, RAW_STRIDE>;
-using PairControlTile = Tile<TileType::Vec, uint8_t, 1, K_CHUNK / 2 * sizeof(uint64_t)>;
-using DequantScaleTile = Tile<TileType::Vec, bfloat16_t, K_CHUNK, CACHE_SCALE_D>;
-using DequantKeyTile =
-    Tile<TileType::Vec, bfloat16_t, KV_NZ_ROWS, D, BLayout::ColMajor, K_CHUNK, D, SLayout::RowMajor, 512>;
+using DequantScaleTile = Tile<TileType::Vec, bfloat16_t, K_CHUNK, Fp4Cache::SCALES>;
 
 namespace detail {
 PTO_INTERNAL void dequantKeyImpl(
     __ubuf__ uint8_t* raw, __ubuf__ uint8_t* pairControls, __ubuf__ bfloat16_t* scaleWrite, __ubuf__ bfloat16_t* dst0)
 {
-    auto* rawScales = raw + D / 2;
+    auto* rawScales = raw + Fp4Cache::VALUE_BYTES;
     auto* scales = scaleWrite;
-    auto* controls = pairControls + 7;
+    constexpr uint32_t REVERSED_PAIR = (GATHER_PAIR_ACTIVE | GATHER_PAIR_REVERSED) >> 56;
+    auto* controls = pairControls + sizeof(uint64_t) - 1;
     auto* dst1 = dst0 + 16;
     constexpr uint32_t STORE_CONFIG = (KV_NZ_ROWS << 16) | (8 * KV_NZ_ROWS);
     __VEC_SCOPE__
@@ -59,16 +56,16 @@ PTO_INTERNAL void dequantKeyImpl(
 #pragma unroll 1
         for (uint16_t pair = 0; pair < K_CHUNK / 2; ++pair) {
             MaskReg reverse;
-            // Byte load into B16 lanes keeps the predicate aligned to BF16 data.
+            // Broadcast the high control byte so all lanes see the same pair order.
             vector_u8 byte;
-            vlds(byte, controls, pair * 8, BRC_B8);
-            vcmps_eq(reverse, byte, 0xc0u, all8);
+            vlds(byte, controls, pair * sizeof(uint64_t), BRC_B8);
+            vcmps_eq(reverse, byte, REVERSED_PAIR, all8);
 #pragma unroll 1
             for (uint16_t chunk = 0; chunk < D / 128; ++chunk) {
                 vector_u8 packed0, packed1;
                 vector_bf16 first, second, scale0, scale1, restored0, restored1;
-                vlds(scale0, scales, pair * 2 * CACHE_SCALE_D + chunk * 8, E2B_B16);
-                vlds(scale1, scales, (pair * 2 + 1) * CACHE_SCALE_D + chunk * 8, E2B_B16);
+                vlds(scale0, scales, pair * 2 * Fp4Cache::SCALES + chunk * 8, E2B_B16);
+                vlds(scale1, scales, (pair * 2 + 1) * Fp4Cache::SCALES + chunk * 8, E2B_B16);
                 vlds(packed0, raw, pair * 2 * RAW_STRIDE + chunk * 64, UNPK4_B8);
                 vlds(packed1, raw, (pair * 2 + 1) * RAW_STRIDE + chunk * 64, UNPK4_B8);
                 vcvt(first, (vector_f4e2m1x2&)packed0, all8, PART_P0);
@@ -80,8 +77,8 @@ PTO_INTERNAL void dequantKeyImpl(
                 vsstb(restored0, dst0, STORE_CONFIG, all16, POST_UPDATE);
                 vsstb(restored1, dst1, STORE_CONFIG, all16, POST_UPDATE);
             }
-            dst0 -= KV_NZ_BYTES / 2 - 32;
-            dst1 -= KV_NZ_BYTES / 2 - 32;
+            dst0 -= KV_NZ_BYTES / sizeof(bfloat16_t) - 32;
+            dst1 -= KV_NZ_BYTES / sizeof(bfloat16_t) - 32;
         }
     }
 }
@@ -92,8 +89,8 @@ PTO_INTERNAL void dequantKeyImpl(
 // and cross-pipe handoffs. Each instruction issues one VF launch.
 // Wait events follow PTO conventions.
 template <typename... WaitEvents>
-PTO_INST RecordEvent TDequantKey(
-    DequantKeyTile& dst, DequantScaleTile& scales, RawKeyTile& raw, PairControlTile& controls, WaitEvents&... events)
+PTO_INST RecordEvent
+TDequantKey(VecKvNz& dst, DequantScaleTile& scales, RawKeyTile& raw, PairControlTile& controls, WaitEvents&... events)
 {
     WaitAllEvents(events...);
     detail::dequantKeyImpl(

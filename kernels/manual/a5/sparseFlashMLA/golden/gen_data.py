@@ -10,7 +10,7 @@
 # See LICENSE in the root of the software repository for the full text of the License.
 # --------------------------------------------------------------------------------
 
-"""Generate sparse A5 MLA fixtures with BF16 queries and DeepSeek FP4 caches."""
+"""Generate sparse A5 MLA fixtures with BF16 queries and FP4 caches."""
 
 import argparse
 import json
@@ -23,6 +23,7 @@ from reference import (
     CACHE_FORMAT,
     DIM,
     PV_FORMAT,
+    TILE_N,
     TOKEN_BYTES,
     bf16_bits,
     quantize_fp4_cache,
@@ -31,6 +32,9 @@ from reference import (
 )
 from kv_pools import offset_pool_indices, pool_layout
 from rescale_inputs import make_rate_inputs
+
+
+LSE_LAYOUT = "BQH"
 
 
 def reference_differences(inputs, references):
@@ -65,7 +69,7 @@ def report_rescale_stats(stats):
     )
 
 
-def _run_references(inputs, softmax_scale, tile_n, p_scale=1, rescale_stats=None):
+def _run_references(inputs, softmax_scale, tile_n, p_scale=1, rescale_stats=None, *, rescale_trace=None):
     options = {"softmax_scale": softmax_scale, "tile_n": tile_n, "p_scale": p_scale}
     for filename, option in (
         ("topk_length.bin", "topk_length"),
@@ -78,7 +82,9 @@ def _run_references(inputs, softmax_scale, tile_n, p_scale=1, rescale_stats=None
             options[option] = inputs[filename]
     arguments = (inputs["q.bin"], inputs["kv_cache.bin"], inputs["indices.bin"])
     mathematical, math_lse = sparse_attention(*arguments, **options)
-    rounded, device_lse = sparse_attention(*arguments, **options, device=True, rescale_stats=rescale_stats)
+    rounded, device_lse = sparse_attention(
+        *arguments, **options, device=True, rescale_stats=rescale_stats, rescale_trace=rescale_trace
+    )
     error = float(np.max(np.abs(rounded - mathematical)))
     return {
         "golden.bin": bf16_bits(mathematical),
@@ -89,11 +95,10 @@ def _run_references(inputs, softmax_scale, tile_n, p_scale=1, rescale_stats=None
 
 
 def reuse_inputs(source, destination, tile_n, p_scale=1):
-    """Copy existing input bytes and recompute references for another token tile.
+    """Copy existing FP4 input bytes and recompute output and LSE references.
 
     Source and destination may be identical, allowing references to be refreshed
-    after deliberately editing indices. Consistent mathematical references are
-    bit-identical for N64/N128; only device rounding boundaries depend on tile_n.
+    in place.
     """
     source, destination = Path(source), Path(destination)
     manifest = json.loads((source / "fixture.json").read_text())
@@ -103,10 +108,15 @@ def reuse_inputs(source, destination, tile_n, p_scale=1):
         or manifest.get("query_format") != QUERY_FORMAT
     ):
         raise ValueError("fixture requires BF16 query/PV and 288-byte FP4 cache formats")
-    keys = [line.split("=", 1)[0] for line in (source / "fixture.txt").read_text().splitlines() if line]
+    keys = [
+        line.split("=", 1)[0]
+        for line in (source / "fixture.txt").read_text().splitlines()
+        if line and not line.startswith("#")
+    ]
     metadata = {key: manifest[key] for key in keys}
     metadata["tile_n"] = tile_n
     metadata["probability_scale"] = p_scale
+    metadata["lse_layout"] = LSE_LAYOUT
     references = {"golden.bin", "golden_lse.bin", "device_ref.bin", "device_ref_lse.bin"}
     inputs = {
         name: np.fromfile(source / name, dtype=spec["dtype"]).reshape(spec["shape"])
@@ -128,13 +138,14 @@ def reuse_inputs(source, destination, tile_n, p_scale=1):
         name: {"dtype": str(values.dtype), "shape": list(values.shape)} for name, values in inputs.items()
     }
     (destination / "fixture.json").write_text(json.dumps(manifest, indent=2) + "\n")
-    print(f"Refreshed sparse fixture N{tile_n}, P scale{p_scale} in {destination}")
+    print(f"Refreshed sparse fixture N{tile_n}, P scale {p_scale} in {destination}")
     report_differences(differences)
     report_rescale_stats(stats)
     return manifest
 
 
-def generate(args):
+def generate(args, *, prepare_inputs=None, rescale_trace=None):
+    """Generate a fixture and optionally edit its inputs before computing references."""
     if args.reuse_inputs is not None:
         if args.rescale_rate is not None:
             raise ValueError("--rescale-rate cannot be combined with --reuse-inputs")
@@ -190,8 +201,12 @@ def generate(args):
                 "extra_topk_length.bin": extra_lengths,
             }
         )
+    if prepare_inputs is not None:
+        prepare_inputs(inputs)
     stats = {}
-    references, _ = _run_references(inputs, args.softmax_scale, args.tile_n, args.p_scale, stats)
+    references, _ = _run_references(
+        inputs, args.softmax_scale, args.tile_n, args.p_scale, stats, rescale_trace=rescale_trace
+    )
     if plan is not None:
         actual = [job["trigger_tiles"] for job in stats["per_job"]]
         if (
@@ -231,6 +246,7 @@ def generate(args):
         "math_lse_rtol": 1e-5,
         "device_lse_atol": 2e-5,
         "device_lse_rtol": 1e-5,
+        "lse_layout": LSE_LAYOUT,
     }
     destination = Path(args.output)
     destination.mkdir(parents=True, exist_ok=True)
@@ -255,7 +271,7 @@ def generate(args):
     if extra_pool is not None:
         manifest["extra_kv_pool"] = extra_pool
     (destination / "fixture.json").write_text(json.dumps(manifest, indent=2) + "\n")
-    print(f"Generated sparse fixture N{args.tile_n}, P scale{args.p_scale} in {destination}")
+    print(f"Generated sparse fixture N{args.tile_n}, P scale {args.p_scale} in {destination}")
     report_differences(differences)
     report_rescale_stats(stats)
     return manifest
@@ -268,11 +284,9 @@ def parser():
         default=str(Path(__file__).resolve().parents[1] / "build" / "golden" / "default"),
         help="Fixture output directory (default: %(default)s)",
     )
-    result.add_argument("--tile-n", type=int, choices=[64, 128], default=128)
+    result.add_argument("--tile-n", type=int, choices=[TILE_N], default=TILE_N)
     result.add_argument("--p-scale", type=int, choices=[1], default=1)
-    result.add_argument(
-        "--reuse-inputs", help="Existing fixture directory; copy inputs and refresh N-dependent references"
-    )
+    result.add_argument("--reuse-inputs", help="Existing fixture directory; copy inputs and refresh references")
     result.add_argument("--batch-size", "--batch", type=int, default=1)
     result.add_argument("--query-length", "--sq", type=int, default=1)
     result.add_argument("--num-heads", "--heads", type=int, choices=[64, 128], default=64)
@@ -297,7 +311,8 @@ def parser():
     result.add_argument(
         "--rescale-rate",
         type=float,
-        help="Target conditional-flush percentage [0,100]; omitted uses random inputs and reports the achieved rate",
+        help="Target conditional-flush percentage [0,100] using one local sparse order for all queries. "
+        "The default generates random inputs and reports the measured rate.",
     )
     result.add_argument("--seed", type=int, default=17)
     return result

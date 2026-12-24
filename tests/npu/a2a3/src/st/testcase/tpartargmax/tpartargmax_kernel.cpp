@@ -246,3 +246,6 @@ template void LaunchTPartArgMaxHalf<uint32_t, 128, 64, 128, 64, 128, 64, 128, 64
 template void LaunchTPartArgMaxHalf<uint32_t, 128, 64, 128, 64, 128, 64, 128, 64, 128, 64, 128, 64, 128, 64, 111, 57>(
     aclFloat16* outVal, uint32_t* outIdx, aclFloat16* src0Val, uint32_t* src0Idx, aclFloat16* src1Val,
     uint32_t* src1Idx, void* stream);
+template void LaunchTPartArgMaxHalf<uint32_t, 1, 128, 1, 128, 1, 128, 1, 128, 1, 128, 1, 128, 1, 128, 1, 128>(
+    aclFloat16* outVal, uint32_t* outIdx, aclFloat16* src0Val, uint32_t* src0Idx, aclFloat16* src1Val,
+    uint32_t* src1Idx, void* stream);

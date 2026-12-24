@@ -15,8 +15,8 @@ See LICENSE in the root of the software repository for the full text of the Lice
 namespace flash_mla_bf16 {
 enum class StampStage : uint32_t { JOB = 0, Q_LOAD, DEQUANT, QK, SOFTMAX, PV, GU, OUTPUT };
 
-// Stage windows encode logical tile ordinals modulo 50.
-// Trace order disambiguates wraps and persistent jobs.
+// Stage windows encode job or tile ordinals modulo 50.
+// Job markers and trace order identify the ordinal across wraps.
 constexpr uint32_t STAMP_STAGE_STRIDE = 500;
 constexpr uint32_t STAMP_TILE_STRIDE = 10;
 constexpr uint32_t STAMP_TILE_PERIOD = 50;
@@ -33,20 +33,19 @@ static_assert(
     STAMP_TILE_PERIOD * STAMP_TILE_STRIDE == STAMP_STAGE_STRIDE,
     "Each stamp stage must contain one complete wrapped tile window");
 static_assert(STAMP_PART_COUNT <= STAMP_TILE_STRIDE, "Stamp parts must fit within one tile's ID range");
-// Check the full expression before stampId narrows it to uint16_t.
 static_assert(
     static_cast<uint64_t>(StampStage::OUTPUT) * STAMP_STAGE_STRIDE +
             uint64_t{STAMP_TILE_PERIOD - 1} * STAMP_TILE_STRIDE + STAMP_PART_COUNT - 1 <
         4096,
     "The largest profiling stamp must fit the 12-bit mark_stamp ID field");
-// Dequant parts use the global interleaved slice IDs for both AIVs.
+// Dequant parts use the tile-wide 32-token slice IDs.
 #if defined(__CCE__)
 AICORE
 #endif
 constexpr uint32_t dequantStampPart(uint32_t slice) { return slice; }
 static_assert(N / K_CHUNK <= STAMP_PART_COUNT, "Dequant slice IDs must fit the stamp part range");
 static_assert(KV_REGIONS * (D / QK_K) <= STAMP_PART_COUNT, "QK region/depth IDs must fit the stamp part range");
-static_assert((D / PV_MMAD_N) * (N / PV_K) <= STAMP_PART_COUNT, "PV column/token IDs must fit the stamp part range");
+static_assert((D / PV_N) * (N / PV_K) <= STAMP_PART_COUNT, "PV column/token IDs must fit the stamp part range");
 
 #if defined(__CCE__)
 template <pipe_t Pipe, StampStage Stage>
@@ -57,7 +56,7 @@ AICORE inline void stampCompute(uint64_t ordinal, uint32_t part = 0)
         Stage >= StampStage::DEQUANT && Stage <= StampStage::OUTPUT,
         "Compute stamps require a compute stage from DEQUANT through OUTPUT");
     if constexpr (FLASH_MLA_MARK_STAMP_COMPUTE_PIPE != 0) {
-        // Record the source stage's endpoint on its compute pipe.
+        // Record the stage endpoint on its compute pipe.
         bisheng::cce::mark_stamp<Pipe>(stampId(Stage, ordinal, part));
     }
 }
@@ -72,8 +71,8 @@ AICORE inline void stampData(uint64_t ordinal, uint32_t part = 0)
         Stage >= StampStage::Q_LOAD && Stage <= StampStage::OUTPUT,
         "Data stamps require a transfer stage from Q_LOAD through OUTPUT");
     if constexpr (FLASH_MLA_MARK_STAMP_DATA_PIPE != 0) {
-        // CANN's intrinsic inserts a same-pipe barrier for MTE1/2/3 on A5.
-        // Producer/credit signals precede this endpoint.
+        // On A5, mark_stamp inserts a barrier on the stamped MTE1, MTE2 or MTE3 pipe.
+        // Callers publish pipeline credits before the stamp.
         bisheng::cce::mark_stamp<Pipe>(stampId(Stage, ordinal, part));
     }
 }
@@ -81,7 +80,7 @@ AICORE inline void stampData(uint64_t ordinal, uint32_t part = 0)
 AICORE inline void stampJob(uint64_t job, uint32_t part)
 {
     if constexpr (FLASH_MLA_MARK_STAMP_COMPUTE_PIPE != 0 || FLASH_MLA_MARK_STAMP_DATA_PIPE != 0) {
-        // Record the job's scalar dispatch position.
+        // Record the job boundary on the scalar pipe.
         bisheng::cce::mark_stamp<PIPE_S>(stampId(StampStage::JOB, job, part));
     }
 }

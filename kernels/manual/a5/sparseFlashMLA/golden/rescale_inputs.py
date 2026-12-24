@@ -27,7 +27,7 @@ import ml_dtypes
 import numpy as np
 
 from kv_pools import offset_pool_indices, pool_layout
-from reference import CACHE_GROUP, DIM, bf16_bits, quantize_fp4_cache
+from reference import CACHE_GROUP, DIM, TILE_N, bf16_bits, quantize_fp4_cache
 
 
 # Every positive finite E4M3 value times the exact FP4 maximum, plus zero.
@@ -55,8 +55,8 @@ def _validate(args):
         raise ValueError("--rescale-rate requires positive batch/query/page sizes and H64/H128")
     if args.top_k < 1 or args.kv_length < args.top_k:
         raise ValueError("--rescale-rate requires positive --top-k and --kv-length >= --top-k")
-    if args.tile_n not in (64, 128):
-        raise ValueError("--rescale-rate requires --tile-n 64 or 128")
+    if args.tile_n != TILE_N:
+        raise ValueError(f"--rescale-rate requires --tile-n {TILE_N}")
     scale = float(args.softmax_scale)
     if not math.isfinite(scale) or scale <= 0 or scale > np.finfo(np.float32).max:
         raise ValueError("--rescale-rate requires a positive finite FP32 --softmax-scale")

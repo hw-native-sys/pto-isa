@@ -256,7 +256,7 @@ def extract_test_cases_from_main(main_cpp: Path) -> Set[str]:
     if not main_cpp.exists():
         return set()
 
-    content = main_cpp.read_text()
+    content = main_cpp.read_text(encoding="utf-8")
     expander = MacroExpander(content)
     result: Set[str] = set()
 
@@ -317,7 +317,7 @@ def extract_test_refs_from_script(script_path: str) -> List[Tuple[str, str, str]
     Returns:
         List of (version, testname, testcase) tuples
     """
-    content = Path(script_path).read_text()
+    content = Path(script_path).read_text(encoding="utf-8")
 
     # Pattern: -v <version> -t <testname> -g <testcase>
     pattern = r"-v\s+(\S+)\s+-t\s+(\S+)\s+-g\s+(\S+)"

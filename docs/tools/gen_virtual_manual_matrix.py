@@ -44,6 +44,7 @@ CATEGORY_ZH = {
     "Matrix Multiply": "矩阵乘",
     "Data Movement / Layout": "数据搬运 / 布局",
     "Complex": "复杂指令",
+    "Cross-core Communication": "核间通信",
 }
 
 

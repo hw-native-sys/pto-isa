@@ -25,6 +25,7 @@ Checks:
 from __future__ import annotations
 
 import argparse
+import importlib.util
 import json
 import re
 import subprocess
@@ -257,6 +258,31 @@ def check_matrix_coverage(errors: List[str]) -> None:
     exactly_once(hit_zh, "ZH")
 
 
+def check_category_translations(errors: List[str]) -> None:
+    entries = load_manifest(MANIFEST_PATH)
+    categories = {str(item.get("category", "").strip()) for item in entries}
+
+    generator_path = REPO_ROOT / "docs" / "tools" / "gen_virtual_manual_matrix.py"
+    spec = importlib.util.spec_from_file_location("pto_virtual_manual_matrix", generator_path)
+    if spec is None or spec.loader is None:
+        errors.append(f"unable to load Chinese category translations from {generator_path}")
+    return
+    generator = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(generator)
+    translations = generator.CATEGORY_ZH
+
+    missing = sorted(
+        category
+        for category in categories
+        if not category
+        or not str(translations.get("category", "").strip())
+        or str(translations.get("category", "").strip()) == category
+    )
+    if missing:
+        labels = [category or "<empty>" for category in missing]
+        errors.append("appendix D ZH category translations missing or untranslated: " + ", ".join(labels))
+
+
 def check_header_manifest_alignment(errors: List[str]) -> None:
     entries = load_manifest(MANIFEST_PATH)
     manifest_set = {str(item.get("instruction", "")).strip() for item in entries}
@@ -290,6 +316,7 @@ def main() -> int:
     check_required_headings(errors)
     check_nav_order(errors)
     check_standalone_language_policy(errors)
+    check_category_translations(errors)
     check_matrix_coverage(errors)
     check_header_manifest_alignment(errors)
     run_matrix_sync_check(errors)

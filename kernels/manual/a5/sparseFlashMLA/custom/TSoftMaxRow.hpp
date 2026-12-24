@@ -17,9 +17,10 @@ See LICENSE in the root of the software repository for the full text of the Lice
 namespace flash_mla_bf16 {
 namespace custom {
 using DecisionTile = Tile<TileType::Vec, uint32_t, 1, 8>;
+static_assert(DecisionTile::StorageBytes == RESCALE_SLOT_BYTES);
 
 namespace detail {
-template <bool AllValid, bool FirstTile>
+template <bool AllValid, bool FirstTile, bool ScaleAfterMax>
 PTO_INTERNAL void softMaxRowImpl(
     float scale, __ubuf__ float* score, __ubuf__ float* maxima, __ubuf__ float* anchors, __ubuf__ uint32_t* decision,
     __ubuf__ float* sums, __ubuf__ float* alphas, __ubuf__ float* mask, __ubuf__ float* rowScratch)
@@ -36,10 +37,8 @@ PTO_INTERNAL void softMaxRowImpl(
             vector_f32 flags;
             vlds(flags, mask, 0, NORM);
             vcmp_ne(valid0, flags, zero, all);
-            if constexpr (N == 128) {
-                vlds(flags, mask, 64, NORM);
-                vcmp_ne(valid1, flags, zero, all);
-            }
+            vlds(flags, mask, 64, NORM);
+            vcmp_ne(valid1, flags, zero, all);
         }
         {
             UnalignReg stream;
@@ -48,16 +47,16 @@ PTO_INTERNAL void softMaxRowImpl(
             for (uint16_t row = 0; row < AIV_M; ++row) {
                 vector_f32 x0, x1, localMax;
                 vlds(x0, score, row * N, NORM);
-                vmuls(x0, x0, scale, all, MODE_ZEROING);
+                if constexpr (!ScaleAfterMax)
+                    vmuls(x0, x0, scale, all, MODE_ZEROING);
                 if constexpr (!AllValid)
                     vsel(x0, x0, lowest, valid0);
-                if constexpr (N == 128) {
-                    vlds(x1, score, row * N + 64, NORM);
+                vlds(x1, score, row * N + 64, NORM);
+                if constexpr (!ScaleAfterMax)
                     vmuls(x1, x1, scale, all, MODE_ZEROING);
-                    if constexpr (!AllValid)
-                        vsel(x1, x1, lowest, valid1);
-                    vmax(x0, x0, x1, all, MODE_ZEROING);
-                }
+                if constexpr (!AllValid)
+                    vsel(x1, x1, lowest, valid1);
+                vmax(x0, x0, x1, all, MODE_ZEROING);
                 vcmax(localMax, x0, all, MODE_ZEROING);
                 vstus(stream, 1, localMax, out, POST_UPDATE);
             }
@@ -65,26 +64,32 @@ PTO_INTERNAL void softMaxRowImpl(
         }
         mem_bar(VST_VLD);
         {
-            vector_f32 localMax, newMax, newAnchor, alpha;
-            vector_u32 triggerBits, zeroBits;
-            vbr(zeroBits, 0u);
+            vector_f32 localMax, newMax, newAnchor;
             vlds(localMax, rowScratch, 0, NORM);
+            if constexpr (ScaleAfterMax)
+                vmuls(localMax, localMax, scale, rows, MODE_ZEROING);
             if constexpr (FirstTile) {
                 // The initial maximum is clamped to -FLT_MAX, including
                 // valid finite inputs whose QK product overflows to -inf.
                 vmax(newMax, lowest, localMax, rows, MODE_ZEROING);
                 newAnchor = newMax;
-                alpha = zero;
-                triggerBits = zeroBits;
             } else {
-                vector_f32 oldMax, oldAnchor, oldSum, delta, maximumDelta, threshold;
-                vector_u32 oneBits;
+                vector_f32 oldMax, oldAnchor, oldSum, delta, maximumDelta, threshold, flushAlpha, heldAlpha;
+                vector_f32 alpha;
+                vector_u32 triggerBits, zeroBits, oneBits;
+                vbr(zeroBits, 0u);
                 MaskReg trigger, seen;
                 vbr(oneBits, 1u);
                 vlds(oldMax, maxima, 0, NORM);
                 vlds(oldAnchor, anchors, 0, NORM);
                 vlds(oldSum, sums, 0, NORM);
                 vmax(newMax, oldMax, localMax, rows, MODE_ZEROING);
+                // Start the possible rebasing exponential while the 32-head trigger reduces.
+                vsub(flushAlpha, oldAnchor, newMax, rows, MODE_ZEROING);
+                vexp(flushAlpha, flushAlpha, rows, MODE_ZEROING);
+                // Holding a finite anchor gives one. Self-subtraction preserves a nonfinite anchor's NaN.
+                vsub(heldAlpha, oldAnchor, oldAnchor, rows, MODE_ZEROING);
+                vadds(heldAlpha, heldAlpha, 1.0f, rows, MODE_ZEROING);
                 vsub(delta, newMax, oldAnchor, rows, MODE_ZEROING);
                 vcmax(maximumDelta, delta, rows, MODE_ZEROING);
                 vdup(maximumDelta, maximumDelta, rows, POS_LOWEST, MODE_ZEROING);
@@ -93,15 +98,14 @@ PTO_INTERNAL void softMaxRowImpl(
                 vsel(newAnchor, newMax, oldAnchor, trigger);
                 vsel(triggerBits, oneBits, zeroBits, trigger);
                 vcmp_gt(seen, oldSum, zero, rows);
-                vsub(alpha, oldAnchor, newAnchor, rows, MODE_ZEROING);
-                vexp(alpha, alpha, rows, MODE_ZEROING);
+                vsel(alpha, flushAlpha, heldAlpha, trigger);
                 vsel(alpha, alpha, zero, seen);
+                // Only subsequent tiles update prior mass or publish a decision.
+                vsts(alpha, alphas, 0, NORM_B32, rows);
+                vsts(triggerBits, decision, 0, NORM_B32, pset_b32(PAT_VL1));
             }
             vsts(newMax, maxima, 0, NORM_B32, rows);
             vsts(newAnchor, anchors, 0, NORM_B32, rows);
-            vsts(alpha, alphas, 0, NORM_B32, rows);
-            const auto firstLane = pset_b32(PAT_VL1);
-            vsts(triggerBits, decision, 0, NORM_B32, firstLane);
         }
     }
 }
@@ -118,10 +122,25 @@ PTO_INST RecordEvent TSoftMaxRow(
     WaitEvents&... events)
 {
     WaitAllEvents(events...);
-    detail::softMaxRowImpl<AllValid, FirstTile>(
-        scale, (__ubuf__ float*)score.data(), (__ubuf__ float*)maxima.data(), (__ubuf__ float*)anchors.data(),
-        (__ubuf__ uint32_t*)decision.data(), (__ubuf__ float*)sums.data(), (__ubuf__ float*)alphas.data(),
-        (__ubuf__ float*)mask.data(), (__ubuf__ float*)scratch.data());
+    auto* scoreData = (__ubuf__ float*)score.data();
+    auto* maxData = (__ubuf__ float*)maxima.data();
+    auto* anchorData = (__ubuf__ float*)anchors.data();
+    auto* decisionData = (__ubuf__ uint32_t*)decision.data();
+    auto* sumData = (__ubuf__ float*)sums.data();
+    auto* alphaData = (__ubuf__ float*)alphas.data();
+    auto* maskData = (__ubuf__ float*)mask.data();
+    auto* rowScratch = (__ubuf__ float*)scratch.data();
+    // Positive normal scales preserve score order. Masked tiles need the
+    // finite -FLT_MAX sentinel applied after scaling each score.
+    if constexpr (AllValid) {
+        if (scale >= __FLT_MIN__ && scale <= __FLT_MAX__) {
+            detail::softMaxRowImpl<AllValid, FirstTile, true>(
+                scale, scoreData, maxData, anchorData, decisionData, sumData, alphaData, maskData, rowScratch);
+            return {};
+        }
+    }
+    detail::softMaxRowImpl<AllValid, FirstTile, false>(
+        scale, scoreData, maxData, anchorData, decisionData, sumData, alphaData, maskData, rowScratch);
     return {};
 }
 

@@ -78,7 +78,7 @@ def get_ops_in_script(script_path: str, version: str) -> set:
     Returns:
         Set of operation names
     """
-    raw = Path(script_path).read_text()
+    raw = Path(script_path).read_text(encoding="utf-8")
     # A full-line comment is a disabled command, not evidence of coverage.
     content = "\n".join(line for line in raw.splitlines() if not line.lstrip().startswith("#"))
     # Pattern: -v <version> -t <opname>

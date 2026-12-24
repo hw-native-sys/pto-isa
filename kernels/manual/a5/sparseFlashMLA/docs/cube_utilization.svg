@@ -1,0 +1,68 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 540" width="960" height="540"
+     role="img" aria-labelledby="title description" font-family="Arial, Helvetica, sans-serif">
+  <title id="title">Sparse FlashMLA throughput as a percentage of BF16 Cube peak</title>
+  <desc id="description">At 0, 25, 50, 75 and 100 percent conditional rescale rates, decode achieves
+    87.1, 86.0, 84.1, 80.5 and 74.2 percent of peak. Prefill achieves
+    97.4, 94.5, 91.0, 87.8 and 84.7 percent. The vertical axis shows 60 to 100 percent of BF16 Cube peak.</desc>
+  <rect x="0.5" y="0.5" width="959" height="539" rx="8" fill="#ffffff" stroke="#d0d7de"/>
+  <text x="26" y="40" font-size="22" font-weight="bold" fill="#152c43">Sparse FlashMLA · Share of BF16 Cube peak</text>
+  <g fill="#445970" font-size="16">
+    <text x="26" y="74">Ascend950PR_957b · 28 AICs · H128 · D512 · top-k 512 · FP4 KV · 378.47 TFLOP/s peak</text>
+  </g>
+  <g fill="#445970" font-size="17" text-anchor="end">
+    <path d="M82 108H930" stroke="#dce4eb"/>
+    <text x="68" y="114">100%</text>
+    <path d="M82 198H930" stroke="#dce4eb"/>
+    <text x="68" y="204">90%</text>
+    <path d="M82 288H930" stroke="#dce4eb"/>
+    <text x="68" y="294">80%</text>
+    <path d="M82 378H930" stroke="#dce4eb"/>
+    <text x="68" y="384">70%</text>
+    <path d="M82 468H930" stroke="#9cabbc"/>
+    <text x="68" y="474">60%</text>
+  </g>
+  <g fill="#445970" font-size="17" text-anchor="middle">
+    <text x="114" y="496">0%</text>
+    <text x="310" y="496">25%</text>
+    <text x="506" y="496">50%</text>
+    <text x="702" y="496">75%</text>
+    <text x="898" y="496">100%</text>
+    <text x="506" y="524" font-weight="bold" fill="#263b52" font-size="18">Conditional rescale rate</text>
+  </g>
+  <g fill="#2259b6" font-weight="bold" font-size="18">
+    <path d="M635 33h46" stroke="#2259b6" stroke-width="3.5"/>
+    <circle cx="658" cy="33.0" r="5.5"/>
+    <text x="692" y="39">Decode</text>
+    <polyline points="114,224.2 310,233.9 506,250.8 702,283.2 898,340.2" fill="none" stroke="#2259b6" stroke-linejoin="round" stroke-width="3.5"/>
+    <circle cx="114" cy="224.2" r="5.5"/>
+    <circle cx="310" cy="233.9" r="5.5"/>
+    <circle cx="506" cy="250.8" r="5.5"/>
+    <circle cx="702" cy="283.2" r="5.5"/>
+    <circle cx="898" cy="340.2" r="5.5"/>
+    <g text-anchor="middle">
+      <text x="114" y="251.2">87.1%</text>
+      <text x="310" y="260.9">86.0%</text>
+      <text x="506" y="277.8">84.1%</text>
+      <text x="702" y="310.2">80.5%</text>
+      <text x="898" y="367.2">74.2%</text>
+    </g>
+  </g>
+  <g fill="#a53a11" font-weight="bold" font-size="18">
+    <path d="M810 33h46" stroke="#a53a11" stroke-width="3.5"/>
+    <path d="M833 26.0l7 7 -7 7 -7 -7Z"/>
+    <text x="867" y="39">Prefill</text>
+    <polyline points="114,131.1 310,157.5 506,189.2 702,217.4 898,245.6" fill="none" stroke="#a53a11" stroke-linejoin="round" stroke-width="3.5"/>
+    <path d="M114 124.1l7 7 -7 7 -7 -7Z"/>
+    <path d="M310 150.5l7 7 -7 7 -7 -7Z"/>
+    <path d="M506 182.2l7 7 -7 7 -7 -7Z"/>
+    <path d="M702 210.4l7 7 -7 7 -7 -7Z"/>
+    <path d="M898 238.6l7 7 -7 7 -7 -7Z"/>
+    <g text-anchor="middle">
+      <text x="114" y="161.1">97.4%</text>
+      <text x="310" y="187.5">94.5%</text>
+      <text x="506" y="219.2">91.0%</text>
+      <text x="702" y="247.4">87.8%</text>
+      <text x="898" y="275.6">84.7%</text>
+    </g>
+  </g>
+</svg>
