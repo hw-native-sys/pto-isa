@@ -24,6 +24,9 @@ from pathlib import Path
 import re
 
 
+TILE_N = 128
+PV_L0C_OFFSET = 2 * 64 * TILE_N * 4
+
 FOOTER = re.compile(r"core:\s*(\d+),\s*subcore:\s*(\d+),\s*start:\s*(\d+),\s*tick:\s*(\d+)")
 METRIC = re.compile(r"([\w.()]+)\s*\|\s*(\d+)\s*$", re.MULTILINE)
 TICK = re.compile(r"\bkern(?:al|el) total ticks\s*:\s*(\d+)")
@@ -214,6 +217,8 @@ def summarize(directory, tile_n=None, wrapper_exit=None):
             match = re.search(r"\btile_n=(\d+)", stdout)
             selected = match[1] if match else None
         tile_n = int(selected) if selected is not None else None
+    if tile_n not in (None, TILE_N):
+        raise ValueError(f"Expected tile_n={TILE_N} in {directory}, found {tile_n}")
     timing, maximum = parse_timing(directory)
     vf = {}
     queues = {}
@@ -233,9 +238,8 @@ def summarize(directory, tile_n=None, wrapper_exit=None):
         events = parse_queue(queue, matmuls, start)
         stages = {}
         if tile_n is not None:
-            threshold = 2 * 64 * tile_n * 4
             for stage in ("QK", "PV"):
-                matches = [item for item in events if (item["l0c_destination"] < threshold) == (stage == "QK")]
+                matches = [item for item in events if (item["l0c_destination"] < PV_L0C_OFFSET) == (stage == "QK")]
                 ordered = sorted(matches, key=lambda item: item.get("enqueue", item["instruction_tick"]))
                 stages[stage] = {
                     "count": len(matches),
@@ -254,7 +258,10 @@ def summarize(directory, tile_n=None, wrapper_exit=None):
         "max_kernel_elapsed_ticks": maximum,
         "vector_functions": vf,
         "matmul_queues": queues,
-        "mapping_contract": "M=64; QK L0C XD < 2*M*N*4 bytes; PV XD >= threshold; join by ID, PC and operation within core.",
+        "mapping_contract": (
+            f"QK L0C XD < {PV_L0C_OFFSET} bytes and PV XD >= {PV_L0C_OFFSET} bytes. "
+            "Join by ID, PC and operation within each core."
+        ),
         "limitations": [
             "VF entries identify call sites; local VF work can overlap, while kernel elapsed ticks measure duration.",
             "Queue push is enqueue, pop is acceptance, and RETIRE is completion; timings use raw simulator ticks.",
@@ -266,7 +273,7 @@ def summarize(directory, tile_n=None, wrapper_exit=None):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("run_dirs", nargs="+", type=Path)
-    parser.add_argument("--tile-n", type=int, choices=(64, 128, 256))
+    parser.add_argument("--tile-n", type=int, choices=[TILE_N])
     parser.add_argument(
         "--wrapper-exit-status", type=int, help="Known wrapper status, kept distinct from executable exit"
     )

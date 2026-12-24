@@ -1,259 +1,160 @@
-# FlashMLA BF16 numerical and pipeline design
+# Sparse FlashMLA numerical and pipeline design
 
-This reference describes the kernel's numerical behavior and pipeline ownership.
-See the [build/run guide](../README_en.md) and [instruction interfaces](instructions_en.md)
-for usage and tile contracts.
+The A5 kernel computes 64 query heads per job over 128-token tiles. One
+AIC handles QK and PV for each job, and two AIVs handle 32 heads each during
+softmax and output. See the [tensor contract](../README_en.md#tensor-contract)
+and [instruction interfaces](instructions_en.md).
 
 ## Conditional rescaling
 
-Q, decoded K/V and P are BF16; QK, PV and row/output state accumulate in
-FP32. The held row basis `b` is separate from the true running maximum `m`.
-Scores include the attention scale. Each AIV changes all of its 32 row bases
-when any row exceeds the strict threshold `ln(256) = 5.545177444`:
+Q, decoded K/V and P use BF16. QK and PV accumulate in FP32, and the row
+state and running output use FP32. For each row, the true maximum `m` tracks
+all valid scaled scores seen so far, while a held basis `b` sets the range
+of the exponentials. The first tile initializes the state. On later tiles,
+an AIV updates its 32 bases when any row's maximum increase over its basis
+exceeds `ln(256)`.
 
 ```text
-m_new = max(m_old, max(score))
+m_new = max(m_old, max(valid scaled scores))
 local_trigger = not first_tile and max_rows(m_new - b_old) > ln(256)
 b_new = m_new if first_tile or local_trigger else b_old
-alpha = exp(b_old - b_new)                         # zero for unseen rows
-p = exp(score - b_new)                            # invalid tokens are zero
-l_new = alpha * l_old + sum(p)                    # before BF16 P conversion
+alpha = exp(b_old - b_new)                        # zero for previously unseen rows
+p = exp(score - b_new)                           # zero at masked positions
+l_new = alpha * l_old + sum(p)                    # sum before BF16 conversion
 if either AIV triggers:
-    saved_O = (saved_O + pending_L0C) * alpha     # before current PV
+    saved_O = (saved_O + pending_L0C) * alpha     # before the current PV
     pending_L0C = 0
 pending_L0C += BF16(p) @ BF16(V)
-# Final tile always exports pending_L0C, then normalizes saved_O + pending_L0C.
 ```
 
-The threshold is the factor-256 slack described in
-[FlashAttention-4, section 3.1.4](https://arxiv.org/html/2603.05451v1#S3.SS1.SSS4):
-8 in log2 units becomes `ln(256)` for natural `exp`. The other AIV can retain
-its basis and use alpha one when only one half triggers. The first tile
-initializes row state and probabilities directly; decision exchange and
-segment rescaling begin with subsequent tiles.
+The threshold gives the basis slack of eight in base-2 score units described
+in [FlashAttention-4, section 3.1.4](https://arxiv.org/html/2603.05451v1#S3.SS1.SSS4).
+The AIV that retains its basis uses alpha one for rows with prior mass. The
+merged decision controls export of the common PV segment. AIC retains the
+four FP32 PV fragments in L0C across skipped exports. The last tile always
+exports the remaining segment, including when it triggers a conditional export
+of the preceding segment.
 
-Probabilities can exceed one while the basis is held. Numerator, denominator,
-LSE and sink weighting use the same held basis directly. BF16 P rounding and
-FP32 accumulation order can differ from full rescaling. Add and multiply are
-separate FP32 operations. Finite Q/cache data and intermediate scores are
-required. The API supports BF16 Q, the 288-byte FP4 cache record, H64/H128
-and D512.
+For a nonempty row, the final LSE is `b + log(l)`. The output multiplier is
+`1 / l` without a sink, or `sigmoid(LSE - sink) / l` with one. This applies
+the sink weight without modifying the reported LSE. Holding the basis can
+produce exponentials greater than one. BF16 rounding and FP32 accumulation
+order govern the device-arithmetic reference. See the
+[reference implementation](../golden/reference.py).
 
 ## Pipeline and memory ownership
 
-The scheduler assigns successive logical jobs to a physical AIC and its two AIVs.
-Three KV banks allow gather/dequantization two stream positions ahead of
-softmax/PV. Paired gathers use fixed 32-token slices, and QK/PV unit flags
-are always enabled at both N64 and N128. AIC consumes the oldest PV before
-submitting the newest QK:
-`QK0 QK1 PV0 QK2 PV1 ...`. In the steady state it submits PV(t-2), exports
-score(t-1) within that PV stage, then submits QK(t).
+Each physical AIC and its two AIVs process a persistent stream of jobs.
+Jobs are ordered by flattened `(batch, query, head group)`, with one head group
+for H64 and two for H128. Physical block `i` takes jobs `i`, `i + launchCount`
+and so on. At steady-state stream position `t`, Cube submits PV for `t-2`,
+publishes the score for `t-1`, then submits QK for `t`. The AIVs prepare KV
+for `t` and softmax for `t-2`, and finalize output for `t-3` when that
+position completes a job. The stream crosses empty jobs and job boundaries.
+Priming starts the stream, and the drain completes its remaining stages.
 
-Two L0C QK slots feed one physical UB score tile. Two row-state slots hold
-state for overlapping jobs. The single 64-KiB L1 Q allocation has independently
-ready and released 32-KiB halves. Each half is released after its last actual Q
-extraction. The next job's query loads are queued after current QK submission
-and before the following PV work, waiting on their respective releases.
+The 128 selection positions form two 64-token KV regions, each split into
+32-token gather slices. MTE3 places each AIV's decoded panel at the
+corresponding row offset in a compact 64 × 512 L1 region slot.
 
-| Storage | Producer | Last consumer / release |
+| KV region | Selection positions | AIV0 slice and L1 row | AIV1 slice and L1 row |
+| --- | --- | --- | --- |
+| 0 | 0–63 | Slice 0, row 0 | Slice 1, row 32 |
+| 1 | 64–127 | Slice 2, row 0 | Slice 3, row 32 |
+
+AIVs gather 288-byte cache records into raw UB slots and dequantize into
+padded NZ panels. AIC binds K and V views to the same L1 region bytes.
+In L0A, P overwrites Q at byte ranges `[16,24)` and `[48,56)` KiB.
+MTE1 restores these ranges for the next tile only after an intervening PV.
+It can load the untouched ranges of the next query while PV consumes P. The L1 query halves have independent readiness and release
+events. An alternate upper half lets the next job preload part of Q.
+
+| Storage | Producer | Release |
 | --- | --- | --- |
-| Two raw FP4 slots | Paired MTE2 gather | Dequant VF |
-| Two padded BF16 NZ slots | Dequant VF | MTE3 insert into L1 |
-| Three L1 KV slots | AIV MTE3, regional ready credit | Each K64 region's last PV MTE1 read |
-| Two halves of one L1 Q allocation | AIC MTE2, per-half ready | Each half's last QK MTE1 read of the job |
-| UB P | Softmax VF | MTE3 insert |
-| Two L1 P slots | AIV MTE3, P ready | Last P MTE1 read |
-| UB QK score slot | AIC FIX | Final softmax score read |
-| Two incoming PV fragments | AIC FIX | Running-output update or final VF |
-| Packed O in running-O storage | Two final VFs | Both O stores and LSE complete |
-| Three 256-token metadata banks | MTE2 and index VF | Final softmax mask read of the batch |
+| Three metadata banks | MTE2 loads indices and V writes descriptors and masks | Last softmax mask read of the bank's batch |
+| Two raw UB slots per AIV | MTE2 paired gather | Dequantization reads the slot |
+| Two decoded NZ panels per AIV | Dequantization VF | MTE3 inserts the panel into L1 |
+| Three KV slots per 64-token region | AIV MTE3 via V2C `TPUSH` | AIC `TFREE` after the final V extraction from the region |
+| Two L1 probability slots | AIV MTE3 via V2C `TPUSH` | AIC `TFREE` after the last P extraction, with reuse credit posted every two slots |
+| One UB score slot per AIV | AIC FIX via split C2V `TPUSH` | AIV `TFREE` after the probability VF reads the score |
+| Four UB PV fragment slots per AIV | AIC FIX via C2V `TPUSH` | AIV `TFREE` after the corresponding output update reads the fragment |
+| Packed output and LSE per AIV | Final output VFs or empty-job fill | MTE3 posts the output-reuse credit after the LSE store |
 
-At N128, L1 use is **480 KiB**: Q 64 KiB, KV 384 KiB and P 32 KiB.
-Application UB use is **250.875 KiB per AIV**, including the metadata banks
-and 384 bytes of anchor/decision state. Static assertions check physical
-capacity. The launch is `<<<launchCount, nullptr, stream>>>`; its second
-argument supplies the launch descriptor; UB addresses follow the static allocation map.
+Each metadata bank covers up to 256 indices from one cache in one job. A
+bank contains both gather descriptors and the softmax masks. The cursor
+advances the bank only when the batch ends. The data FIFOs advance on their
+own handoffs and keep their credits across job boundaries. L1 holds 96 KiB
+for Q and its alternate upper half, 384 KiB for KV and 32 KiB for P.
 
-## KV regions and operands
+Each AIV reserves 260,416 bytes (254.3125 KiB of 256 KiB) in UB. Each
+row-state slot spans a full 256-byte register, including the inactive
+lanes of a 32-row load. Each metadata bank covers the physical extent of
+the final paired gather view. See the [logical tile and ring sizes](../flash_mla_config.h),
+[job cursor](../flash_mla_cursor.h) and [A5 memory layout](../flash_mla_layout.h).
 
-Both AIVs contribute 32 tokens to each K64 region. At N128, AIV0
-handles global slices 0/2 and AIV1 handles 1/3. Raw refill follows the local
-ordinal's mapped slice; MTE3 inserts at the corresponding global token row.
-One unused row in each NZ panel distributes stores across UB banks.
+## Event IDs
 
-The first decoded slice follows `Gather0 -> DQ0 -> insert0 -> Gather1`.
-Submission of insert0 precedes the second local gather when present; the
-gather can overlap insert0 completion. Raw/NZ credits protect later slices.
-Each AIV acquires regional L1 reuse before its first insert and publishes readiness after its final local insert.
-AIC consumes both endpoints' readiness credits, then completes all four
-128-feature QK depth slices for that K64 region before acquiring the next.
-Regional reuse returns after the final V-to-L0B extraction, while Cube may
-consume the L0B copy.
+Cross-core IDs below are for AIV0. AIV1 uses each listed ID plus 16.
+Directions distinguish publications from returned credits.
 
-L0A has two 32-KiB slots. Independent operand credits use four 16-KiB L0B slots,
-QK depth128 and PV K64/output128 MMADs. QK keeps four 16-KiB Q slices in
-L0A. At N128, PV's 8-KiB P slices overwrite only the beginning of each left slot,
-so Q at offsets 16/48 KiB survives into the next QK of the same job. PV
-loads each P region once, uses it across four 128-column views, and releases
-L1 P after first-view P extractions. At N64, P stays in left slot0
-while V rotates through all four right slots.
+| Resource | Ready | Release or reply |
+| --- | --- | --- |
+| KV region 0 | 0 AIV → AIC | 1 AIC → AIV |
+| KV region 1 | 2 AIV → AIC | 3 AIC → AIV |
+| QK score | 4 AIC → AIV | 5 AIV → AIC |
+| Rescale decision | 7 AIV → AIC | 7 AIC → AIV |
+| Probability P | 8 AIV → AIC | 9 AIC → AIV |
+| PV fragment | 10 AIC → AIV | 11 AIV → AIC |
 
-Each job's first QK uses Q-first loading and refreshes every Q slice.
-Later N128 tiles use K-first and restore only Q bytes overwritten by PV.
-Later N64 tiles also use K-first but restore both Q prefixes, even though
-PV overwrites only left slot0.
-The guarded upper-feature preload loads features 64–127 of each L0A half
-before that half's reuse wait, then loads protected features 0–63 after
-the wait. It is eligible only at split-operand N128 job starts after a
-preceding PV acquisition. The ordinary load path handles cold starts,
-singleton transitions with no preceding PV, and N64.
+Local events are scoped to a pipe pair. On each AIV, V ↔ MTE2 IDs 1–3,
+4–5 and 6–7 protect metadata, raw gather slots and optional sink values,
+respectively. V → S uses 1–3 for gather descriptors and 4 for the rescale
+predicate. V ↔ MTE3 uses 1 for P and 2–3 for decoded KV. V → MTE3 uses
+4–7 for final output fragments, and MTE3 → V uses 4 for output reuse.
+On AIC, MTE1 ↔ MTE2 uses 6 and 7 for the two Q halves and 5 for the
+alternate upper half. MTE1 ↔ M uses 2–3 for L0A and 4–7 for L0B.
+M ↔ FIX uses 2–3 for QK accumulators and 4–7 for PV fragments. Local
+fences use ID 0. See the [cross-core pipe aliases](../flash_mla_common.h),
+[AIC events](../flash_mla_aic.h) and [AIV events](../flash_mla_aiv.h).
 
-Final QK unit flags protect the K64 score views: two 16-KiB views at N128
-or one at N64. They share one full-tile lease; score export and softmax
-consume the complete tile.
+## PV export and output completion
 
-## Softmax, PV retention and output
+After the first tile, the row softmax VF writes a local rescale predicate
+before the probability VF packs P. A native V2C control pipe merges the two AIV predicates on AIC.
+The C2V reply communicates the shared export decision. AIC can issue the
+initial PV operand loads before waiting for that decision. The four PV FIFO
+slots hold one full conditional export, leaving FIX free to publish the next
+score. Each AIV consumes conditional exports in two pairs of fragments,
+using one alpha load for both fragments in each pair.
 
-The index VF prepares 128 indices per loop iteration, including both halves
-of its interleave result. Pair descriptors encode validity, offsets, strides
-and reversal. Branchless paired MTE2 gathers duplicate the valid token for
-a singleton and select zero bursts for a fully masked pair. Dequantization
-restores token order and masks invalid entries.
+The final update adds the last PV segment and stores O in four 128-column
+fragments. It reads FP32 and packs BF16 in increasing column order, allowing
+both views to share UB storage. The row-state slot can return after the
+update because the normalization VF has packed LSE into separate UB storage.
+At a job boundary, the scheduler queues the successor's initial P transfer
+before the previous final update when available. It stores the previous LSE
+on the next step, after the successor's KV and P transfers for that step.
+The drain also completes the last job's LSE store. Each AIV writes 32
+consecutive FP32 heads at `job * 64 + subblock * 32`, giving contiguous
+`[B,Q,H]` storage.
 
-The row softmax VF produces row state and a uint32 rescale predicate; the
-probability VF produces P and the denominator. When needed, the ordinary
-nonfinal running-output update runs between these VFs and returns its
-incoming-PV credit before P packing finishes. It uses the other alpha parity.
-Score and metadata credits stay held through the probability VF's reads.
+## Diagnostic stamps
 
-A V-to-S event makes the row decision available before P packing completes.
-Native V2C control `TPUSH` publishes the Boolean to a two-slot SSBUF mailbox;
-AIC `TPOP` ORs the two AIV values and C2V `TPUSH` broadcasts the result.
-Forward synchronization uses scalar event 7 in both directions. Each AIV
-consumes the reply before its next request, protecting slot reuse with
-backward synchronization disabled. AIC queues initial PV loads
-before reading the decision. The schedule gathers the next raw
-slices before publication; deferred metadata preparation publishes first.
-Prefill acquires raw/NZ credits separately from L1 insertion ownership.
+[flash_mla_profile.h](../flash_mla_profile.h) defines stage stamps for jobs,
+query loads, dequantization, QK, softmax, PV, global output updates and
+output stores. The `FLASH_MLA_MARK_STAMP_COMPUTE_PIPE` and
+`FLASH_MLA_MARK_STAMP_DATA_PIPE` build definitions enable the respective
+stamps in an NPU build. The simulator requires both definitions to be zero.
+Use stamp-free builds for timing because MTE data stamps add same-pipe
+barriers.
 
-PV accumulates in two L0C fragments across skipped exports. Local M-to-FIX
-event0 captures each nonfinal PV's completion before the next QK submission;
-the FIX wait is queued even when the next export is skipped. On a trigger,
-old-PV FIXP exports precede the next score copy and overlap independent QK
-arithmetic. Per-view credits prevent overwriting those accumulators. A
-last-tile trigger causes both an old-segment export and a final export.
+- `Q_LOAD` parts 0 and 1 follow the lower and upper query-half transfers.
+  A prefetched half can appear before its job-start stamp.
+- `DEQUANT` uses global slice numbers 0–3. QK operand part numbers are
+  `region * 4 + depth_slice`, and PV operand part numbers are
+  `fragment * 2 + region`.
+- Conditional output updates mark parts 0 and 2. Final updates and O stores
+  mark parts 0–3, and part 4 marks LSE completion and output reuse.
 
-Each 256-column PV fragment has two 128-column views at a common 64-row NZ
-pitch. Conditional dual-destination FIXP copies return each view's credit
-after transferring both AIVs, then publish full-fragment PV readiness.
-Final exports span 256 columns and return both view credits together.
-PV unit flags span the logical job: its first MMAD acquires, last MMAD
-publishes and final FIXP releases. Intermediate segment flushes use explicit
-subview credits within the same unit-flag phases.
-
-Nonempty jobs initialize running O in their first consumed PV update, using
-register zero instead of loading the previous contents. A per-job state bit
-selects this specialization for both fragments, including the final update
-when all conditional exports are skipped. The state resets when the output
-stage acquires storage from the preceding job; softmax lookahead does not
-reset it. Empty jobs retain the explicit zero fill.
-
-Intermediate update adds the segment to saved O, then rescales it. The final
-VF adds the final segment, applies the normalization multiplier and casts
-directly to BF16. Each final VF packs 256 columns into running-O storage;
-its 16-KiB DMA uses V-to-MTE3 ID4 or ID5. Packing writes behind reads and the
-first half is disjoint from the second VF's input/output. Stores use a
-2,048-byte UB row pitch and 1,024-byte GM row pitch. Backward output-reuse
-ID4 returns only after both halves and LSE complete. Empty jobs store the
-whole zero output.
-
-For nonempty jobs, the final-fragment V-to-MTE3 ID5 handoff also orders the
-preceding normalization and packed-LSE writes before their stores. Empty
-jobs use a local V-to-MTE3 ID0 fence to order their initialization before
-storing zero O and positive-infinity LSE.
-
-LSE uses 32 contiguous FP32 values per AIV in its reserved UB storage.
-Q1 uses one 128-byte GM copy; longer queries use a four-byte source pitch
-and `queryLength * sizeof(float)` destination pitch. O and LSE share the
-whole-output completion credit.
-
-## Metadata and flag map
-
-Each 3.25-KiB metadata bank holds 256 indices reused as validity flags,
-128 64-bit pair offsets, 128 controls and a valid count per tile. A batch
-covers two N128 or four N64 tiles and stops at cache/job boundaries.
-Startup prepares the current batch, queues the initial gather/dequant/insert
-and prefetches metadata for the next two stream positions. Same-batch parts
-reuse the batch's index DMA/VF results; empty jobs use no metadata. Initial
-loop iterations consume the preissued refill.
-
-Metadata slots rotate 0/1/2 per batch; empty jobs consume none. Partial-batch
-reuse is credit protected. Metadata selection is independent of the
-modulo-3 KV and modulo-2 score/P phases; the shared stream phase wraps at six.
-The first tile consumes batch readiness, and the last tile returns reuse
-after its final softmax mask read. Initialization/drain cover every bank,
-region and operand credit once per physical core; readiness starts empty.
-
-| Local pipe pair / resource | Event IDs |
-| --- | --- |
-| V ↔ MTE2 metadata | 1–3 |
-| V ↔ MTE2 raw gathers | 4–5 |
-| V ↔ MTE2 job row state | 6–7 |
-| V → S metadata descriptors | 1–3 |
-| V → S rescale predicate | 4 |
-| V ↔ MTE3 P source | 1 |
-| V ↔ MTE3 decoded KV sources | 2–3 |
-| V → MTE3 final output halves ready | 4–5 |
-| MTE3 → V whole-output reuse | 4 |
-| M → MTE1 left reuse | 2–3 |
-| MTE1 → M left readiness for PV | 2–3 |
-| MTE1 ↔ M right operands | 4–7 |
-| MTE1 → MTE2 Q reuse / MTE2 → MTE1 Q ready | 6–7 |
-| M → FIX QK slot relay / FIX → M QK slot reuse | 2–3 |
-| FIX → M PV subview reuse | 4–7 |
-| M → FIX final PV fragment relay | 4–5 |
-| M → FIX PV completion fence | 0 |
-
-QK right-ready follows both Q and K extraction on MTE1 and orders both
-operands. Query readiness is consumed at each half's first Q extraction;
-query reuse follows its last extraction. IDs on different pipe pairs are
-independent; forward output readiness and backward output reuse are distinct.
-ID0 is reserved for local fence handoffs. Metadata descriptors and rescale
-predicates share V-to-S, so their ID ranges must remain disjoint even though
-the same metadata IDs also serve V-to-MTE2 ownership.
-
-| Intra-block resource | IDs / direction |
-| --- | --- |
-| KV ready | V → C: region0 0–2, region1 3–5 |
-| KV release | C → V: region0 3–5, region1 0–2 |
-| Score ready / release | C → V / V → C: 6, with one score lease |
-| Decision / acknowledgement | V → C / C → V: 7 |
-| P ready | V → C: 8–9 |
-| PV ready | C → V: 10–11 |
-| PV release | V → C: 12–13 |
-| P release | C → V: 14–15 |
-
-Both AIV endpoints participate. The table lists AIV0's base IDs; AIV1 uses
-the same directional map at ID + 16. N64 uses only KV region0. Reusing a
-number in opposite directions identifies separate tokens: each readiness or
-reuse credit belongs to its direction, endpoint and physical resource.
-
-## Profiling stamps
-
-[flash_mla_profile.h](../flash_mla_profile.h) defines job, query-load,
-dequant, QK, softmax, PV, GU and output stages. Logical ordinals are encoded
-modulo 50; trace order disambiguates wraps. Stamps add same-pipe barriers and
-must be disabled for primary timing comparisons.
-Stamps require an NPU build; simulator builds reject them at compile time
-because they can deadlock the simulator.
-
-- Dequant uses global slice IDs: 0/2 for AIV0 and 1/3 for AIV1 at N128.
-- QK MTE1 part is `region * 4 + depth_slice`; whole-tile Cube/FIX endpoints
-  use part7 at N128 or part3 at N64.
-- `Q_LOAD` stamps follow both query-half transfers. Prequeue can place the
-  stamp before its job-start marker; the encoded job ID identifies ownership.
-- PV MTE1 part is `(column / PV_MMAD_N) * (N / 64) + token_region`, parts
-  0–7 at N128 or 0–3 at N64. Cube/FIXP use parts0/1 for 256-column
-  fragments.
-- Output MTE3 parts0/1 identify nonempty O halves and part2 identifies LSE.
-  Empty jobs use part1 for the whole zero-output store and part2 for LSE.
+Logical ordinals wrap modulo 50. Follow the event order and job markers
+across wraps.
