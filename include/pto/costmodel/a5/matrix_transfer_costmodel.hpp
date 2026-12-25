@@ -201,10 +201,87 @@ inline uint64_t GetA5DTypeBytes(DType dtype)
     }
 }
 
+// 950DT single-core FIX active cycles, including the vector scale setup.
+// Use the TileSim L0C-to-GM setup + transfer form, calibrated on the slope
+// between 256 and 1024 serialized stores. This excludes Acc/Scaling loads.
+// For narrow rows the measured effective width rounds up to a power of two.
+// Above 128 columns, intermediate ND strides have distinct bandwidths.
+inline double A5FpStoreCycles(int64_t rows, int64_t cols, bool dequant)
+{
+    constexpr int64_t kWideCols = 128;
+    constexpr int64_t kFullCols = 256;
+    // VDEQF16 uses a separate calibration on power-of-two strides only.
+    if (dequant) {
+        const double units = static_cast<double>(rows * cols) / 64.0;
+        if (cols == kFullCols) {
+            return 206.156429 + 1.029637 * units;
+        }
+        return units <= 32.0 ? 153.384282 + 2.356058 * units : 183.679206 + 1.063598 * units;
+    }
+    if (cols <= kWideCols || cols == kFullCols) {
+        int64_t width = 16;
+        while (width < cols) {
+            width *= 2;
+        }
+        // Effective units of 128 output bytes. Fit separate startup and
+        // streaming regimes to account for small-transfer overhead.
+        const double units = static_cast<double>(rows * width) / 64.0;
+        if (units <= 32.0) {
+            return 146.717637 + 1.683797 * units;
+        }
+        if (units <= 64.0) {
+            return 190.265749 + 1.138872 * units;
+        }
+        return 185.370944 + 0.997151 * units;
+    }
+    // One bandwidth fit per measured row stride, each spanning 12 or 13
+    // training heights. Only 288-byte rows need a second slope at 64 rows.
+    constexpr int64_t kFirstWideCols = 144;
+    constexpr int64_t kStep = 16;
+    constexpr int64_t kKnee = 64;
+    struct RowCurve {
+        double startup;
+        double cyclesPerRow;
+        double extraAfterKnee;
+    };
+    constexpr RowCurve kCurves[] = {
+        {537.153494, 5.0, 1.996235}, {376.932356, 4.754563, 0.0}, {353.735665, 6.272991, 0.0},
+        {237.024718, 3.878194, 0.0}, {359.653403, 7.108485, 0.0}, {359.306531, 6.123576, 0.0},
+        {344.138760, 7.828851, 0.0},
+    };
+    if (cols < kFirstWideCols || cols >= kFullCols || cols % kStep != 0) {
+        return 0.0;
+    }
+    const auto& curve = kCurves[(cols - kFirstWideCols) / kStep];
+    return curve.startup + rows * curve.cyclesPerRow + std::max<int64_t>(0, rows - kKnee) * curve.extraAfterKnee;
+}
+
 inline bool TryEstimateA5StoreCycles(const CostModelInput& input, uint64_t& cycles)
 {
-    if (input.op != PtoOpcode::TSTORE || input.layout != MemLayout::ND ||
-        input.tile_type != TransferTileType::VecTile) {
+    if (input.op != PtoOpcode::TSTORE || input.layout != MemLayout::ND) {
+        return false;
+    }
+    if (input.a5_op_params == "fp_acc_gm_f16") {
+        constexpr int64_t kMin = 16;
+        constexpr int64_t kMax = 256;
+        constexpr int64_t kAlignment = 16;
+        constexpr int64_t kHalfBlock = 8;
+        const auto rows = input.valid_rows;
+        const bool dequant = input.dtype == DType::Int32;
+        if (input.tile_type != TransferTileType::AccTile || (!dequant && input.dtype != DType::Float) ||
+            input.rows < kMin || input.rows > kMax || input.cols < kMin || input.cols > kMax ||
+            input.rows % kAlignment != 0 || input.cols % kAlignment != 0 || input.valid_cols != input.cols ||
+            rows < kMin || (dequant && (input.cols & (input.cols - 1)) != 0)) {
+            return false;
+        }
+        const bool partialWidth = dequant ? input.cols == kMax : (input.cols >= 144 && input.cols <= 176);
+        if (rows != input.rows && !(partialWidth && rows == input.rows - kHalfBlock)) {
+            return false;
+        }
+        cycles = RoundA5MatrixTransferCycles(A5FpStoreCycles(rows, input.cols, dequant));
+        return true;
+    }
+    if (input.tile_type != TransferTileType::VecTile || input.a5_op_params == "unsupported_fp_store") {
         return false;
     }
     const int64_t elementCount = input.data_size > 0 ? input.data_size : input.rows * input.cols;

@@ -53,7 +53,7 @@ inline bool IsDenseMoveVfGeometry(
     // at short row counts. Do not extrapolate their Cartesian product.
     constexpr int64_t kMoveMaxBytes = 128 * 1024;
     constexpr int64_t kMoveMaxRows = 4092;
-    constexpr int64_t kMoveMultiRepeatMaxRows = 48;
+    constexpr int64_t kMoveMultiRepeatMaxRows = 128;
     constexpr int64_t kMoveMaxRowRepeats = 4;
     constexpr int64_t kMoveAlignmentBytes = 32;
     constexpr int64_t kMoveTailPartitions = 4;

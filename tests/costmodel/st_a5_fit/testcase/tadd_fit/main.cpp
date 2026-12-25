@@ -116,4 +116,10 @@ TEST(A5TAddFit, Fp32Default2DNoPostUpdateTail)
     runTAdd<float, 20, 1312, 20, 1217, 869.0, 0.9804>();
 }
 
-TEST(A5TAddFit, Fp16UsesDedicatedCurve) { runTAdd<half, 1, 1024, 45.0, 0.9500>(); }
+TEST(A5TAddFit, Fp16UsesDedicatedCurve)
+{
+    runTAdd<half, 1, 256, 39.0, 0.9500>();
+    runTAdd<half, 1, 1024, 45.0, 0.9500>();
+    runTAdd<half, 1, 1280, 47.0, 0.9500>();
+    runTAdd<half, 1, 4096, 84.0, 0.9500>();
+}

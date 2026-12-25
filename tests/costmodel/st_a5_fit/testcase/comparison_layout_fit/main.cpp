@@ -1041,7 +1041,7 @@ TEST(A5ComparisonLayoutFit, TwoDimensionalPathCompatibility)
         {PtoOpcode::TMOV, "TMOV/2D", DType::Half, 16, 256, 130.0},
         {PtoOpcode::TPARTMUL, "TPARTMUL/2D", DType::Half, 16, 256, 130.0},
         {PtoOpcode::TPRELU, "TPRELU/2D", DType::Half, 16, 256, 130.0},
-        {PtoOpcode::TROWARGMAX, "TROWARGMAX/2D", DType::Float, 64, 64, 547.0},
+        {PtoOpcode::TROWARGMAX, "TROWARGMAX/2D", DType::Float, 64, 64, 906.0},
         {PtoOpcode::TTRI, "TTRI/2D", DType::Half, 16, 256, 293.0},
     };
     constexpr double kRequiredPrecision = 0.95;
@@ -1116,7 +1116,7 @@ TEST(A5ComparisonLayoutFit, LongSingleRowIndexAndColumnArgPaths)
     pto::test::ExpectA5CycleNear("TGATHER/index_b32/row1", gatherInput, 1032.2, kRequiredPrecision);
 
     for (const auto op : {PtoOpcode::TCOLARGMAX, PtoOpcode::TCOLARGMIN}) {
-        const CostModelInput colArgInput{
+        CostModelInput colArgInput{
             .op = op,
             .dtype = DType::Int32,
             .rows = 1,
@@ -1126,7 +1126,13 @@ TEST(A5ComparisonLayoutFit, LongSingleRowIndexAndColumnArgPaths)
             .valid_cols = 21824,
             .a5_shape_path = A5ShapePathHint::Path1D,
         };
-        pto::test::ExpectA5CycleNear("TCOLARG/row1", colArgInput, 1723.0, kRequiredPrecision);
+        pto::test::ExpectA5CycleNear("TCOLARG/row1", colArgInput, 1724.0, kRequiredPrecision);
+        colArgInput.cols = 256;
+        colArgInput.valid_cols = 256;
+        pto::test::ExpectA5CycleNear("TCOLARG/row1/256", colArgInput, 39.0, kRequiredPrecision);
+        colArgInput.cols = 512;
+        colArgInput.valid_cols = 512;
+        pto::test::ExpectA5CycleNear("TCOLARG/row1/512", colArgInput, 59.0, kRequiredPrecision);
     }
 }
 
@@ -1327,25 +1333,29 @@ TEST(A5ValidatedProfiles, IdentifiableCrossValidatedHardwareProfiles)
         double cycles;
     };
     constexpr Profile profiles[] = {
-        {PtoOpcode::TCMP, DType::BFloat16, 1, 128, 37.0}, {PtoOpcode::TCMP, DType::BFloat16, 1, 224, 38.0},
-        {PtoOpcode::TCMP, DType::BFloat16, 1, 32, 37.0},  {PtoOpcode::TTRI, DType::Float, 16, 128, 293.0},
-        {PtoOpcode::TTRI, DType::Float, 16, 16, 261.0},   {PtoOpcode::TTRI, DType::Float, 16, 256, 341.0},
-        {PtoOpcode::TTRI, DType::Float, 16, 64, 261.0},   {PtoOpcode::TTRI, DType::Float, 1, 128, 39.0},
-        {PtoOpcode::TTRI, DType::Float, 1, 256, 41.0},    {PtoOpcode::TTRI, DType::Float, 1, 8, 37.0},
-        {PtoOpcode::TTRI, DType::Float, 256, 8, 3861.0},  {PtoOpcode::TTRI, DType::Float, 32, 32, 501.0},
-        {PtoOpcode::TTRI, DType::Float, 4, 128, 89.0},    {PtoOpcode::TTRI, DType::Float, 4, 256, 101.0},
-        {PtoOpcode::TTRI, DType::Float, 64, 128, 1109.0}, {PtoOpcode::TTRI, DType::Float, 64, 64, 981.0},
-        {PtoOpcode::TTRI, DType::Float, 7, 96, 140.0},    {PtoOpcode::TTRI, DType::Int32, 16, 128, 293.0},
-        {PtoOpcode::TTRI, DType::Int32, 16, 16, 261.0},   {PtoOpcode::TTRI, DType::Int32, 16, 256, 341.0},
-        {PtoOpcode::TTRI, DType::Int32, 1, 128, 39.0},    {PtoOpcode::TTRI, DType::Int32, 1, 256, 41.0},
-        {PtoOpcode::TTRI, DType::Int32, 1, 8, 37.0},      {PtoOpcode::TTRI, DType::Int32, 256, 8, 3861.0},
-        {PtoOpcode::TTRI, DType::Int32, 4, 128, 89.0},    {PtoOpcode::TTRI, DType::Int32, 4, 256, 101.0},
-        {PtoOpcode::TTRI, DType::Int32, 64, 64, 981.0},   {PtoOpcode::TTRI, DType::Int32, 7, 96, 140.0},
-        {PtoOpcode::TMOV, DType::Float, 16, 128, 130.0},  {PtoOpcode::TMOV, DType::Float, 16, 16, 114.0},
-        {PtoOpcode::TMOV, DType::Float, 16, 256, 146.0},  {PtoOpcode::TMOV, DType::Float, 16, 64, 114.0},
-        {PtoOpcode::TMOV, DType::Float, 32, 32, 210.0},   {PtoOpcode::TMOV, DType::Float, 4, 128, 46.0},
-        {PtoOpcode::TMOV, DType::Float, 4, 256, 50.0},    {PtoOpcode::TMOV, DType::Float, 64, 128, 466.0},
-        {PtoOpcode::TMOV, DType::Float, 64, 64, 402.0},   {PtoOpcode::TMOV, DType::Float, 7, 96, 67.0},
+        {PtoOpcode::TCMP, DType::BFloat16, 1, 128, 37.0},  {PtoOpcode::TCMP, DType::BFloat16, 1, 224, 38.0},
+        {PtoOpcode::TCMP, DType::BFloat16, 1, 32, 37.0},   {PtoOpcode::TTRI, DType::Float, 16, 128, 293.0},
+        {PtoOpcode::TTRI, DType::Float, 16, 16, 261.0},    {PtoOpcode::TTRI, DType::Float, 16, 256, 341.0},
+        {PtoOpcode::TTRI, DType::Float, 16, 64, 261.0},    {PtoOpcode::TTRI, DType::Float, 1, 128, 39.0},
+        {PtoOpcode::TTRI, DType::Float, 1, 256, 41.0},     {PtoOpcode::TTRI, DType::Float, 1, 8, 37.0},
+        {PtoOpcode::TTRI, DType::Float, 256, 8, 3861.0},   {PtoOpcode::TTRI, DType::Float, 32, 32, 501.0},
+        {PtoOpcode::TTRI, DType::Float, 4, 128, 89.0},     {PtoOpcode::TTRI, DType::Float, 4, 256, 101.0},
+        {PtoOpcode::TTRI, DType::Float, 64, 128, 1109.0},  {PtoOpcode::TTRI, DType::Float, 64, 64, 981.0},
+        {PtoOpcode::TTRI, DType::Float, 7, 96, 140.0},     {PtoOpcode::TTRI, DType::Int32, 16, 128, 293.0},
+        {PtoOpcode::TTRI, DType::Int32, 16, 16, 261.0},    {PtoOpcode::TTRI, DType::Int32, 16, 256, 341.0},
+        {PtoOpcode::TTRI, DType::Int32, 1, 128, 39.0},     {PtoOpcode::TTRI, DType::Int32, 1, 256, 41.0},
+        {PtoOpcode::TTRI, DType::Int32, 1, 8, 37.0},       {PtoOpcode::TTRI, DType::Int32, 256, 8, 3861.0},
+        {PtoOpcode::TTRI, DType::Int32, 4, 128, 89.0},     {PtoOpcode::TTRI, DType::Int32, 4, 256, 101.0},
+        {PtoOpcode::TTRI, DType::Int32, 64, 64, 981.0},    {PtoOpcode::TTRI, DType::Int32, 7, 96, 140.0},
+        {PtoOpcode::TTRI, DType::Half, 1, 352, 39.0},      {PtoOpcode::TTRI, DType::Half, 1, 130944, 2081.0},
+        {PtoOpcode::TTRI, DType::Half, 362, 352, 6537.0},  {PtoOpcode::TTRI, DType::Half, 4095, 16, 61446.0},
+        {PtoOpcode::TTRI, DType::Float, 1, 65472, 2078.0}, {PtoOpcode::TTRI, DType::Float, 4095, 8, 61448.0},
+        {PtoOpcode::TTRI, DType::Int32, 1, 65472, 2078.0}, {PtoOpcode::TTRI, DType::Int32, 4095, 8, 61448.0},
+        {PtoOpcode::TMOV, DType::Float, 16, 128, 130.0},   {PtoOpcode::TMOV, DType::Float, 16, 16, 114.0},
+        {PtoOpcode::TMOV, DType::Float, 16, 256, 146.0},   {PtoOpcode::TMOV, DType::Float, 16, 64, 114.0},
+        {PtoOpcode::TMOV, DType::Float, 32, 32, 210.0},    {PtoOpcode::TMOV, DType::Float, 4, 128, 46.0},
+        {PtoOpcode::TMOV, DType::Float, 4, 256, 50.0},     {PtoOpcode::TMOV, DType::Float, 64, 128, 466.0},
+        {PtoOpcode::TMOV, DType::Float, 64, 64, 402.0},    {PtoOpcode::TMOV, DType::Float, 7, 96, 67.0},
     };
     for (const auto& profile : profiles) {
         CostModelInput input{};
@@ -2270,6 +2280,9 @@ TEST(A5ComparisonLayoutFit, DenseMoveAndIdentityScatterHardwareProfiles)
         {DType::Uint32, 48, 64, 306.1},
         {DType::Uint32, 48, 128, 354.1},
         {DType::Uint32, 48, 256, 402.1},
+        {DType::Float, 64, 128, 466.0},
+        {DType::Float, 64, 256, 530.0},
+        {DType::Float, 128, 128, 914.0},
     };
     for (const auto& p : profiles) {
         CostModelInput input{};

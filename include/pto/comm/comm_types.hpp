@@ -221,6 +221,9 @@ struct AsyncEvent {
     uint16_t urmaJettyBase{0};
     uint16_t urmaJettyCount{0};
     bool postFailed{false};
+#if defined(__COSTMODEL)
+    bool costmodelSimulated{false};
+#endif
     uint8_t urmaActiveSlotMask{0};
     // Private-JFC completion-record ranges include every CQE in (begin, target], including sequence wrap.
     uint32_t urmaBeginCqePerJetty[urma::kUrmaMaxJettiesPerCore]{};

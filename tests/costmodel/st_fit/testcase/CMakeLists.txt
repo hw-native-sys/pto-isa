@@ -37,6 +37,7 @@ set(ALL_TESTCASES
     tadds_fit
     tmatmul_fit
     texp_fit
+    a2a3_generalized_fit
 )
 
 foreach(TESTCASE ${ALL_TESTCASES})

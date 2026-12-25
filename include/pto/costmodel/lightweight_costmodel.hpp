@@ -23,6 +23,7 @@ See LICENSE in the root of the software repository for the full text of the Lice
 #include <pto/costmodel/a2a3/formula_costmodel/formula_backend_transfer.hpp>
 #include <pto/costmodel/a2a3/formula_costmodel/formula_backend_compute.hpp>
 #include <pto/costmodel/arch_config.hpp>
+#include <pto/costmodel/a2a3/generalized_costmodel.hpp>
 
 namespace pto::mocker::lightweight {
 
@@ -457,6 +458,15 @@ inline bool EstimateCycles(
     result.assumed_input_profile = DefaultInputProfile::None;
     if (input.arch == CostModelArch::A5) {
         return TryEstimateA5Cycles(input, predict_config, result);
+    }
+    uint64_t a2a3_cycles = 0;
+    if (a2a3_fit::TryEstimateGeneralizedMappedCycles(input, a2a3_cycles)) {
+        result.cycles = static_cast<double>(a2a3_cycles);
+        result.latency_us = evaluator::CyclesToUs(a2a3_cycles, predict_config.frequency_mhz);
+        if (input.default_input.present) {
+            result.assumed_input_profile = input.default_input.profile;
+        }
+        return true;
     }
     if (input.op == PtoOpcode::TLOAD || input.op == PtoOpcode::TSTORE || input.op == PtoOpcode::TMOV) {
         return TryEstimateTransferCycles(input, predict_config, result);

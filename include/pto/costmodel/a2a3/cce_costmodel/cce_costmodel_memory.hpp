@@ -11,7 +11,11 @@ See LICENSE in the root of the software repository for the full text of the Lice
 
 #include <pto/costmodel/a2a3/cce_costmodel/cce_costmodel_core.hpp>
 
-inline void set_l3d_rpt(auto rptConfig) { ::pto::mocker::RecordCceCall("set_l3d_rpt", 0, rptConfig); }
+inline void set_l3d_rpt(auto rptConfig)
+{
+    const uint64_t cycles = EstimateConstCycles();
+    ::pto::mocker::RecordCceCall("set_l3d_rpt", cycles, rptConfig);
+}
 
 inline void copy_cbuf_to_bt(
     auto dst, auto src, auto convControl, auto nBurst, auto lenBurst, auto srcStride, auto dstStride)

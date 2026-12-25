@@ -71,7 +71,12 @@ void CheckIndexedPublic()
         else
             TGATHERB(dst, src, index);
     };
+    const size_t traceBefore = mocker::GetTrace().executed_pto.size();
     call();
+    const auto& executed = mocker::GetTrace().executed_pto;
+    ASSERT_EQ(executed.size(), traceBefore + 1);
+    EXPECT_EQ(executed.back().name, Kind == 1 ? "TGATHER" : Kind == 2 ? "TSCATTER" : "TGATHERB");
+    EXPECT_EQ(executed.back().total_cycles, expected.cycles);
     EXPECT_EQ(mocker::GetLastPtoInstrCycles(), expected.cycles);
     EXPECT_EQ(ctx.last_assumed_input_profile, profile);
     ctx.assume_default_inputs = false;
@@ -225,6 +230,33 @@ TEST(A5DefaultInputs, ProvisionalLoadKnownAccuracyGapIsNotAnAccuracyPass)
     input.dtype = DType::Half;
     input.default_input.profile = DefaultInputProfile::ZeroIndex;
     EXPECT_FALSE(EstimateCycles(input, result));
+}
+
+TEST(A5DefaultInputs, WideIntegerScatterCompilesAndRejectsWithoutHalfFallback)
+{
+    constexpr int kRows = 16;
+    constexpr int kCols = 8;
+    using D = Tile<TileType::Vec, int64_t, kRows, kCols, BLayout::RowMajor, -1, -1>;
+    using I = Tile<TileType::Vec, uint32_t, kRows, kCols, BLayout::RowMajor, -1, -1>;
+    D dst(kRows, kCols);
+    D src(kRows, kCols);
+    I idx(kRows, kCols);
+    TASSIGN(idx, 0);
+    TASSIGN(src, 512);
+    TASSIGN(dst, 1536);
+    auto& ctx = perf_sim::GetCostModelCtx();
+    const auto saved = ctx;
+    ctx.npu_arch = perf_sim::kAscend950Arch;
+    ctx.assume_default_inputs = true;
+    const size_t traceBefore = mocker::GetTrace().executed_pto.size();
+    TSCATTER(dst, src, idx);
+    const auto& executed = mocker::GetTrace().executed_pto;
+    ASSERT_EQ(executed.size(), traceBefore + 1);
+    EXPECT_EQ(executed.back().name, "TSCATTER");
+    EXPECT_EQ(executed.back().total_cycles, 0U);
+    EXPECT_EQ(mocker::GetLastPtoInstrCycles(), 0U);
+    EXPECT_EQ(ctx.last_assumed_input_profile, DefaultInputProfile::None);
+    ctx = saved;
 }
 
 } // namespace

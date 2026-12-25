@@ -214,7 +214,11 @@ inline void ApplyLightweightGeometry(
     using namespace ::pto::mocker::lightweight;
     // A5 vector paths use physical strides to select their implementation.
     // Legacy formulas and matrix M/N dimensions describe valid work instead.
-    const bool usePhysicalShape = input.arch == CostModelArch::A5 && !a5::IsMatrixOpcode(input.op);
+    const bool isGatherCompareA2A3 =
+        input.arch == CostModelArch::A2A3 && input.op == PtoOpcode::TGATHER &&
+        (options.a5_op_params == "gather_uniform_eq" || options.a5_op_params == "gather_uniform_gt");
+    const bool usePhysicalShape =
+        (input.arch == CostModelArch::A5 && !a5::IsMatrixOpcode(input.op)) || isGatherCompareA2A3;
     input.rows = usePhysicalShape && options.physical_rows > 0 ? options.physical_rows : rows;
     input.cols = usePhysicalShape && options.physical_cols > 0 ? options.physical_cols : cols;
     input.valid_rows = options.valid_rows > 0 ? options.valid_rows : rows;
@@ -260,13 +264,41 @@ inline uint64_t EstimateLightweightCycles(
 {
     using namespace ::pto::mocker::lightweight;
     PtoOpcode pto_op;
-    if (!TryMapOpcode(opcode, pto_op))
-        return 0;
+    const uint32_t npu_arch = GetCostModelCtx().npu_arch;
+    const CostModelArch arch =
+        (npu_arch == kAscend950Arch || npu_arch == kAscend950UrmaArch) ? CostModelArch::A5 : CostModelArch::A2A3;
+    if (!TryMapOpcode(opcode, pto_op)) {
+        auto defaultInput = options.default_input;
+        defaultInput.enabled = GetCostModelCtx().assume_default_inputs;
+        DefaultInputProfile profile = DefaultInputProfile::None;
+        uint64_t cyc = 0;
+        if (arch == CostModelArch::A2A3) {
+            cyc = ::pto::mocker::a2a3_fit::EstimateUnmappedIssue(
+                opcode, rows, cols, src_dtype, dst_dtype, inner_dimension, defaultInput, options.a5_op_params, profile);
+        } else if (arch == CostModelArch::A5) {
+            cyc = ::pto::mocker::lightweight::a5::EstimateA5UnmappedIssue(
+                opcode, rows, cols, src_dtype, dst_dtype, inner_dimension, defaultInput, options.a5_op_params, profile);
+        }
+        GetCostModelCtx().last_assumed_input_profile = profile;
+        return cyc;
+    }
     CostModelInput input{};
     input.op = pto_op;
-    const uint32_t npu_arch = GetCostModelCtx().npu_arch;
-    input.arch =
-        (npu_arch == kAscend950Arch || npu_arch == kAscend950UrmaArch) ? CostModelArch::A5 : CostModelArch::A2A3;
+    input.arch = arch;
+    const auto isWideInt = [](std::string_view dtype) { return dtype == "int64" || dtype == "uint64"; };
+    const bool allowWideIntOnA5 =
+        pto_op == PtoOpcode::SET_QUANT_VECTOR ||
+        (pto_op == PtoOpcode::TPREFETCH && options.a5_op_params == "nd_warm_b64") ||
+        ((pto_op == PtoOpcode::TLOAD || pto_op == PtoOpcode::TSTORE) &&
+         (options.a5_op_params == "dn_warm_b64" || options.a5_op_params == "nd_warm_load_b64" ||
+          options.a5_op_params == "nd_l2drop_load_b64" || options.a5_op_params == "nd_warm_store_b64" ||
+          options.a5_op_params == "nd_l2clean_store_b64"));
+    if (input.arch == CostModelArch::A5 && !allowWideIntOnA5 && (isWideInt(src_dtype) || isWideInt(dst_dtype))) {
+        // The lightweight DType enum has no 64-bit integer entry; reject wide
+        // integer operands explicitly instead of falling back to DType::Half.
+        GetCostModelCtx().last_assumed_input_profile = DefaultInputProfile::None;
+        return 0;
+    }
     input.dtype = MapDType(src_dtype);
     input.dtype2 = options.has_dtype2 ? options.dtype2 : input.dtype;
     input.has_dtype2 = options.has_dtype2;
@@ -336,6 +368,9 @@ inline uint64_t EstimateInstrCycles(
     const auto arch = GetCostModelCtx().npu_arch;
     if (arch == kAscend950Arch || arch == kAscend950UrmaArch) {
         // An unsupported A5 fit key must not silently become a generic estimate.
+        return cycles;
+    }
+    if (::pto::mocker::a2a3_fit::IsExplicitZeroOp(opcode, options.a5_op_params)) {
         return cycles;
     }
     return cycles > 0 ? cycles : FallbackCycles(opcode, rows, cols);

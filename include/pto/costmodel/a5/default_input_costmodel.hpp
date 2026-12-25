@@ -12,6 +12,8 @@ See LICENSE in the root of the software repository for the full text of the Lice
 #include <array>
 #include <string>
 
+#include <pto/costmodel/a5/generalized_costmodel.hpp>
+
 namespace pto::mocker::lightweight::a5 {
 
 inline constexpr uint64_t kDefaultUbCapacityBytes = 262144;
@@ -58,7 +60,7 @@ inline bool ValidDefaultLoadGeometry(const CostModelInput& input)
     // state are unmeasured possible contributors, not proven root causes.
     // This is a warm same-address MTE2 increment, excluding cold/streaming
     // and end-to-end latency. No card-specific or per-case constants.
-    return g.profile == DefaultInputProfile::WarmSameAddressApproximate &&
+    return input.a5_op_params.empty() && g.profile == DefaultInputProfile::WarmSameAddressApproximate &&
            (input.dtype == DType::Half || input.dtype == DType::Float || input.dtype == DType::Int32) &&
            d.rows == kCalibratedTileSide && d.cols == kCalibratedTileSide && d.address == 0 &&
            s.rows == kCalibratedTileSide && s.cols == kCalibratedTileSide && s.valid_rows == kCalibratedTileSide &&
@@ -234,6 +236,10 @@ inline double EvaluateDefaultInputModel(
 
 inline bool TryEstimateA5DefaultInputCycles(const CostModelInput& input, uint64_t& cycles)
 {
+    if (TryEstimateA5WarmPrefetchCycles(input, cycles) || TryEstimateA5WarmColumnTransfer(input, cycles) ||
+        TryEstimateA5WarmNdTransfer(input, cycles)) {
+        return true;
+    }
     uint64_t bytes = 0, indexBytes = 0;
     if (!ValidDefaultInputGeometry(input, bytes, indexBytes))
         return false;

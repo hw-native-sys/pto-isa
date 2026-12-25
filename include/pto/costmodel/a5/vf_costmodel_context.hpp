@@ -119,6 +119,29 @@ inline void ResolveCastVfOpParams(const CostModelInput& input, VfCurveContext& c
     }
 }
 
+inline bool TryResolveSort32VfOpParams(VfCurveContext& context)
+{
+    const bool aligned = context.valid_cols_i % static_cast<int64_t>(kSort32ElementsPerRepeat) == 0;
+    if (context.op_params == "no_tmp") {
+        // The 3-arg TSORT32 overload requires validCol % 32 == 0.
+        if (!aligned) {
+            return false;
+        }
+        context.op_params = {};
+        return true;
+    }
+    if (context.op_params == "with_tmp") {
+        if (!aligned) {
+            context.op_params = "with_tmp_tail";
+        }
+        return true;
+    }
+    if (context.op_params.empty() && context.valid_cols_i < static_cast<int64_t>(kSort32ElementsPerRepeat)) {
+        context.op_params = "no_tmp_subrepeat";
+    }
+    return true;
+}
+
 inline bool TryResolveVfOpParams(const CostModelInput& input, VfCurveContext& context)
 {
     if ((input.op == PtoOpcode::TGATHER || input.op == PtoOpcode::TSCATTER) && input.has_mask_pattern) {
@@ -131,16 +154,15 @@ inline bool TryResolveVfOpParams(const CostModelInput& input, VfCurveContext& co
         context.op_params = PatternOpParams(input.mask_pattern, columnAxis);
         return !context.op_params.empty();
     }
+    if (input.op == PtoOpcode::TSORT32) {
+        return TryResolveSort32VfOpParams(context) && !context.dst_dtype.empty();
+    }
     if (input.op == PtoOpcode::TCVT || input.op == PtoOpcode::TDEQUANT) {
         ResolveCastVfOpParams(input, context);
     } else if (
         (input.op == PtoOpcode::TGATHER || input.op == PtoOpcode::TSCATTER) && input.has_dtype2 &&
         context.op_params.empty()) {
         context.op_params = IndexOpParams(input.dtype2);
-    } else if (
-        input.op == PtoOpcode::TSORT32 && context.valid_cols_i < static_cast<int64_t>(kSort32ElementsPerRepeat) &&
-        context.op_params.empty()) {
-        context.op_params = "no_tmp_subrepeat";
     } else if (context.op_params.empty()) {
         context.op_params = DefaultOpParams(input.op);
     }
@@ -233,6 +255,11 @@ inline void ResolveSingleRowVfOpParams(const CostModelInput& input, uint64_t out
         } else if (
             (input.op == PtoOpcode::TCOLARGMAX || input.op == PtoOpcode::TCOLARGMIN) &&
             (context.src_dtype == "fp32" || context.src_dtype == "int32")) {
+            context.op_params = "row1";
+        } else if (
+            (input.op == PtoOpcode::TPARTADD || input.op == PtoOpcode::TPARTMAX || input.op == PtoOpcode::TPARTMIN) &&
+            (context.src_dtype == "fp32" || context.src_dtype == "int32" || context.src_dtype == "int16") &&
+            context.op_params.empty()) {
             context.op_params = "row1";
         }
     }

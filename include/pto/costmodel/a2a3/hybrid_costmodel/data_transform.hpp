@@ -10,6 +10,7 @@ See LICENSE in the root of the software repository for the full text of the Lice
 #ifndef PTO_MOCKER_A2A3_HYBRID_DATA_TRANSFORM_H_
 #define PTO_MOCKER_A2A3_HYBRID_DATA_TRANSFORM_H_
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <string_view>
@@ -264,6 +265,42 @@ inline CycleEstimate EstimateRowExpandMulMinMaxTargetPipe(const PtoCycleContext&
     return ProjectRowExpandMulMinMax(ctx, isMul, nativeWidth);
 }
 
+struct RowExpandExpDifParam {
+    uint64_t maxCols;
+    uint64_t slopeX10000; // Cycles per row, in 1/10000 cycle units.
+    uint64_t biasX10000;
+};
+
+// Sub-repeat column buckets for the ColMajor/tmp vbrcb path (cols < nativeWidth
+// for fp32 or cols <= 64 for fp16).  Full/multi-repeat widths scale linearly
+// with CeilDiv(cols, nativeWidth) to avoid power-of-two bucket jumps on
+// intermediate column counts such as 136..192.
+inline constexpr std::array<RowExpandExpDifParam, 2> kFp32RowExpandExpDifSubRepeatParams = {{
+    {16, 13500, 448500},
+    {32, 27000, 255000},
+}};
+inline constexpr std::array<RowExpandExpDifParam, 3> kFp16RowExpandExpDifSubRepeatParams = {{
+    {16, 22071, 436857},
+    {32, 27600, 184800},
+    {64, 33125, 349000},
+}};
+
+inline constexpr uint64_t kRowExpandExpDifScaleX10000 = 10000;
+inline constexpr uint64_t kRowExpandExpDifRoundOffsetX10000 = 5000;
+// TRowExpandBinaryInstr lowers validRow < 256 with a single vbrcb (2 barriers
+// total including the sub -> exp barrier).  validRow >= 256 switches to
+// TRowExpandBinaryNormMode (240-row chunks, vbrcb >= 2, pipe_barrier >= 4) and
+// intentionally falls back to the raw stub.
+inline constexpr uint64_t kRowExpandExpDifMaxCalibratedRows = 255;
+inline constexpr uint64_t kRowExpandExpDifMaxCalibratedCols = 256;
+inline constexpr uint64_t kRowExpandExpDifBrcbBarriers = 2;
+inline constexpr uint64_t kRowExpandExpDifFp32RepeatSlopeX10000 = 40625;
+inline constexpr uint64_t kRowExpandExpDifFp32RepeatBaseBiasX10000 = 289000;
+inline constexpr uint64_t kRowExpandExpDifFp32RepeatBiasStepX10000 = 23667;
+inline constexpr uint64_t kRowExpandExpDifFp16RepeatSlopeX10000 = 56547;
+inline constexpr uint64_t kRowExpandExpDifFp16RepeatBaseBiasX10000 = 280000;
+inline constexpr uint64_t kRowExpandExpDifFp16RepeatBiasStepX10000 = 88500;
+
 inline bool TryProjectRowExpandSubCycles(const PtoCycleContext& ctx, uint64_t nativeWidth, uint64_t& cycles)
 {
     constexpr uint64_t kFullWidthNumerator = 13;
@@ -293,15 +330,16 @@ inline bool TryProjectRowExpandSubCycles(const PtoCycleContext& ctx, uint64_t na
     return true;
 }
 
-inline CycleEstimate EstimateRowExpandExpDifTargetPipe(const PtoCycleContext& ctx)
+// RowMajor 32B-broadcast src1 path: no vbrcb, single explicit sub -> exp
+// pipe_barrier.  Preserve native VEXP and the barrier; replace only VSUB.
+inline CycleEstimate EstimateRowExpandExpDif32BTargetPipe(const PtoCycleContext& ctx)
 {
     constexpr uint64_t kFp16ElementsPerRepeat = 128;
     constexpr uint64_t kFp32ElementsPerRepeat = 64;
     constexpr uint64_t kTinyFp16Rows = 16;
     constexpr uint64_t kFp16BlockElements = 32;
-    if (ctx.opcode != "TROWEXPANDEXPDIF" || ctx.trace == nullptr || ctx.rows <= 0 || ctx.cols <= 0 ||
-        (ctx.src_dtype != "fp16" && ctx.src_dtype != "fp32") || CountCceCalls(*ctx.trace, "vsub") != 1 ||
-        CountCceCalls(*ctx.trace, "vexp") != 1 || CountCceCalls(*ctx.trace, "pipe_barrier") != 1) {
+    if (CountCceCalls(*ctx.trace, "vsub") != 1 || CountCceCalls(*ctx.trace, "vexp") != 1 ||
+        CountCceCalls(*ctx.trace, "pipe_barrier") != 1) {
         return {};
     }
     const uint64_t rows = static_cast<uint64_t>(ctx.rows);
@@ -317,15 +355,74 @@ inline CycleEstimate EstimateRowExpandExpDifTargetPipe(const PtoCycleContext& ct
             break;
         }
     }
-    if (nativeSubCycles == 0 || ctx.stub_cycles <= nativeSubCycles) {
+    uint64_t projectedSubCycles = 0;
+    if (nativeSubCycles == 0 || ctx.stub_cycles <= nativeSubCycles ||
+        !TryProjectRowExpandSubCycles(ctx, nativeWidth, projectedSubCycles)) {
         return {};
     }
-    uint64_t projectedSubCycles;
-    if (!TryProjectRowExpandSubCycles(ctx, nativeWidth, projectedSubCycles)) {
-        return {};
-    }
-    // Preserve native VEXP and the explicit barrier; replace only the VSUB projection.
     return {ctx.stub_cycles - nativeSubCycles + projectedSubCycles, ModelKind::PTO_COMPOSITE_ANALYTIC};
+}
+
+inline RowExpandExpDifParam ResolveRowExpandExpDifBrcbParam(std::string_view srcDtype, uint64_t cols)
+{
+    constexpr uint64_t kFp16ElementsPerRepeat = 128;
+    constexpr uint64_t kFp32ElementsPerRepeat = 64;
+    if (srcDtype == "fp32") {
+        for (const auto& param : kFp32RowExpandExpDifSubRepeatParams) {
+            if (cols <= param.maxCols) {
+                return param;
+            }
+        }
+        const uint64_t repeats = (cols + kFp32ElementsPerRepeat - 1) / kFp32ElementsPerRepeat;
+        const uint64_t bias =
+            kRowExpandExpDifFp32RepeatBaseBiasX10000 - (repeats - 1) * kRowExpandExpDifFp32RepeatBiasStepX10000;
+        return {cols, kRowExpandExpDifFp32RepeatSlopeX10000 * repeats, bias};
+    }
+    for (const auto& param : kFp16RowExpandExpDifSubRepeatParams) {
+        if (cols <= param.maxCols) {
+            return param;
+        }
+    }
+    const uint64_t repeats = (cols + kFp16ElementsPerRepeat - 1) / kFp16ElementsPerRepeat;
+    const uint64_t bias =
+        kRowExpandExpDifFp16RepeatBaseBiasX10000 + (repeats - 1) * kRowExpandExpDifFp16RepeatBiasStepX10000;
+    return {cols, kRowExpandExpDifFp16RepeatSlopeX10000 * repeats, bias};
+}
+
+// ColMajor / explicit-tmp path: vbrcb -> pipe_barrier -> vsub(s) ->
+// pipe_barrier -> vexp(s).  Two-row shapes can split vexp into two calls.
+inline CycleEstimate EstimateRowExpandExpDifBrcbTargetPipe(const PtoCycleContext& ctx)
+{
+    if (CountCceCalls(*ctx.trace, "vsub") == 0 || CountCceCalls(*ctx.trace, "vexp") == 0 ||
+        CountCceCalls(*ctx.trace, "pipe_barrier") != kRowExpandExpDifBrcbBarriers) {
+        return {};
+    }
+    const uint64_t rows = static_cast<uint64_t>(ctx.rows);
+    const uint64_t cols = static_cast<uint64_t>(ctx.cols);
+    if (rows > kRowExpandExpDifMaxCalibratedRows || cols > kRowExpandExpDifMaxCalibratedCols) {
+        return {};
+    }
+    const auto param = ResolveRowExpandExpDifBrcbParam(ctx.src_dtype, cols);
+    const uint64_t cycles =
+        (param.slopeX10000 * rows + param.biasX10000 + kRowExpandExpDifRoundOffsetX10000) / kRowExpandExpDifScaleX10000;
+    return {cycles, ModelKind::PTO_COMPOSITE_ANALYTIC};
+}
+
+inline CycleEstimate EstimateRowExpandExpDifTargetPipe(const PtoCycleContext& ctx)
+{
+    if (ctx.opcode != "TROWEXPANDEXPDIF" || ctx.trace == nullptr || ctx.rows <= 0 || ctx.cols <= 0 ||
+        (ctx.src_dtype != "fp16" && ctx.src_dtype != "fp32") ||
+        (!ctx.dst_dtype.empty() && ctx.dst_dtype != ctx.src_dtype)) {
+        return {};
+    }
+    const uint64_t brcbCalls = CountCceCalls(*ctx.trace, "vbrcb");
+    if (brcbCalls == 0) {
+        return EstimateRowExpandExpDif32BTargetPipe(ctx);
+    }
+    if (brcbCalls == 1) {
+        return EstimateRowExpandExpDifBrcbTargetPipe(ctx);
+    }
+    return {};
 }
 
 inline CycleEstimate EstimateUbToUbTargetPipe(const PtoCycleContext& ctx)

@@ -81,7 +81,9 @@ void runTMatmulSplitK()
 
 TEST(TMatmul, half_40x50x60) { runTMatmul<float, half, half, 40, 50, 60, 54.0f, 1.0f>(); }
 
-TEST(TMatmul, int8_6x7x8) { runTMatmul<int32_t, int8_t, int8_t, 6, 7, 8, 7.0f, 1.0f>(); }
+// The smallest int8 MAD shapes share a ~20-cycle completion floor; see
+// EstimateSmallInt8MatmulFloor in hybrid_costmodel.hpp.
+TEST(TMatmul, int8_6x7x8) { runTMatmul<int32_t, int8_t, int8_t, 6, 7, 8, 20.0f, 1.0f>(); }
 
 TEST(TMatmul, split_k_half_128x128x64_reps5) { runTMatmulSplitK<float, half, half, 128, 128, 64, 5, 262.0f, 1.0f>(); }
 

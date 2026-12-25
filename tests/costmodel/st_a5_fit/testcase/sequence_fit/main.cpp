@@ -43,6 +43,15 @@ TEST(A5SequenceFit, PublicApis)
     EXPECT_GT(mocker::GetLastPtoInstrCycles(), 0);
     TPARTARGMIN(fd, f0, f1, id, i0, i1);
     EXPECT_GT(mocker::GetLastPtoInstrCycles(), 0);
+    using U = Tile<TileType::Vec, uint32_t, 4, 128, BLayout::RowMajor, -1, -1>;
+    U u0(4, 128), u1(4, 128), ud(4, 128);
+    TASSIGN(u0, 0);
+    TASSIGN(u1, 32768);
+    TASSIGN(ud, 65536);
+    TSHL(ud, u0, u1);
+    EXPECT_GT(mocker::GetLastPtoInstrCycles(), 0);
+    TPARTARGMAX(fd, f0, f1, ud, u0, u1);
+    EXPECT_GT(mocker::GetLastPtoInstrCycles(), 0);
     TINTERLEAVE(fd1, fd, f1, f0);
     EXPECT_GT(mocker::GetLastPtoInstrCycles(), 0);
     TDEINTERLEAVE(fd1, fd, f1, f0);
@@ -72,6 +81,8 @@ TEST(A5SequenceFit, RejectUncalibratedInputs)
         .a5_op_params = "dense"};
     EXPECT_GT(EstimateCycles(input).cycles, 0);
     input.dtype = DType::Uint32;
+    EXPECT_GT(EstimateCycles(input).cycles, 0);
+    input.dtype = DType::Float;
     EXPECT_EQ(EstimateCycles(input).cycles, 0);
     input.dtype = DType::Int32;
     input.valid_cols = 64;
@@ -89,7 +100,10 @@ TEST(A5SequenceFit, RejectUncalibratedInputs)
     input.rows = 2;
     input.cols = 64;
     input.valid_cols = 64;
+    input.a5_shape_path = A5ShapePathHint::Path2D;
     input.a5_op_params = "dense_index32";
+    EXPECT_GT(EstimateCycles(input).cycles, 0);
+    input.dtype = DType::Int32;
     EXPECT_EQ(EstimateCycles(input).cycles, 0);
     input.op = PtoOpcode::TTRANS;
     EXPECT_EQ(EstimateCycles(input).cycles, 0);
