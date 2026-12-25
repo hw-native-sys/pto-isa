@@ -26,6 +26,9 @@ def gen_golden_data(param):
         dtype_info = np.iinfo(dtype)
         input_arr = np.random.randint(dtype_info.min, math.log(dtype_info.max),
             size=[src_row, src_col]).astype(dtype)
+    elif param.high_precision and dtype == np.float16:
+        # Cover underflow, subnormal and normal results without overflowing float16.
+        input_arr = np.linspace(-18, 11, src_row * src_col, dtype=dtype).reshape(src_row, src_col)
     else:
         dtype_info = np.finfo(dtype)
         max_val, min_val = dtype_info.min, math.log(dtype_info.max)
@@ -36,7 +39,10 @@ def gen_golden_data(param):
         input_arr = np.random.uniform(min_val, max_val, size=[src_row, src_col]).astype(dtype)
 
     golden = np.zeros((dst_row, dst_col), dtype=dtype)
-    golden[0:valid_row, 0:valid_col] = np.exp(input_arr[0:valid_row, 0:valid_col])
+    valid_input = input_arr[:valid_row, :valid_col]
+    if param.high_precision and dtype == np.float16:
+        valid_input = valid_input.astype(np.float32)
+    golden[:valid_row, :valid_col] = np.exp(valid_input)
 
     input_arr.tofile("input.bin")
     golden.tofile("golden.bin")
