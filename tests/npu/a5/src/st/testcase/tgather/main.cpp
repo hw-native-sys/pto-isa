@@ -604,6 +604,36 @@ TEST_F(TGATHERTest, case22_u16_fullrange_topk)
     test_gather_cmp<uint16_t, uint16_t, uint32_t, 16, 128, 96, pto::CmpMode::GT, false, true>();
 }
 
+// Issue #967 reporter data (A5失败.rar): exact int8 8x64 / K=16 / GT shape with varying
+// uint16 thresholds per row — the archived run produced scrambled rows / all-zero output.
+TEST_F(TGATHERTest, case23_i8_8x64_topk) { test_gather_cmp<int8_t, uint16_t, uint32_t, 8, 64, 16, pto::CmpMode::GT>(); }
+
+// Issue #967 reporter data (A5失败.rar): exact half 16x128 / K=32 / GT shape with varying
+// uint16 thresholds per row.
+TEST_F(TGATHERTest, case25_half_eq_8x96_quarter_typedk)
+{
+    test_gather_cmp<aclFloat16, aclFloat16, uint32_t, 8, 96, 32, pto::CmpMode::EQ, true>();
+}
+
+TEST_F(TGATHERTest, case24_half_16x128_topk)
+{
+    test_gather_cmp<aclFloat16, uint16_t, uint32_t, 16, 128, 32, pto::CmpMode::GT>();
+}
+
+TEST_F(TGATHERTest, case30_i8_16x64_k16)
+{
+    test_gather_cmp<int8_t, uint16_t, uint32_t, 16, 64, 16, pto::CmpMode::GT>();
+}
+TEST_F(TGATHERTest, case31_i8_8x128_k32)
+{
+    test_gather_cmp<int8_t, uint16_t, uint32_t, 8, 128, 32, pto::CmpMode::GT>();
+}
+TEST_F(TGATHERTest, case32_i8_8x64_k32) { test_gather_cmp<int8_t, uint16_t, uint32_t, 8, 64, 32, pto::CmpMode::GT>(); }
+TEST_F(TGATHERTest, case33_i8_16x64_k32)
+{
+    test_gather_cmp<int8_t, uint16_t, uint32_t, 16, 64, 32, pto::CmpMode::GT>();
+}
+
 // Typed K tile (issue #366): the K tile uses the src dtype, so non-integer float thresholds
 // (0.5, 0.1) and negative thresholds are directly expressible. dst holds u32 indices, so golden
 // is compared exactly.
