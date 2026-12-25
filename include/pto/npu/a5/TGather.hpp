@@ -459,22 +459,27 @@ __tf__ AICORE void TGather_float_gt(
         vector_align align_index;
         vector_s32 add_offset;
         vector_s32 index;
-        vci(index, offset, INC_ORDER);
         sprclr(SPR_AR);
         vbr(add_offset, 0x00000040);
         MaskReg preg;
 
         for (uint16_t i = 0; i < (uint16_t)srcValidRow; ++i) {
-            uint32_t cols = (uint32_t)(srcValidCol);
             typename TileDataS1::DType k_scalar1 = *(kvaluePtr + i);
             // Typed K tile: thresholds are already float, so compare the f32 score directly
             // (no f32->s32 rounding); non-integer thresholds (0.5f) are directly expressible.
             constexpr bool kTyped = std::is_same_v<typename TileDataS1::DType, typename TileDataS::DType>;
+            // Restart the element-index vector at this row's base so the squeezed indices are
+            // offset + i * Cols + lane even when srcValidCol is not a multiple of the repeat width.
+            vci(index, offset + i * TileDataS::Cols, INC_ORDER);
+            uint32_t cols1 = (uint32_t)(srcValidCol);
             for (uint16_t j = 0; j < repeatTimes; ++j) {
                 RegTensor<typename TileDataS::DType> score;
                 vlds(score, src0Ptr, (i * TileDataS::Cols + j * elementsPerRepeat), NORM);
 
-                preg = CreatePredicate<typename TileDataS::DType>(cols);
+                // Mask the compare to the valid lanes of this repeat so tail lanes beyond
+                // srcValidCol cannot match.
+                uint32_t count = cols1 > elementsPerRepeat ? elementsPerRepeat : cols1;
+                preg = CreatePredicate<uint32_t>(count);
 
                 vector_bool pout_ge;
                 vector_s32 sqz_index_out;
@@ -489,6 +494,7 @@ __tf__ AICORE void TGather_float_gt(
                 vsqz(sqz_index_out, index, pout_ge, MODE_STORED);
                 vstur(align_index, (vector_u32)sqz_index_out, (__ubuf__ uint32_t*)dstPtr, POST_UPDATE);
                 vadd(index, index, add_offset, preg_b32, MODE_ZEROING);
+                cols1 = cols1 > elementsPerRepeat ? cols1 - elementsPerRepeat : 0;
             }
             vstar(align_index, (__ubuf__ uint32_t*)dstPtr);
             sprsts(SPR_AR, cdstPtr, i * sizeof(typename TileDataC::DType));
@@ -518,7 +524,6 @@ __tf__ AICORE void TGather_float_eq(
         vector_bool preg_b32 = pset_b32(PAT_ALL);
         vector_align align_index;
         vector_s32 index;
-        vci(index, offset, INC_ORDER);
         vector_s32 add_offset;
         MaskReg preg;
         vbr(add_offset, 0x00000040);
@@ -530,6 +535,9 @@ __tf__ AICORE void TGather_float_eq(
             // Typed K tile: thresholds are already float, so compare the f32 score directly
             // (no f32->s32 rounding); non-integer thresholds are directly expressible.
             constexpr bool kTyped = std::is_same_v<typename TileDataS1::DType, typename TileDataS::DType>;
+            // Restart the element-index vector at this row's base so the squeezed indices are
+            // offset + i * Cols + lane even when srcValidCol is not a multiple of the repeat width.
+            vci(index, offset + i * TileDataS::Cols, INC_ORDER);
             for (uint16_t j = 0; j < repeatTimes; ++j) {
                 RegTensor<typename TileDataS::DType> score;
                 vlds(score, src0Ptr, (i * TileDataS::Cols + j * elementsPerRepeat), NORM);
@@ -582,18 +590,23 @@ __tf__ AICORE void TGather_b32_gt(
         vector_align align_index1;
         vector_s32 index1;
         MaskReg preg;
-        vci(index1, offset, INC_ORDER);
         sprclr(SPR_AR);
         vbr(add_offset, 0x00000040);
 
         for (uint16_t i = 0; i < (uint16_t)srcValidRow; ++i) {
-            uint32_t cols = (uint32_t)(srcValidCol);
             typename TileDataS1::DType k_scalar = *(kvaluePtr + i);
+            // Restart the element-index vector at this row's base so the squeezed indices are
+            // offset + i * Cols + lane even when srcValidCol is not a multiple of the repeat width.
+            vci(index1, offset + i * TileDataS::Cols, INC_ORDER);
+            uint32_t cols1 = (uint32_t)(srcValidCol);
             for (uint16_t j = 0; j < repeatTimes; ++j) {
                 RegTensor<typename TileDataS::DType> score;
                 vlds(score, src0Ptr, (i * TileDataS::Cols + j * elementsPerRepeat), NORM);
 
-                preg = CreatePredicate<typename TileDataS::DType>(cols);
+                // Mask the compare to the valid lanes of this repeat so tail lanes beyond
+                // srcValidCol cannot match.
+                uint32_t count = cols1 > elementsPerRepeat ? elementsPerRepeat : cols1;
+                preg = CreatePredicate<uint32_t>(count);
 
                 vector_bool pout_ge;
                 vector_s32 sqz_index_out;
@@ -601,6 +614,7 @@ __tf__ AICORE void TGather_b32_gt(
                 vsqz(sqz_index_out, index1, pout_ge, MODE_STORED);
                 vstur(align_index1, (vector_u32)sqz_index_out, (__ubuf__ uint32_t*)dstPtr, POST_UPDATE);
                 vadd(index1, index1, add_offset, preg_b32, MODE_ZEROING);
+                cols1 = cols1 > elementsPerRepeat ? cols1 - elementsPerRepeat : 0;
             }
             vstar(align_index1, (__ubuf__ uint32_t*)dstPtr);
             sprsts(SPR_AR, cdstPtr, i * sizeof(typename TileDataC::DType));
@@ -630,20 +644,25 @@ __tf__ AICORE void TGather_b32_eq(
         vector_bool preg_b32 = pset_b32(PAT_ALL);
         vector_align align_index2;
         vector_s32 index2;
-        vci(index2, offset, INC_ORDER);
         vector_s32 add_offset;
         vbr(add_offset, 0x00000040);
         sprclr(SPR_AR);
         MaskReg preg;
 
         for (uint16_t i = 0; i < (uint16_t)srcValidRow; ++i) {
-            uint32_t cols = (uint32_t)(srcValidCol);
             typename TileDataS1::DType k_scalar = *(kvaluePtr + i);
+            // Restart the element-index vector at this row's base so the squeezed indices are
+            // offset + i * Cols + lane even when srcValidCol is not a multiple of the repeat width.
+            vci(index2, offset + i * TileDataS::Cols, INC_ORDER);
+            uint32_t cols1 = (uint32_t)(srcValidCol);
             for (uint16_t j = 0; j < repeatTimes; ++j) {
                 RegTensor<typename TileDataS::DType> score;
                 vlds(score, src0Ptr, (i * TileDataS::Cols + j * elementsPerRepeat), NORM);
 
-                preg = CreatePredicate<typename TileDataS::DType>(cols);
+                // Mask the compare to the valid lanes of this repeat so tail lanes beyond
+                // srcValidCol cannot match.
+                uint32_t count = cols1 > elementsPerRepeat ? elementsPerRepeat : cols1;
+                preg = CreatePredicate<uint32_t>(count);
 
                 vector_bool pout_eq;
                 vector_s32 sqz_index_out;
@@ -651,6 +670,7 @@ __tf__ AICORE void TGather_b32_eq(
                 vsqz(sqz_index_out, index2, pout_eq, MODE_STORED);
                 vadd(index2, index2, add_offset, preg_b32, MODE_ZEROING);
                 vstur(align_index2, (vector_u32)sqz_index_out, (__ubuf__ uint32_t*)dstPtr, POST_UPDATE);
+                cols1 = cols1 > elementsPerRepeat ? cols1 - elementsPerRepeat : 0;
             }
             vstar(align_index2, (__ubuf__ uint32_t*)dstPtr);
             sprsts(SPR_AR, cdstPtr, i * sizeof(typename TileDataC::DType));
@@ -677,14 +697,12 @@ __tf__ AICORE void TGather_b16_gt(
 
     __VEC_SCOPE__
     {
-        vector_bool preg_b32 = pset_b32(PAT_ALL);
         vector_bool preg_b16 = pset_b16(PAT_ALL);
         vector_s32 add_offset;
         vector_align align_index;
         vector_u32 mask_k;
         vector_s32 index;
 
-        vci(index, offset, INC_ORDER);
         vbr(add_offset, 0x00000040);
         sprclr(SPR_AR);
 
@@ -692,16 +710,28 @@ __tf__ AICORE void TGather_b16_gt(
             typename TileDataS1::DType k_scalar = *(kvaluePtr + i);
             float k_value_f32 = (float)k_scalar;
             vbr(mask_k, k_value_f32);
+            // Restart the element-index vector at this row's base so the squeezed indices are
+            // offset + i * Cols + lane; a full-register compare would otherwise run past
+            // srcValidCol into the next row's data with the current row's threshold.
+            vci(index, offset + i * TileDataS::Cols, INC_ORDER);
+            uint32_t cols1 = srcValidCol;
             for (uint16_t j = 0; j < repeatTimes; ++j) {
                 vector_u16 score;
                 vlds(score, (__ubuf__ uint16_t*)src0Ptr, (i * TileDataS::Cols + j * elementsPerRepeat), UNPK_B16);
 
+                // Mask the compare to the valid lanes of this repeat so tail lanes beyond
+                // srcValidCol cannot match.
+                uint32_t count = cols1 > elementsPerRepeat ? elementsPerRepeat : cols1;
+                MaskReg pregCmp = CreatePredicate<uint32_t>(count);
+
                 vector_bool pout_ge;
                 vector_s32 sqz_index_out;
-                vcmp_gt(pout_ge, (vector_u32)score, mask_k, preg_b32);
+                vcmp_gt(pout_ge, (vector_u32)score, mask_k, pregCmp);
                 vsqz(sqz_index_out, index, pout_ge, MODE_STORED);
                 vstur(align_index, (vector_u32)sqz_index_out, (__ubuf__ uint32_t*)dstPtr, POST_UPDATE);
-                vadd(index, index, add_offset, preg_b32, MODE_ZEROING);
+                vector_bool pregAll = pset_b32(PAT_ALL);
+                vadd(index, index, add_offset, pregAll, MODE_ZEROING);
+                cols1 = cols1 > elementsPerRepeat ? cols1 - elementsPerRepeat : 0;
             }
             vstar(align_index, (__ubuf__ uint32_t*)dstPtr);
             sprsts(SPR_AR, cdstPtr, i * sizeof(typename TileDataC::DType));
@@ -727,13 +757,11 @@ __tf__ AICORE void TGather_b16_eq(
 
     __VEC_SCOPE__
     {
-        vector_bool preg_b32 = pset_b32(PAT_ALL);
         vector_bool preg_b16 = pset_b16(PAT_ALL);
         vector_align align_index;
         vector_u32 mask_k;
 
         vector_s32 index;
-        vci(index, offset, INC_ORDER);
         vector_s32 idx_offset;
         vbr(idx_offset, 0x00000040);
         sprclr(SPR_AR);
@@ -742,17 +770,29 @@ __tf__ AICORE void TGather_b16_eq(
             typename TileDataS1::DType k_scalar = *(kvaluePtr + i);
             float k_value_f32 = (float)k_scalar;
             vbr(mask_k, k_value_f32);
+            // Restart the element-index vector at this row's base so the squeezed indices are
+            // offset + i * Cols + lane; a full-register compare would otherwise run past
+            // srcValidCol into the next row's data with the current row's threshold.
+            vci(index, offset + i * TileDataS::Cols, INC_ORDER);
+            uint32_t cols1 = srcValidCol;
 
             for (uint16_t j = 0; j < repeatTimes; ++j) {
                 vector_u16 score;
                 vlds(score, (__ubuf__ uint16_t*)src0Ptr, (i * TileDataS::Cols + j * elementsPerRepeat), UNPK_B16);
 
+                // Mask the compare to the valid lanes of this repeat so tail lanes beyond
+                // srcValidCol cannot match.
+                uint32_t count = cols1 > elementsPerRepeat ? elementsPerRepeat : cols1;
+                MaskReg pregCmp = CreatePredicate<uint32_t>(count);
+
                 vector_bool pout_eq;
                 vector_s32 sqz_index_out;
-                vcmp_eq(pout_eq, (vector_u32)score, mask_k, preg_b32);
+                vcmp_eq(pout_eq, (vector_u32)score, mask_k, pregCmp);
                 vsqz(sqz_index_out, index, pout_eq, MODE_STORED);
                 vstur(align_index, (vector_u32)sqz_index_out, (__ubuf__ uint32_t*)dstPtr, POST_UPDATE);
-                vadd(index, index, idx_offset, preg_b32, MODE_ZEROING);
+                vector_bool pregAll = pset_b32(PAT_ALL);
+                vadd(index, index, idx_offset, pregAll, MODE_ZEROING);
+                cols1 = cols1 > elementsPerRepeat ? cols1 - elementsPerRepeat : 0;
             }
             vstar(align_index, (__ubuf__ uint32_t*)dstPtr);
             sprsts(SPR_AR, cdstPtr, i * sizeof(typename TileDataC::DType));
@@ -780,14 +820,12 @@ __tf__ AICORE void TGather_half_gt(
 
     __VEC_SCOPE__
     {
-        vector_bool preg_b32 = pset_b32(PAT_ALL);
         vector_bool preg_b16 = pset_b16(PAT_ALL);
         vector_align align_index;
         vector_f32 mask_k;
         vector_s32 index;
         vector_s16 mask_k_b16;
 
-        vci(index, offset, INC_ORDER);
         vector_s32 index_offset;
         vbr(index_offset, 0x00000040);
         sprclr(SPR_AR);
@@ -804,21 +842,32 @@ __tf__ AICORE void TGather_half_gt(
                 vbr(mask_k_b16, k_scalar);
                 vcvt(mask_k, mask_k_b16, preg_b16, PART_EVEN);
             }
-
+            // Restart the element-index vector at this row's base so the squeezed indices are
+            // offset + i * Cols + lane; a full-register compare would otherwise run past
+            // srcValidCol into the next row's data with the current row's threshold.
+            vci(index, offset + i * TileDataS::Cols, INC_ORDER);
+            uint32_t cols1 = srcValidCol;
             for (uint16_t j = 0; j < repeatTimes; ++j) {
                 vector_f16 score;
                 vector_f32 score_f32;
                 vlds(score, (__ubuf__ half*)src0Ptr, (i * TileDataS::Cols + j * elementsPerRepeat), UNPK_B16);
                 vcvt(score_f32, score, preg_b16, PART_EVEN);
 
+                // Mask the compare to the valid lanes of this repeat so tail lanes beyond
+                // srcValidCol cannot match.
+                uint32_t count = cols1 > elementsPerRepeat ? elementsPerRepeat : cols1;
+                MaskReg pregCmp = CreatePredicate<uint32_t>(count);
+
                 vector_bool pout_ge;
                 vector_s32 sqz_index_out;
 
-                vcmp_gt(pout_ge, score_f32, mask_k, preg_b32);
+                vcmp_gt(pout_ge, score_f32, mask_k, pregCmp);
                 vsqz(sqz_index_out, index, pout_ge, MODE_STORED);
 
                 vstur(align_index, (vector_u32)sqz_index_out, (__ubuf__ uint32_t*)dstPtr, POST_UPDATE);
-                vadd(index, index, index_offset, preg_b32, MODE_ZEROING);
+                vector_bool pregAll = pset_b32(PAT_ALL);
+                vadd(index, index, index_offset, pregAll, MODE_ZEROING);
+                cols1 = cols1 > elementsPerRepeat ? cols1 - elementsPerRepeat : 0;
             }
             vstar(align_index, (__ubuf__ uint32_t*)dstPtr);
             sprsts(SPR_AR, cdstPtr, i * sizeof(typename TileDataC::DType));
@@ -855,7 +904,6 @@ __tf__ AICORE void TGather_half_eq(
         vector_s16 mask_k_b16;
 
         vector_s32 index;
-        vci(index, offset, INC_ORDER);
         vbr(add_offset, 0x00000040);
         sprclr(SPR_AR);
 
@@ -871,6 +919,10 @@ __tf__ AICORE void TGather_half_eq(
                 vbr(mask_k_b16, k_scalar);
                 vcvt(mask_k, mask_k_b16, preg_b16, PART_EVEN);
             }
+            // Restart the element-index vector at this row's base so the squeezed indices are
+            // offset + i * Cols + lane even when srcValidCol is not a multiple of the repeat width.
+            vci(index, offset + i * TileDataS::Cols, INC_ORDER);
+            uint32_t cols1 = srcValidCol;
 
             for (uint16_t j = 0; j < repeatTimes; ++j) {
                 vector_f16 score;
@@ -881,10 +933,17 @@ __tf__ AICORE void TGather_half_eq(
                 vector_bool pout_eq;
                 vector_s32 sqz_index_out;
 
-                vcmp_eq(pout_eq, score_f32, mask_k, preg_b32);
+                // Mask the compare to the valid lanes of this repeat so tail lanes beyond
+                // srcValidCol cannot match.
+                uint32_t count = cols1 > elementsPerRepeat ? elementsPerRepeat : cols1;
+                MaskReg pregCmp = CreatePredicate<uint32_t>(count);
+
+                vcmp_eq(pout_eq, score_f32, mask_k, pregCmp);
                 vsqz(sqz_index_out, index, pout_eq, MODE_STORED);
                 vstur(align_index, (vector_u32)sqz_index_out, (__ubuf__ uint32_t*)dstPtr, POST_UPDATE);
-                vadd(index, index, add_offset, preg_b32, MODE_ZEROING);
+                vector_bool pregAll = pset_b32(PAT_ALL);
+                vadd(index, index, add_offset, pregAll, MODE_ZEROING);
+                cols1 = cols1 > elementsPerRepeat ? cols1 - elementsPerRepeat : 0;
             }
             vstar(align_index, (__ubuf__ uint32_t*)dstPtr);
             sprsts(SPR_AR, cdstPtr, i * sizeof(typename TileDataC::DType));
@@ -895,15 +954,18 @@ __tf__ AICORE void TGather_half_eq(
 }
 
 PTO_INTERNAL void cmpGtSqzStore(
-    RegTensor<uint32_t> score_u32, vector_u32 mask_k, vector_bool preg_b32, vector_s32& index, vector_s32 add_offset,
+    RegTensor<uint32_t> score_u32, vector_u32 mask_k, vector_bool pregCmp, vector_s32& index, vector_s32 add_offset,
     vector_align& align_index, __ubuf__ uint32_t* dstPtr)
 {
     vector_bool pout_ge;
     vector_s32 sqz_index_out;
-    vcmp_gt(pout_ge, (vector_u32)score_u32, mask_k, preg_b32);
+    vcmp_gt(pout_ge, (vector_u32)score_u32, mask_k, pregCmp);
     vsqz(sqz_index_out, index, pout_ge, MODE_STORED);
     vstur(align_index, (vector_u32)sqz_index_out, dstPtr, POST_UPDATE);
-    vadd(index, index, add_offset, preg_b32, MODE_ZEROING);
+    // Advance every lane so the next chunk keeps sequential element indices even when
+    // pregCmp masks off tail lanes (valid-col boundary inside a repeat).
+    vector_bool pregAll = pset_b32(PAT_ALL);
+    vadd(index, index, add_offset, pregAll, MODE_ZEROING);
 }
 
 template <typename TileDataD, typename TileDataS, typename TileDataS1, typename TileDataC, CmpMode cmpMode>
@@ -929,7 +991,6 @@ __tf__ AICORE void TGather_b8_gt(
         vector_u32 mask_k;
         vector_s32 index;
 
-        vci(index, offset, INC_ORDER);
         vbr(add_offset, 0x00000040);
         sprclr(SPR_AR);
 
@@ -940,6 +1001,11 @@ __tf__ AICORE void TGather_b8_gt(
             typename TileDataS1::DType k_scalar = *(kvaluePtr + i);
             float k_value_f32 = (float)(int32_t)k_scalar;
             vbr(mask_k, k_value_f32);
+            // Restart the element-index vector at this row's base so the squeezed indices are
+            // offset + i * Cols + lane; a full-register compare would otherwise run past
+            // srcValidCol into the next row's data with the current row's threshold.
+            vci(index, offset + i * TileDataS::Cols, INC_ORDER);
+            uint32_t cols1 = srcValidCol;
             for (uint16_t j = 0; j < repeatTimes; ++j) {
                 RegTensor<uint8_t> v_input_0;
                 vlds(v_input_0, (__ubuf__ uint8_t*)src0Ptr, (i * TileDataS::Cols + j * srcElementsPerRepeat), UNPK_B8);
@@ -951,11 +1017,19 @@ __tf__ AICORE void TGather_b8_gt(
                 vcvt(score_u32_0, v_input_1, preg_b8, PART_P0);
                 vcvt(score_u32_1, v_input_2, preg_b8, PART_P0);
 
+                // Each interleaved half covers 64 elements; mask the compare to the valid
+                // lanes of this row so tail lanes beyond srcValidCol cannot match.
+                uint32_t cnt0 = cols1 > 64 ? 64 : cols1;
+                MaskReg pregCmp0 = CreatePredicate<uint32_t>(cnt0);
                 cmpGtSqzStore(
-                    score_u32_0, mask_k, preg_b32, index, add_offset, align_index, (__ubuf__ uint32_t*)dstPtr);
+                    score_u32_0, mask_k, pregCmp0, index, add_offset, align_index, (__ubuf__ uint32_t*)dstPtr);
 
+                uint32_t cnt1 = cols1 > 64 ? ((cols1 - 64) > 64 ? 64 : (cols1 - 64)) : 0;
+                MaskReg pregCmp1 = CreatePredicate<uint32_t>(cnt1);
                 cmpGtSqzStore(
-                    score_u32_1, mask_k, preg_b32, index, add_offset, align_index, (__ubuf__ uint32_t*)dstPtr);
+                    score_u32_1, mask_k, pregCmp1, index, add_offset, align_index, (__ubuf__ uint32_t*)dstPtr);
+
+                cols1 = cols1 > srcElementsPerRepeat ? cols1 - srcElementsPerRepeat : 0;
             }
             vstar(align_index, (__ubuf__ uint32_t*)dstPtr);
             sprsts(SPR_AR, cdstPtr, i * sizeof(typename TileDataC::DType));
@@ -966,15 +1040,18 @@ __tf__ AICORE void TGather_b8_gt(
 }
 
 PTO_INTERNAL void cmpEqSqzStore(
-    RegTensor<uint32_t> score_u32, vector_u32 mask_k, vector_bool preg_b32, vector_s32& index, vector_s32 add_offset,
+    RegTensor<uint32_t> score_u32, vector_u32 mask_k, vector_bool pregCmp, vector_s32& index, vector_s32 add_offset,
     vector_align& align_index, __ubuf__ uint32_t* dstPtr)
 {
     vector_bool pout_eq;
     vector_s32 sqz_index_out;
-    vcmp_eq(pout_eq, (vector_u32)score_u32, mask_k, preg_b32);
+    vcmp_eq(pout_eq, (vector_u32)score_u32, mask_k, pregCmp);
     vsqz(sqz_index_out, index, pout_eq, MODE_STORED);
     vstur(align_index, (vector_u32)sqz_index_out, dstPtr, POST_UPDATE);
-    vadd(index, index, add_offset, preg_b32, MODE_ZEROING);
+    // Advance every lane so the next chunk keeps sequential element indices even when
+    // pregCmp masks off tail lanes (valid-col boundary inside a repeat).
+    vector_bool pregAll = pset_b32(PAT_ALL);
+    vadd(index, index, add_offset, pregAll, MODE_ZEROING);
 }
 
 template <typename TileDataD, typename TileDataS, typename TileDataS1, typename TileDataC, CmpMode cmpMode>
@@ -994,13 +1071,11 @@ __tf__ AICORE void TGather_b8_eq(
     __VEC_SCOPE__
     {
         vector_bool preg_b8 = pset_b8(PAT_ALL);
-        vector_bool preg_b32 = pset_b32(PAT_ALL);
         vector_s32 add_offset;
         vector_align align_index;
         vector_s32 index;
         vector_u32 mask_k;
 
-        vci(index, offset, INC_ORDER);
         vbr(add_offset, 0x00000040);
         sprclr(SPR_AR);
 
@@ -1011,6 +1086,10 @@ __tf__ AICORE void TGather_b8_eq(
             typename TileDataS1::DType k_scalar2 = *(kvaluePtr + i);
             float k_value_f32 = (float)(int32_t)k_scalar2;
             vbr(mask_k, k_value_f32);
+            // Restart the element-index vector at this row's base; a full-register compare
+            // would otherwise run past srcValidCol into the next row's data.
+            vci(index, offset + i * TileDataS::Cols, INC_ORDER);
+            uint32_t cols1 = srcValidCol;
             for (uint16_t j = 0; j < repeatTimes2; ++j) {
                 RegTensor<uint8_t> v_input_0;
                 vlds(v_input_0, (__ubuf__ uint8_t*)src0Ptr, (i * TileDataS::Cols + j * srcElementsPerRepeat), UNPK_B8);
@@ -1022,11 +1101,19 @@ __tf__ AICORE void TGather_b8_eq(
                 vcvt(score_u32_0, v_input1, preg_b8, PART_P0);
                 vcvt(score_u32_1, v_input2, preg_b8, PART_P0);
 
+                // Each interleaved half covers 64 elements; mask the compare to the valid
+                // lanes of this row so tail lanes beyond srcValidCol cannot match.
+                uint32_t cnt0 = cols1 > 64 ? 64 : cols1;
+                MaskReg pregCmp0 = CreatePredicate<uint32_t>(cnt0);
                 cmpEqSqzStore(
-                    score_u32_0, mask_k, preg_b32, index, add_offset, align_index, (__ubuf__ uint32_t*)dstPtr);
+                    score_u32_0, mask_k, pregCmp0, index, add_offset, align_index, (__ubuf__ uint32_t*)dstPtr);
 
+                uint32_t cnt1 = cols1 > 64 ? ((cols1 - 64) > 64 ? 64 : (cols1 - 64)) : 0;
+                MaskReg pregCmp1 = CreatePredicate<uint32_t>(cnt1);
                 cmpEqSqzStore(
-                    score_u32_1, mask_k, preg_b32, index, add_offset, align_index, (__ubuf__ uint32_t*)dstPtr);
+                    score_u32_1, mask_k, pregCmp1, index, add_offset, align_index, (__ubuf__ uint32_t*)dstPtr);
+
+                cols1 = cols1 > srcElementsPerRepeat ? cols1 - srcElementsPerRepeat : 0;
             }
             vstar(align_index, (__ubuf__ uint32_t*)dstPtr);
             sprsts(SPR_AR, cdstPtr, i * sizeof(typename TileDataC::DType));

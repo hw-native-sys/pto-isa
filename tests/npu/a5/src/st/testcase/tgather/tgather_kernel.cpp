@@ -519,6 +519,20 @@ template void LaunchTGATHER_CMP<aclFloat16, uint16_t, uint32_t, 8, 128, 8, 128, 
     aclFloat16* src, uint16_t* src1, uint32_t* out, uint32_t offset, void* stream);
 template void LaunchTGATHER_CMP<int8_t, uint16_t, uint32_t, 16, 128, 16, 128, 32, CmpMode::GT>(
     int8_t* src, uint16_t* src1, uint32_t* out, uint32_t offset, void* stream);
+template void LaunchTGATHER_CMP<int8_t, uint16_t, uint32_t, 8, 64, 8, 64, 16, CmpMode::GT>(
+    int8_t* src, uint16_t* src1, uint32_t* out, uint32_t offset, void* stream);
+template void LaunchTGATHER_CMP<int8_t, uint16_t, uint32_t, 16, 64, 16, 64, 16, CmpMode::GT>(
+    int8_t* src, uint16_t* src1, uint32_t* out, uint32_t offset, void* stream);
+template void LaunchTGATHER_CMP<int8_t, uint16_t, uint32_t, 8, 128, 8, 128, 32, CmpMode::GT>(
+    int8_t* src, uint16_t* src1, uint32_t* out, uint32_t offset, void* stream);
+template void LaunchTGATHER_CMP<int8_t, uint16_t, uint32_t, 8, 64, 8, 64, 32, CmpMode::GT>(
+    int8_t* src, uint16_t* src1, uint32_t* out, uint32_t offset, void* stream);
+template void LaunchTGATHER_CMP<int8_t, uint16_t, uint32_t, 16, 64, 16, 64, 32, CmpMode::GT>(
+    int8_t* src, uint16_t* src1, uint32_t* out, uint32_t offset, void* stream);
+template void LaunchTGATHER_CMP<aclFloat16, aclFloat16, uint32_t, 8, 96, 8, 96, 32, CmpMode::EQ, true>(
+    aclFloat16* src, aclFloat16* src1, uint32_t* out, uint32_t offset, void* stream);
+template void LaunchTGATHER_CMP<aclFloat16, uint16_t, uint32_t, 16, 128, 16, 128, 32, CmpMode::GT, false>(
+    aclFloat16* src, uint16_t* src1, uint32_t* out, uint32_t offset, void* stream);
 template void LaunchTGATHER_CMP<int8_t, uint16_t, uint32_t, 16, 128, 16, 128, 32, CmpMode::EQ>(
     int8_t* src, uint16_t* src1, uint32_t* out, uint32_t offset, void* stream);
 template void LaunchTGATHER_CMP<uint8_t, uint16_t, uint32_t, 16, 128, 16, 128, 32, CmpMode::GT>(
