@@ -21,8 +21,6 @@ using GatherMetadataTile = Tile<TileType::Vec, uint32_t, 1, INDEX_SLOT_STRIDE / 
 namespace detail {
 PTO_INTERNAL void gatherMetaDataImpl(__ubuf__ uint32_t* mask, uint32_t count, uint32_t capacity)
 {
-    static_assert(INDEX_BATCH_TILES == 2);
-    const uint16_t parts = count > N ? 2 : 1;
     __VEC_SCOPE__
     {
         const auto all = pset_b32(PAT_ALL);
@@ -32,14 +30,9 @@ PTO_INTERNAL void gatherMetaDataImpl(__ubuf__ uint32_t* mask, uint32_t count, ui
         vbr(invalid, 0xffffffffu);
         vbr(one, 0x3f800000u); // Float 1.0, consumed directly by softmax.
         vbr(zero, 0u);
-        vector_u32 activeControl, inactiveControl, reversed;
-        constexpr uint32_t DST_STRIDE = RAW_STRIDE << 8;
-        vbr(activeControl, static_cast<uint32_t>(GATHER_PAIR_ACTIVE >> 32) | DST_STRIDE);
-        vbr(inactiveControl, DST_STRIDE);
-        vbr(reversed, static_cast<uint32_t>(GATHER_PAIR_REVERSED >> 32));
 #pragma unroll 1
-        for (uint16_t part = 0; part < parts; ++part) {
-            const uint32_t token = static_cast<uint32_t>(part) * N;
+        for (uint16_t part = 0; part < INDEX_TOKENS / 128; ++part) {
+            const uint32_t token = static_cast<uint32_t>(part) * 128;
             vector_u32 index0, index1, position, flags0, flags1;
             MaskReg active, valid;
             vlds(index0, mask, token, NORM);
@@ -51,10 +44,12 @@ PTO_INTERNAL void gatherMetaDataImpl(__ubuf__ uint32_t* mask, uint32_t count, ui
             vcmps_lt(active, position, count, all);
             vsel(index1, index1, invalid, active);
             {
-                // DmaPaired reads byte offsets from row 0 and control words from row 1.
-                // A single valid partner is duplicated. Two invalid partners leave the pair inactive.
+                // Two index vectors supply 64 unique pairs. Packed halves
+                // encode pair descriptors; validity masks follow token order.
+                // A single valid partner is duplicated; two invalid partners
+                // disable the gather burst.
                 vector_u32 even, odd, lo, hi, distance, low, high, strideLow, strideHigh;
-                vector_u32 pairFlags, reverseFlags;
+                vector_u32 pairFlags, reverseFlags, packed0, packed1;
                 MaskReg anyValid, paired, reverse;
                 vdintlv(even, odd, index0, index1);
                 vmin(lo, even, odd, all, MODE_ZEROING);
@@ -64,15 +59,21 @@ PTO_INTERNAL void gatherMetaDataImpl(__ubuf__ uint32_t* mask, uint32_t count, ui
                 vcmp_gt(reverse, even, odd, paired);
                 vsub(distance, hi, lo, paired, MODE_ZEROING);
                 vmull(strideLow, strideHigh, distance, stride, all);
-                vsel(pairFlags, activeControl, inactiveControl, anyValid);
-                vsel(reverseFlags, reversed, zero, reverse);
+                vbr(pairFlags, 0x80000000u);
+                vsel(pairFlags, pairFlags, zero, anyValid);
+                vadds(pairFlags, pairFlags, RAW_STRIDE << 8, all, MODE_ZEROING);
+                vbr(reverseFlags, 0x40000000u);
+                vsel(reverseFlags, reverseFlags, zero, reverse);
                 vor(strideHigh, strideHigh, pairFlags, all, MODE_ZEROING);
                 vor(strideHigh, strideHigh, reverseFlags, all, MODE_ZEROING);
-                // Store one little-endian 64-bit word per pair lane directly.
-                vsts(strideLow, strideHigh, mask, INDEX_PAIR_OFFSET / sizeof(uint32_t) + token, INTLV_B32, all);
+                vintlv(packed0, packed1, strideLow, strideHigh);
+                vsts(packed0, mask, INDEX_PAIR_OFFSET / sizeof(uint32_t) + token, NORM_B32, all);
+                vsts(packed1, mask, INDEX_PAIR_OFFSET / sizeof(uint32_t) + token + 64, NORM_B32, all);
                 vsel(lo, lo, zero, anyValid);
                 vmull(low, high, lo, stride, all);
-                vsts(low, high, mask, INDEX_OFFSET / sizeof(uint32_t) + token, INTLV_B32, all);
+                vintlv(packed0, packed1, low, high);
+                vsts(packed0, mask, INDEX_OFFSET / sizeof(uint32_t) + token, NORM_B32, all);
+                vsts(packed1, mask, INDEX_OFFSET / sizeof(uint32_t) + token + 64, NORM_B32, all);
             }
             vcmps_lt(valid, index0, capacity, all);
             vsel(flags0, one, zero, valid);
@@ -81,11 +82,23 @@ PTO_INTERNAL void gatherMetaDataImpl(__ubuf__ uint32_t* mask, uint32_t count, ui
             vsel(flags1, one, zero, valid);
             vsts(flags1, mask, token + 64, NORM_B32, all);
             vector_f32 validCount;
-            vadd(validCount, (vector_f32&)flags0, (vector_f32&)flags1, all, MODE_ZEROING);
+            vbr(validCount, 0.0f);
+            vadd(validCount, validCount, (vector_f32&)flags0, all, MODE_ZEROING);
+            if constexpr (N == 128) {
+                vadd(validCount, validCount, (vector_f32&)flags1, all, MODE_ZEROING);
+            }
             vcadd(validCount, validCount, all, MODE_ZEROING);
             vsts(
-                validCount, reinterpret_cast<__ubuf__ float*>(mask), INDEX_COUNT_OFFSET / sizeof(float) + token / N,
+                validCount, reinterpret_cast<__ubuf__ float*>(mask), INDEX_ANY_OFFSET / sizeof(float) + token / N,
                 ONEPT_B32, pset_b32(PAT_VL1));
+            if constexpr (N == 64) {
+                vbr(validCount, 0.0f);
+                vadd(validCount, validCount, (vector_f32&)flags1, all, MODE_ZEROING);
+                vcadd(validCount, validCount, all, MODE_ZEROING);
+                vsts(
+                    validCount, reinterpret_cast<__ubuf__ float*>(mask),
+                    INDEX_ANY_OFFSET / sizeof(float) + token / N + 1, ONEPT_B32, pset_b32(PAT_VL1));
+            }
         }
     }
 }
@@ -100,8 +113,7 @@ PTO_INST RecordEvent
 TGatherMetaData(GatherMetadataTile& metadata, uint32_t count, uint32_t capacity, WaitEvents&... events)
 {
     WaitAllEvents(events...);
-    auto* mask = (__ubuf__ uint32_t*)metadata.data();
-    detail::gatherMetaDataImpl(mask, count, capacity);
+    detail::gatherMetaDataImpl((__ubuf__ uint32_t*)metadata.data(), count, capacity);
     return {};
 }
 

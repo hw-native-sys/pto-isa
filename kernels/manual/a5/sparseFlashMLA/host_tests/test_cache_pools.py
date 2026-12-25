@@ -24,12 +24,20 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "golden"))
 import gen_data
-from reference import TILE_N, TOKEN_BYTES, bf16_bits, sparse_attention
+from reference import TOKEN_BYTES, bf16_bits, sparse_attention
 
 
 class CachePoolTests(unittest.TestCase):
     def generate(self, directory, **overrides):
-        options = {"batch_size": 2, "query_length": 2, "num_heads": 64, "top_k": 17, "kv_length": 11, "page_size": 4}
+        options = {
+            "batch_size": 2,
+            "query_length": 2,
+            "num_heads": 64,
+            "top_k": 17,
+            "kv_length": 11,
+            "page_size": 4,
+            "tile_n": 64,
+        }
         options.update(overrides)
         argv = ["--output", str(directory)]
         for key, value in options.items():
@@ -131,9 +139,9 @@ class CachePoolTests(unittest.TestCase):
 
     def test_invalid_first_tile_remains_minus_one_in_every_batch_and_query(self):
         with tempfile.TemporaryDirectory() as directory:
-            manifest, arrays = self.generate(directory, top_k=TILE_N + 17, kv_length=5, first_tile_invalid=True)
+            manifest, arrays = self.generate(directory, top_k=81, kv_length=5, first_tile_invalid=True)
             self.assert_pool(manifest, arrays, mode="per-batch", logical_length=5, page_size=4)
-            np.testing.assert_array_equal(arrays["indices.bin"][..., :TILE_N], -1)
+            np.testing.assert_array_equal(arrays["indices.bin"][..., :64], -1)
             self.assert_batch_references(manifest, arrays)
 
     def test_extra_cache_follows_pool_mode_and_its_own_page_stride(self):
@@ -173,12 +181,12 @@ class CachePoolTests(unittest.TestCase):
                             kv_pool=mode,
                             query_length=1,
                             num_heads=128,
-                            top_k=TILE_N + 1,
-                            kv_length=TILE_N + 3,
+                            top_k=65,
+                            kv_length=67,
                             page_size=17,
                             rescale_rate=rate,
                         )
-                        self.assert_pool(manifest, arrays, mode=mode, logical_length=TILE_N + 3, page_size=17)
+                        self.assert_pool(manifest, arrays, mode=mode, logical_length=67, page_size=17)
                         stats = {}
                         sparse_attention(
                             arrays["q.bin"],
@@ -186,6 +194,7 @@ class CachePoolTests(unittest.TestCase):
                             arrays["indices.bin"],
                             topk_length=arrays["topk_length.bin"],
                             softmax_scale=manifest["softmax_scale"],
+                            tile_n=64,
                             device=True,
                             rescale_stats=stats,
                         )

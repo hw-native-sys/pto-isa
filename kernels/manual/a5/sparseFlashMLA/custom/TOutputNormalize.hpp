@@ -17,61 +17,58 @@ See LICENSE in the root of the software repository for the full text of the Lice
 namespace flash_mla_bf16 {
 namespace custom {
 namespace detail {
-template <bool HasSink>
 PTO_INTERNAL void outputNormalizeImpl(
-    __ubuf__ float* anchor, __ubuf__ float* sum, __ubuf__ float* sink, __ubuf__ float* lse, __ubuf__ float* multipliers)
+    __ubuf__ float* maximum, __ubuf__ float* sum, __ubuf__ float* sink, __ubuf__ float* lse,
+    __ubuf__ float* multipliers)
 {
     __VEC_SCOPE__
     {
         const auto rows = pset_b32(PAT_VL32);
         vector_f32 zero, one, positiveInfinity;
+        vector_u32 positiveInfinityBits, negativeInfinityBits;
         vbr(zero, 0.0f);
         vbr(one, 1.0f);
+        vbr(positiveInfinityBits, 0x7f800000u);
+        vbr(negativeInfinityBits, 0xff800000u);
         vbr((vector_u32&)positiveInfinity, 0x7f800000u);
         // NORM reads 256 B; only the first 32 lanes contain live row state.
-        vector_f32 m, s, safeSum, logsum, bias, weight, multiplier;
+        vector_f32 m, s, safeSum, logsum, bias, difference, e, denominator, weight, multiplier;
         MaskReg nonempty;
-        vlds(m, anchor, 0, NORM);
+        vlds(m, maximum, 0, NORM);
         vlds(s, sum, 0, NORM);
-        if constexpr (HasSink)
-            vlds(bias, sink, 0, NORM);
+        vlds(bias, sink, 0, NORM);
         vcmp_gt(nonempty, s, zero, rows);
         vsel(safeSum, s, one, nonempty);
         vln(logsum, safeSum, rows, MODE_ZEROING);
         vadd(logsum, logsum, m, rows, MODE_ZEROING);
-        if constexpr (HasSink) {
-            vsel(logsum, logsum, zero, nonempty);
-            // Substitute finite sink operands, then apply exact infinity weights.
-            vector_f32 difference, e, denominator;
-            vector_u32 positiveInfinityBits, negativeInfinityBits;
-            vbr(positiveInfinityBits, 0x7f800000u);
-            vbr(negativeInfinityBits, 0xff800000u);
-            MaskReg positiveSink, negativeSink;
-            vcmp_eq(positiveSink, (vector_u32&)bias, positiveInfinityBits, rows);
-            vcmp_eq(negativeSink, (vector_u32&)bias, negativeInfinityBits, rows);
-            vsel(bias, zero, bias, positiveSink);
-            vsel(bias, zero, bias, negativeSink);
-            // sigmoid(LSE-sink), using exp(-abs(x)) to avoid overflow.
-            vsub(difference, logsum, bias, rows, MODE_ZEROING);
-            vabs(e, difference, rows, MODE_ZEROING);
-            vmuls(e, e, -1.0f, rows, MODE_ZEROING);
-            vexp(e, e, rows, MODE_ZEROING);
-            vadd(denominator, one, e, rows, MODE_ZEROING);
-            vdiv(weight, one, denominator, rows, MODE_ZEROING);
-            MaskReg negative;
-            vcmp_lt(negative, difference, zero, rows);
-            vmul(e, e, weight, rows, MODE_ZEROING);
-            vsel(weight, e, weight, negative);
-            vsel(weight, zero, weight, positiveSink);
-            vsel(weight, one, weight, negativeSink);
-        } else {
-            weight = one;
-        }
+        vsel(logsum, logsum, zero, nonempty);
+        // Substitute finite sink operands, then apply exact infinity weights.
+        MaskReg positiveSink, negativeSink;
+        vcmp_eq(positiveSink, (vector_u32&)bias, positiveInfinityBits, rows);
+        vcmp_eq(negativeSink, (vector_u32&)bias, negativeInfinityBits, rows);
+        vsel(bias, zero, bias, positiveSink);
+        vsel(bias, zero, bias, negativeSink);
+        // sigmoid(LSE-sink), using exp(-abs(x)) to avoid overflow.
+        vsub(difference, logsum, bias, rows, MODE_ZEROING);
+        vabs(e, difference, rows, MODE_ZEROING);
+        vmuls(e, e, -1.0f, rows, MODE_ZEROING);
+        vexp(e, e, rows, MODE_ZEROING);
+        vadd(denominator, one, e, rows, MODE_ZEROING);
+        vdiv(weight, one, denominator, rows, MODE_ZEROING);
+        MaskReg negative;
+        vcmp_lt(negative, difference, zero, rows);
+        vmul(e, e, weight, rows, MODE_ZEROING);
+        vsel(weight, e, weight, negative);
+        vsel(weight, zero, weight, positiveSink);
+        vsel(weight, one, weight, negativeSink);
         vdiv(multiplier, weight, safeSum, rows, MODE_ZEROING);
         vsel(multiplier, multiplier, zero, nonempty);
         vsel(logsum, logsum, positiveInfinity, nonempty);
+        // The sink load's readable padding overlaps the first LSE slots.
+        mem_bar(VLD_VST);
         vsts(logsum, lse, 0, NORM_B32, rows);
         vsts(multiplier, multipliers, 0, NORM_B32, rows);
+        mem_bar(VST_VLD);
     }
 }
 
@@ -82,20 +79,13 @@ PTO_INTERNAL void outputNormalizeImpl(
 // Wait events follow PTO conventions.
 template <typename... WaitEvents>
 PTO_INST RecordEvent TOutputNormalize(
-    RowStateTile& lse, RowStateTile& multipliers, RowStateTile& anchor, RowStateTile& sum, RowStateTile& sink,
-    bool hasSink, WaitEvents&... events)
+    RowStateTile& lse, RowStateTile& multipliers, RowStateTile& maximum, RowStateTile& sum, RowStateTile& sink,
+    WaitEvents&... events)
 {
     WaitAllEvents(events...);
-    auto* anchorData = (__ubuf__ float*)anchor.data();
-    auto* sumData = (__ubuf__ float*)sum.data();
-    auto* sinkData = (__ubuf__ float*)sink.data();
-    auto* lseData = (__ubuf__ float*)lse.data();
-    auto* multiplierData = (__ubuf__ float*)multipliers.data();
-    if (hasSink) {
-        detail::outputNormalizeImpl<true>(anchorData, sumData, sinkData, lseData, multiplierData);
-    } else {
-        detail::outputNormalizeImpl<false>(anchorData, sumData, sinkData, lseData, multiplierData);
-    }
+    detail::outputNormalizeImpl(
+        (__ubuf__ float*)maximum.data(), (__ubuf__ float*)sum.data(), (__ubuf__ float*)sink.data(),
+        (__ubuf__ float*)lse.data(), (__ubuf__ float*)multipliers.data());
     return {};
 }
 

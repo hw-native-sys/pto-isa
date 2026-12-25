@@ -16,7 +16,6 @@ import ml_dtypes
 import numpy as np
 
 DIM = 512
-TILE_N = 128
 CACHE_GROUP = 16
 TOKEN_BYTES = DIM // 2 + DIM // CACHE_GROUP
 CACHE_FORMAT = "deepseek_fp4_288_e4m3_sf16"
@@ -52,7 +51,7 @@ def quantize_fp4_cache(values):
     """
     values = np.asarray(values, dtype=np.float32)
     if values.shape[-1] != DIM or not np.all(np.isfinite(values)):
-        raise ValueError("FP4 cache input must be finite and have last dimension 512")
+        raise ValueError("FP4 cache input must be finite and have last dimension512")
     blocks = values.reshape(*values.shape[:-1], DIM // CACHE_GROUP, CACHE_GROUP)
     maximum = np.max(np.abs(blocks), axis=-1)
     scales = np.clip(maximum / 6, 2.0**-9, 448).astype(ml_dtypes.float8_e4m3fn)
@@ -71,7 +70,7 @@ def quantize_fp4_cache(values):
 def dequantize_fp4_cache(cache):
     cache = np.asarray(cache)
     if cache.dtype != np.uint8 or cache.shape[-1] != TOKEN_BYTES:
-        raise ValueError("FP4 records must be uint8 with 288 bytes per token")
+        raise ValueError("FP4 records must be uint8 with288 bytes per token")
     packed = cache[..., : DIM // 2]
     codes = np.empty((*cache.shape[:-1], DIM), dtype=np.uint8)
     codes[..., ::2], codes[..., 1::2] = packed & 15, packed >> 4
@@ -187,7 +186,9 @@ def _attention(query, kv, valid_mask, sink, device, scale, tile_n, rescale_trace
         pending[flush] = 0
         with np.errstate(over="ignore", under="ignore"):
             probability = np.where(mask, np.exp(scores - anchor[:, None]), np.float32(0))
-        local_sum = probability[:, :64] + probability[:, 64:]
+        local_sum = probability[:, :64].copy()
+        if tile_n == 128:
+            local_sum += probability[:, 64:]
         row_sum = row_sum * alpha + local_sum.sum(axis=-1)
         for token in range(0, len(tile), 64):
             pending += bf16(probability[:, token : token + 64]) @ tile[token : token + 64]
@@ -208,18 +209,19 @@ def sparse_attention(
     extra_topk_length=None,
     device=False,
     softmax_scale=None,
-    tile_n=TILE_N,
+    tile_n=128,
     p_scale=1,
     rescale_trace=None,
     rescale_stats=None,
 ):
     """Sparse physical-index semantics with 288-byte FP4 main/extra caches.
 
-    Return BF16-rounded output [B, Q, H, 512] and contiguous FP32 LSE [B, Q, H].
     Only -1 is invalid. Other active-prefix indices must be within the physical
     cache allocation; entries outside each supplied prefix are ignored.
-    Each cache is padded to a 128-token boundary before concatenation, matching
+    Each cache is padded to its own tile_n boundary before concatenation, matching
     the independent main/extra tile loops.
+    tile_n changes online softmax/P quantization boundaries in the device model;
+    the mathematical output and input quantization are independent of tile_n.
     Device P is BF16(exp(score - held_anchor)). Each 32-head AIV changes its
     anchor when any row exceeds ln(256) of slack. Either AIV requests an accumulated
     L0C segment flush before the current PV. The denominator shares that anchor.
@@ -234,17 +236,17 @@ def sparse_attention(
     Statistics are collected during the existing device pass, independently of alpha.
     """
     q = np.asarray(q)
-    if not isinstance(tile_n, (int, np.integer)) or tile_n != TILE_N:
-        raise ValueError(f"tile_n must be {TILE_N}")
+    if not isinstance(tile_n, (int, np.integer)) or tile_n not in (64, 128):
+        raise ValueError("tile_n must be 64 or 128")
     if not isinstance(p_scale, (int, np.integer)) or p_scale != 1:
         raise ValueError("BF16 probability_scale must be 1")
     if q.ndim != 4:
-        raise ValueError("Q must have shape [B, Sq, H, 512]")
+        raise ValueError("Q must have shape[B,Sq,H,512]")
     batch, seq_q, heads, _ = q.shape
     if heads not in (64, 128) or q.shape[-1] != DIM or batch < 1 or seq_q < 1:
         raise ValueError("invalid query shape")
     if sink is not None and (np.asarray(sink).shape != (heads,) or np.any(np.isnan(sink))):
-        raise ValueError("sink must have shape [H] and contain no NaN")
+        raise ValueError("sink must have shape[H] and contain no NaN")
     query = decode_bf16(q)
     if not np.all(np.isfinite(query)):
         raise ValueError("Q must contain finite BF16 values")
@@ -252,10 +254,10 @@ def sparse_attention(
     def scope(cache, index, lengths):
         cache, index = np.asarray(cache), np.asarray(index)
         if cache.ndim != 3 or cache.shape[1] < 1:
-            raise ValueError("cache must have shape [pages, pageSize, 288]")
+            raise ValueError("cache must have shape[pages,pageSize,288]")
         values = dequantize_fp4_cache(cache).reshape(-1, DIM)
         if index.dtype != np.int32 or index.ndim != 3 or index.shape[:2] != (batch, seq_q):
-            raise ValueError("indices must be int32 with shape [B, Sq, topK]")
+            raise ValueError("indices must be int32[B,Sq,topK]")
         if lengths is not None:
             lengths = np.asarray(lengths)
             if (
@@ -264,7 +266,7 @@ def sparse_attention(
                 or np.any(lengths < 0)
                 or np.any(lengths > index.shape[2])
             ):
-                raise ValueError("topk_length must be int32 with shape [B] and values in [0, topK]")
+                raise ValueError("topk_length must be int32[B] in[0,topK]")
         for b in range(batch):
             length = index.shape[-1] if lengths is None else int(lengths[b])
             active = index[b, :, :length]
@@ -280,7 +282,7 @@ def sparse_attention(
     elif extra_indices is not None or extra_topk_length is not None:
         raise ValueError("extra indices/length require extra cache")
     output = np.zeros(q.shape, dtype=np.float32)
-    lse = np.empty((batch, seq_q, heads), dtype=np.float32)
+    lse = np.full((batch, heads, seq_q), np.inf, dtype=np.float32)
     scale = np.float32(DIM**-0.5 if softmax_scale is None else softmax_scale)
     if not np.isfinite(scale):
         raise ValueError("softmax_scale must be finite")
@@ -313,5 +315,5 @@ def sparse_attention(
             if device and rescale_stats is not None:
                 for job in rescale_stats["per_job"][first_job:]:
                     job["batch"], job["query"] = b, s
-            output[b, s], lse[b, s] = bf16(out), row_lse
+            output[b, s], lse[b, :, s] = bf16(out), row_lse
     return output, lse

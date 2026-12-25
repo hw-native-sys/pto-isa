@@ -27,12 +27,7 @@ def prepare(toolkit, soc, cores, cache):
         source = toolkit / "simulator" / soc / "lib"
     config = json.loads((source / "config.json").read_text())
     stars = json.loads((source / "config_stars.json").read_text())
-    topology = stars["model_top"]
-    maximum = int(topology["num_aic"])
-    vectors = int(topology["num_aiv"])
-    if maximum <= 0 or vectors <= 0 or vectors % maximum:
-        raise ValueError("The simulator must have a positive whole number of AIVs per AIC")
-    vectors_per_core = vectors // maximum
+    maximum = int(stars["model_top"]["num_aic"])
     if not 1 <= cores <= maximum:
         raise ValueError(f"--cores must be between 1 and {maximum}")
     libraries = sorted(path for path in source.iterdir() if path.is_file() and ".so" in path.name)
@@ -44,14 +39,14 @@ def prepare(toolkit, soc, cores, cache):
             for block in iter(lambda: stream.read(1024 * 1024), b""):
                 digest.update(block)
     identity = digest.hexdigest()
-    target = cache / soc / identity[:16] / f"cores{cores}-aiv{vectors_per_core}"
+    target = cache / soc / identity[:16] / f"cores{cores}"
     if target.is_dir():
         return target
     target.parent.mkdir(parents=True, exist_ok=True)
     config["LOG"]["core_enable_mask"] = [hex((1 << cores) - 1)]
     config["LOG"]["rotating_file_size"] = 1024 * 1024 * 1024
-    topology["num_aic"] = cores
-    topology["num_aiv"] = vectors_per_core * cores
+    stars["model_top"]["num_aic"] = cores
+    stars["model_top"]["num_aiv"] = 2 * cores
     with tempfile.TemporaryDirectory(prefix="prepare.", dir=target.parent) as temporary:
         stage = Path(temporary) / "lib"
         stage.mkdir()

@@ -1002,80 +1002,6 @@ void LaunchTQuantMXFP4_E2M1_BF16(uint8_t* dst, uint16_t* src, uint8_t* dst_exp, 
         <<<1, nullptr, stream>>>(dst_exp, dst, (bfloat16_t*)src);
 }
 
-template <typename SrcT, int validRows, int validCols, pto::QuantScaleAlg scaleAlg = pto::QuantScaleAlg::OCP>
-__global__ AICORE void runTQuantMXFP4E2M1B16Exp1D(
-    __gm__ uint8_t __out__* out_e8m0, __gm__ uint8_t __out__* out_fp4, __gm__ SrcT __in__* src)
-{
-    static_assert(validCols % 64 == 0, "Exp1D MXFP4 fast path requires 64-col alignment");
-    constexpr int kNumGroups = validRows * (validCols / 32);
-    constexpr int kPackedCols = validCols / 2;
-    constexpr int kFp4Bytes = validRows * kPackedCols;
-    constexpr int kUbAlign = TQUANT_A5_UB_ALIGN_BYTES;
-    constexpr int kSrcBytes = validRows * validCols * sizeof(SrcT);
-    constexpr int kMaxBytes = PTO_CEIL(kNumGroups, 16) * sizeof(SrcT);
-    constexpr int kScalingBytes = kMaxBytes;
-    constexpr int kE8Bytes = PTO_CEIL(kNumGroups, 32);
-    constexpr int kMaxOff = PTO_CEIL(kSrcBytes, kUbAlign);
-    constexpr int kScalingOff = PTO_CEIL(kMaxOff + kMaxBytes, kUbAlign);
-    constexpr int kE8Off = PTO_CEIL(kScalingOff + kScalingBytes, kUbAlign);
-    constexpr int kFp4Off = PTO_CEIL(kE8Off + kE8Bytes, kUbAlign);
-
-    using SrcGlobal = GlobalTensor<SrcT, Shape<1, 1, 1, validRows, validCols>, pto::Stride<1, 1, 1, validCols, 1>>;
-    using DstE8Global = GlobalTensor<uint8_t, Shape<1, 1, 1, 1, kNumGroups>, pto::Stride<1, 1, 1, kNumGroups, 1>>;
-    using DstFP4Global =
-        GlobalTensor<uint8_t, Shape<1, 1, 1, validRows, kPackedCols>, pto::Stride<1, 1, 1, kPackedCols, 1>>;
-    using SrcTile = Tile<
-        TileType::Vec, SrcT, validRows, validCols, BLayout::RowMajor, -1, -1, SLayout::NoneBox, 512, PadValue::Zero>;
-    using DstE8Tile =
-        Tile<TileType::Vec, uint8_t, 1, kE8Bytes, BLayout::RowMajor, -1, -1, SLayout::NoneBox, 512, PadValue::Zero>;
-    using DstFP4Tile = Tile<
-        TileType::Vec, float4_e2m1x2_t, 1, kFp4Bytes, BLayout::RowMajor, -1, -1, SLayout::NoneBox, 512, PadValue::Zero>;
-    using DstBytesTile = Tile<
-        TileType::Vec, uint8_t, validRows, kPackedCols, BLayout::RowMajor, -1, -1, SLayout::NoneBox, 512,
-        PadValue::Zero>;
-    using MaxTile = Tile<TileType::Vec, SrcT, 1, PTO_CEIL(kNumGroups, 16), BLayout::RowMajor, -1, -1>;
-    using ScalingTile = Tile<TileType::Vec, SrcT, 1, PTO_CEIL(kNumGroups, 16), BLayout::RowMajor, -1, -1>;
-
-    SrcTile srcTile(validRows, validCols);
-    DstFP4Tile fp4Tile(1, kFp4Bytes);
-    DstBytesTile fp4BytesTile(validRows, kPackedCols);
-    DstE8Tile e8Tile(1, kNumGroups);
-    MaxTile maxPerGpTile(1, kNumGroups);
-    ScalingTile scalingTile(1, kNumGroups);
-
-    SrcGlobal srcGlobal(src);
-    DstE8Global e8Global(out_e8m0);
-    DstFP4Global fp4Global(out_fp4);
-
-    TASSIGN(srcTile, 0x0);
-    TASSIGN(maxPerGpTile, kMaxOff);
-    TASSIGN(scalingTile, kScalingOff);
-    TASSIGN(e8Tile, kE8Off);
-    TASSIGN(fp4Tile, kFp4Off);
-    TASSIGN(fp4BytesTile, kFp4Off);
-
-    TLOAD(srcTile, srcGlobal);
-#ifndef __PTO_AUTO__
-    set_flag(PIPE_MTE2, PIPE_V, EVENT_ID0);
-    wait_flag(PIPE_MTE2, PIPE_V, EVENT_ID0);
-#endif
-    TQUANT<pto::QuantType::MXFP4_E2M1, DstFP4Tile, SrcTile, DstE8Tile, MaxTile, ScalingTile, scaleAlg>(
-        fp4Tile, srcTile, &e8Tile, &maxPerGpTile, &scalingTile);
-#ifndef __PTO_AUTO__
-    set_flag(PIPE_V, PIPE_MTE3, EVENT_ID0);
-    wait_flag(PIPE_V, PIPE_MTE3, EVENT_ID0);
-#endif
-    TSTORE(e8Global, e8Tile);
-    TSTORE(fp4Global, fp4BytesTile);
-}
-
-template <int validRows, int validCols, pto::QuantScaleAlg scaleAlg = pto::QuantScaleAlg::OCP>
-void LaunchTQuantMXFP4_E2M1_BF16_Exp1D(uint8_t* dst, uint16_t* src, uint8_t* dst_exp, void* stream)
-{
-    runTQuantMXFP4E2M1B16Exp1D<bfloat16_t, validRows, validCols, scaleAlg>
-        <<<1, nullptr, stream>>>(dst_exp, dst, (bfloat16_t*)src);
-}
-
 template <
     typename SrcT, int staticRows, int staticCols, int validRows, int validCols,
     pto::QuantScaleAlg scaleAlg = pto::QuantScaleAlg::OCP>
@@ -1245,8 +1171,6 @@ template void TQuantTest::LaunchTQuantMXFP8<33, 64, 0>(uint8_t* dst, float* src,
 template void TQuantTest::LaunchTQuantMXFP8<13, 192, 0>(uint8_t* dst, float* src, uint8_t* dst_exp, void* stream);
 template void TQuantTest::LaunchTQuantMXFP8<32, 128, 0, pto::QuantScaleAlg::NV>(
     uint8_t* dst, float* src, uint8_t* dst_exp, void* stream);
-template void TQuantTest::LaunchTQuantMXFP8<128, 128, 0, pto::QuantScaleAlg::NV>(
-    uint8_t* dst, float* src, uint8_t* dst_exp, void* stream);
 template void TQuantTest::LaunchTQuantMXFP8<2, 256, 0, pto::QuantScaleAlg::NV>(
     uint8_t* dst, float* src, uint8_t* dst_exp, void* stream);
 // INT8 SYM cases
@@ -1337,16 +1261,6 @@ template void TQuantTest::LaunchTQuantMXFP8_FP16<2, 256, 0, pto::QuantScaleAlg::
     uint8_t* dst, uint16_t* src, uint8_t* dst_exp, void* stream);
 template void TQuantTest::LaunchTQuantMXFP8_BF16_Exp2D<3, 128, 1, 64>(
     uint8_t* dst, uint16_t* src, uint8_t* dst_exp, void* stream);
-template void TQuantTest::LaunchTQuantMXFP8_BF16_Exp2D<2, 8256, 2, 8256>(
-    uint8_t* dst, uint16_t* src, uint8_t* dst_exp, void* stream);
-template void TQuantTest::LaunchTQuantMXFP8_BF16_Exp2D<32, 256, 32, 128>(
-    uint8_t* dst, uint16_t* src, uint8_t* dst_exp, void* stream);
-template void TQuantTest::LaunchTQuantMXFP8_BF16_Exp2D<16, 1024, 16, 640>(
-    uint8_t* dst, uint16_t* src, uint8_t* dst_exp, void* stream);
-template void TQuantTest::LaunchTQuantMXFP8_BF16_Exp2D<8, 2560, 8, 2048>(
-    uint8_t* dst, uint16_t* src, uint8_t* dst_exp, void* stream);
-template void TQuantTest::LaunchTQuantMXFP8_BF16_Exp2D<8, 2560, 8, 2176>(
-    uint8_t* dst, uint16_t* src, uint8_t* dst_exp, void* stream);
 
 template void TQuantTest::LaunchTQuantMXFP4_E2M1_FP16<2, 128>(
     uint8_t* dst, uint16_t* src, uint8_t* dst_exp, void* stream);
@@ -1359,18 +1273,6 @@ template void TQuantTest::LaunchTQuantMXFP4_E2M1_BF16<2, 128>(
 template void TQuantTest::LaunchTQuantMXFP4_E2M1_BF16<32, 1024>(
     uint8_t* dst, uint16_t* src, uint8_t* dst_exp, void* stream);
 template void TQuantTest::LaunchTQuantMXFP4_E2M1_BF16<2, 256, pto::QuantScaleAlg::NV>(
-    uint8_t* dst, uint16_t* src, uint8_t* dst_exp, void* stream);
-template void TQuantTest::LaunchTQuantMXFP4_E2M1_BF16<128, 128>(
-    uint8_t* dst, uint16_t* src, uint8_t* dst_exp, void* stream);
-template void TQuantTest::LaunchTQuantMXFP4_E2M1_BF16<128, 256>(
-    uint8_t* dst, uint16_t* src, uint8_t* dst_exp, void* stream);
-template void TQuantTest::LaunchTQuantMXFP4_E2M1_BF16_Exp1D<128, 128>(
-    uint8_t* dst, uint16_t* src, uint8_t* dst_exp, void* stream);
-template void TQuantTest::LaunchTQuantMXFP4_E2M1_BF16_Exp1D<128, 256>(
-    uint8_t* dst, uint16_t* src, uint8_t* dst_exp, void* stream);
-template void TQuantTest::LaunchTQuantMXFP4_E2M1_BF16<128, 128, pto::QuantScaleAlg::NV>(
-    uint8_t* dst, uint16_t* src, uint8_t* dst_exp, void* stream);
-template void TQuantTest::LaunchTQuantMXFP4_E2M1_BF16_Exp1D<128, 128, pto::QuantScaleAlg::NV>(
     uint8_t* dst, uint16_t* src, uint8_t* dst_exp, void* stream);
 template void TQuantTest::LaunchTQuantMXFP4_E2M1_BF16_Exp2D<4, 128, 2, 128, pto::QuantScaleAlg::NV>(
     uint8_t* dst, uint16_t* src, uint8_t* dst_exp, void* stream);

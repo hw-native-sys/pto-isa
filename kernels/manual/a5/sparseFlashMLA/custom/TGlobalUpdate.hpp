@@ -19,96 +19,103 @@ namespace custom {
 using PartialOutputTile = Tile<TileType::Vec, float, AIV_M, PV_N>;
 // Fragment tiles retain the physical row stride of the complete running O.
 using OutputFragmentTile = Tile<TileType::Vec, float, AIV_M, D, BLayout::RowMajor, AIV_M, PV_N>;
-using OutputPairTile = Tile<TileType::Vec, float, AIV_M, D, BLayout::RowMajor, AIV_M, 2 * PV_N>;
 using PackedOutputFragmentTile = Tile<TileType::Vec, bfloat16_t, AIV_M, D * 2, BLayout::RowMajor, AIV_M, PV_N>;
 enum class GlobalUpdateMode { STEADY, FINAL };
 
 namespace detail {
-static_assert(PV_N == 128, "Each PV fragment contains two 64-lane vectors per row");
-
 // Combine the preceding resident segment with running O before rescaling.
 // Keep addition and multiplication separate to retain their rounding boundaries.
 template <bool Initialize>
-PTO_INTERNAL void updateSteadyVector(
-    __ubuf__ float*& partial, __ubuf__ float*& running, vector_f32 alpha, vector_f32& zero, MaskReg all)
-{
-    vector_f32 old, value;
-    if constexpr (!Initialize) {
-        vlds(old, running, 0, NORM);
-    }
-    vlds(value, partial, 64, NORM, POST_UPDATE);
-    if constexpr (Initialize) {
-        // Keep the addition to positive zero before scaling, including for signed zero.
-        vadd(value, zero, value, all, MODE_ZEROING);
-    } else {
-        vadd(value, old, value, all, MODE_ZEROING);
-    }
-    vmul(value, value, alpha, all, MODE_ZEROING);
-    vsts(value, running, 64, NORM_B32, all, POST_UPDATE);
-}
-
-template <bool Initialize>
-PTO_INTERNAL void globalUpdatePairRows(
-    __ubuf__ float* running, __ubuf__ float* alphas, __ubuf__ float* first, __ubuf__ float* second)
+PTO_INTERNAL void globalUpdateSteadyRows(__ubuf__ float* partial, __ubuf__ float* running, __ubuf__ float* alphas)
 {
     const auto all = pset_b32(PAT_ALL);
     vector_f32 zero;
     if constexpr (Initialize) {
+        // Preserve the +0 + partial rounding and signed-zero behavior.
         vbr(zero, 0.0f);
     }
 #pragma unroll 1
     for (uint16_t row = 0; row < AIV_M; ++row) {
         vector_f32 alpha;
         vlds(alpha, alphas, 1, BRC_B32, POST_UPDATE);
-        // Each PV fragment has its own pitch. Only running O spans the full row.
-        updateSteadyVector<Initialize>(first, running, alpha, zero, all);
-        updateSteadyVector<Initialize>(first, running, alpha, zero, all);
-        updateSteadyVector<Initialize>(second, running, alpha, zero, all);
-        updateSteadyVector<Initialize>(second, running, alpha, zero, all);
-        running += D - 2 * PV_N;
-    }
-}
-
-PTO_INTERNAL void globalUpdatePairImpl(
-    __ubuf__ float* running, __ubuf__ float* alphas, bool initialize, __ubuf__ float* first, __ubuf__ float* second)
-{
-    __VEC_SCOPE__
-    {
-        if (initialize) {
-            globalUpdatePairRows<true>(running, alphas, first, second);
-        } else {
-            globalUpdatePairRows<false>(running, alphas, first, second);
+        // Four fixed pointer steps traverse each output fragment.
+        // Stores advance running O after loading its prior value.
+        {
+            vector_f32 old, value;
+            if constexpr (!Initialize) {
+                vlds(old, running, 0, NORM);
+            }
+            vlds(value, partial, 64, NORM, POST_UPDATE);
+            if constexpr (Initialize) {
+                vadd(value, zero, value, all, MODE_ZEROING);
+            } else {
+                vadd(value, old, value, all, MODE_ZEROING);
+            }
+            vmul(value, value, alpha, all, MODE_ZEROING);
+            vsts(value, running, 64, NORM_B32, all, POST_UPDATE);
+        }
+        {
+            vector_f32 old, value;
+            if constexpr (!Initialize) {
+                vlds(old, running, 0, NORM);
+            }
+            vlds(value, partial, 64, NORM, POST_UPDATE);
+            if constexpr (Initialize) {
+                vadd(value, zero, value, all, MODE_ZEROING);
+            } else {
+                vadd(value, old, value, all, MODE_ZEROING);
+            }
+            vmul(value, value, alpha, all, MODE_ZEROING);
+            vsts(value, running, 64, NORM_B32, all, POST_UPDATE);
+        }
+        {
+            vector_f32 old, value;
+            if constexpr (!Initialize) {
+                vlds(old, running, 0, NORM);
+            }
+            vlds(value, partial, 64, NORM, POST_UPDATE);
+            if constexpr (Initialize) {
+                vadd(value, zero, value, all, MODE_ZEROING);
+            } else {
+                vadd(value, old, value, all, MODE_ZEROING);
+            }
+            vmul(value, value, alpha, all, MODE_ZEROING);
+            vsts(value, running, 64, NORM_B32, all, POST_UPDATE);
+        }
+        {
+            vector_f32 old, value;
+            if constexpr (!Initialize) {
+                vlds(old, running, 0, NORM);
+            }
+            vlds(value, partial, 64, NORM, POST_UPDATE);
+            if constexpr (Initialize) {
+                vadd(value, zero, value, all, MODE_ZEROING);
+            } else {
+                vadd(value, old, value, all, MODE_ZEROING);
+            }
+            vmul(value, value, alpha, all, MODE_ZEROING);
+            // Skip the other fragment's 256 columns to the next row.
+            vsts(value, running, 64 + D - PV_N, NORM_B32, all, POST_UPDATE);
         }
     }
 }
 
-// Skip the rest of the physical row after the last 64-lane vector.
-template <bool Initialize, bool Last>
-PTO_INTERNAL void updateFinalVector(
-    __ubuf__ float*& partial, __ubuf__ float*& running, __ubuf__ bfloat16_t*& output, vector_f32 multiplier,
-    vector_f32& zero, MaskReg all)
+PTO_INTERNAL void globalUpdateSteadyImpl(
+    __ubuf__ float* partial, __ubuf__ float* running, __ubuf__ float* alphas, bool initialize)
 {
-    constexpr uint32_t RUNNING_STEP = 64 + (Last ? D - PV_N : 0);
-    constexpr uint32_t OUTPUT_STEP = 64 + (Last ? 2 * D - PV_N : 0);
-    vector_f32 old, value;
-    vector_bf16 converted;
-    if constexpr (!Initialize) {
-        vlds(old, running, RUNNING_STEP, NORM, POST_UPDATE);
+    __VEC_SCOPE__
+    {
+        if (initialize) {
+            globalUpdateSteadyRows<true>(partial, running, alphas);
+        } else {
+            globalUpdateSteadyRows<false>(partial, running, alphas);
+        }
     }
-    vlds(value, partial, 64, NORM, POST_UPDATE);
-    if constexpr (Initialize) {
-        vadd(value, zero, value, all, MODE_ZEROING);
-    } else {
-        vadd(value, old, value, all, MODE_ZEROING);
-    }
-    vmul(value, value, multiplier, all, MODE_ZEROING);
-    vcvt(converted, value, all, ROUND_R, RS_DISABLE, PART_EVEN);
-    vsts(converted, output, OUTPUT_STEP, PK_B32, all, POST_UPDATE);
 }
 
 // The final resident segment uses the held normalization basis.
-// Packed output keeps the FP32 row pitch. Ascending fragments write only
-// behind their running-O reads, including when the cast spans four VFs.
+// Packed output aliases running O with its FP32 byte pitch. Fragment 0 packs
+// behind ascending reads; fragment 1 starts after fragment 0 reads its input.
 template <bool Initialize>
 PTO_INTERNAL void globalUpdateFinalRows(
     __ubuf__ float* partial, __ubuf__ float* running, __ubuf__ bfloat16_t* output, __ubuf__ float* multipliers)
@@ -116,15 +123,77 @@ PTO_INTERNAL void globalUpdateFinalRows(
     const auto all = pset_b32(PAT_ALL);
     vector_f32 zero;
     if constexpr (Initialize) {
-        // Keep the +0 addition on initialization for signed-zero behavior.
+        // Preserve the +0 + partial rounding and signed-zero behavior.
         vbr(zero, 0.0f);
     }
 #pragma unroll 1
     for (uint16_t row = 0; row < AIV_M; ++row) {
         vector_f32 multiplier;
         vlds(multiplier, multipliers, 1, BRC_B32, POST_UPDATE);
-        updateFinalVector<Initialize, false>(partial, running, output, multiplier, zero, all);
-        updateFinalVector<Initialize, true>(partial, running, output, multiplier, zero, all);
+        {
+            vector_f32 old, value;
+            vector_bf16 converted;
+            if constexpr (!Initialize) {
+                vlds(old, running, 64, NORM, POST_UPDATE);
+            }
+            vlds(value, partial, 64, NORM, POST_UPDATE);
+            if constexpr (Initialize) {
+                vadd(value, zero, value, all, MODE_ZEROING);
+            } else {
+                vadd(value, old, value, all, MODE_ZEROING);
+            }
+            vmul(value, value, multiplier, all, MODE_ZEROING);
+            vcvt(converted, value, all, ROUND_R, RS_DISABLE, PART_EVEN);
+            vsts(converted, output, 64, PK_B32, all, POST_UPDATE);
+        }
+        {
+            vector_f32 old, value;
+            vector_bf16 converted;
+            if constexpr (!Initialize) {
+                vlds(old, running, 64, NORM, POST_UPDATE);
+            }
+            vlds(value, partial, 64, NORM, POST_UPDATE);
+            if constexpr (Initialize) {
+                vadd(value, zero, value, all, MODE_ZEROING);
+            } else {
+                vadd(value, old, value, all, MODE_ZEROING);
+            }
+            vmul(value, value, multiplier, all, MODE_ZEROING);
+            vcvt(converted, value, all, ROUND_R, RS_DISABLE, PART_EVEN);
+            vsts(converted, output, 64, PK_B32, all, POST_UPDATE);
+        }
+        {
+            vector_f32 old, value;
+            vector_bf16 converted;
+            if constexpr (!Initialize) {
+                vlds(old, running, 64, NORM, POST_UPDATE);
+            }
+            vlds(value, partial, 64, NORM, POST_UPDATE);
+            if constexpr (Initialize) {
+                vadd(value, zero, value, all, MODE_ZEROING);
+            } else {
+                vadd(value, old, value, all, MODE_ZEROING);
+            }
+            vmul(value, value, multiplier, all, MODE_ZEROING);
+            vcvt(converted, value, all, ROUND_R, RS_DISABLE, PART_EVEN);
+            vsts(converted, output, 64, PK_B32, all, POST_UPDATE);
+        }
+        {
+            vector_f32 old, value;
+            vector_bf16 converted;
+            if constexpr (!Initialize) {
+                vlds(old, running, 320, NORM, POST_UPDATE);
+            }
+            vlds(value, partial, 64, NORM, POST_UPDATE);
+            if constexpr (Initialize) {
+                vadd(value, zero, value, all, MODE_ZEROING);
+            } else {
+                vadd(value, old, value, all, MODE_ZEROING);
+            }
+            vmul(value, value, multiplier, all, MODE_ZEROING);
+            vcvt(converted, value, all, ROUND_R, RS_DISABLE, PART_EVEN);
+            vsts(converted, output, 832, PK_B32, all, POST_UPDATE);
+        }
     }
 }
 
@@ -149,14 +218,13 @@ PTO_INTERNAL void globalUpdateFinalImpl(
 // Wait events follow PTO conventions.
 template <GlobalUpdateMode Mode, typename... WaitEvents>
 PTO_INST RecordEvent TGlobalUpdate(
-    OutputPairTile& running, PartialOutputTile& first, PartialOutputTile& second, RowStateTile& alphas, bool initialize,
+    OutputFragmentTile& running, PartialOutputTile& partial, RowStateTile& alphas, bool initialize,
     WaitEvents&... events)
 {
     WaitAllEvents(events...);
     static_assert(Mode == GlobalUpdateMode::STEADY);
-    detail::globalUpdatePairImpl(
-        (__ubuf__ float*)running.data(), (__ubuf__ float*)alphas.data(), initialize, (__ubuf__ float*)first.data(),
-        (__ubuf__ float*)second.data());
+    detail::globalUpdateSteadyImpl(
+        (__ubuf__ float*)partial.data(), (__ubuf__ float*)running.data(), (__ubuf__ float*)alphas.data(), initialize);
     return {};
 }
 

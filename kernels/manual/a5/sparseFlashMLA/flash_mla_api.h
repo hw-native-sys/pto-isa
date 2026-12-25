@@ -12,8 +12,8 @@ See LICENSE in the root of the software repository for the full text of the Lice
 
 #include <cstdint>
 
-// Ascend A5 sparse attention supports 64 or 128 query heads.
-// Each query or dequantized KV vector has 512 features, including RoPE.
+// Sparse indices address physical tokens in cache; -1 entries are masked.
+// Query and dequantized K/V use one 512-feature vector, including RoPE.
 struct FlashMLABf16Config {
     int32_t batchSize = 1;
     int32_t queryLength = 1;
@@ -28,22 +28,17 @@ struct FlashMLABf16Config {
     int32_t extraPageSize = 256;
 };
 
-// q and output use BF16 [B,Q,H,512]. cache and extraCache each store bytes in
-// [pages,pageSize,288] order. Each record holds 256 packed E2M1 bytes followed
-// by 32 finite E4M3 scale bytes, one per 16 features. The low nibble holds
-// the even feature. Decoded K/V and P use BF16. QK and PV accumulate in FP32,
-// and the kernel keeps row and running output state in FP32.
-// The indices tensor uses int32 [B,Q,topK] and holds physical token indices.
-// A value of -1 masks the entry. Optional topkLength uses int32 [B] in
-// [0,topK]. The extra selection follows the same contract with its own
-// cache and extraTopK.
-// The caller validates active indices, prefix lengths and finite Q/cache data.
-// The optional sink uses FP32 [H] and contributes to output normalization.
-// lse now uses contiguous FP32 [B,Q,H] and excludes the sink. For Q > 1,
-// callers consuming [B,H,Q] must use element strides [Q*H,1,H] or transpose
-// and copy. Empty selections produce zero output and positive-infinity LSE.
-// LaunchFlashMLABf16 keeps its signature and supports only 128-token tiles.
-// Bound launchCount by the available AICs. Each AIC processes its assigned jobs.
+// q: BF16 [B,Q,H,512]. cache/extraCache: [pages,pageSize,288], consisting
+// of packed E2M1[256] followed by E4M3[32], one scale per 16 features.
+// Each 16-feature group uses its finite signed or zero E4M3 scale.
+// K/V dequantization and P are BF16. QK/PV accumulate in FP32, and online
+// maxima, denominator, alpha rescaling and running output remain FP32.
+// indices: int32 [B,Q,topK]; optional topkLength: int32 [B] in [0,topK].
+// extraIndices/extraTopkLength follow the same contract for extraTopK.
+// The caller validates device indices, prefix lengths, and finite Q/cache data.
+// sink: optional float32 [H]. output: BF16 [B,Q,H,512], lse: FP32 [B,H,Q].
+// Empty selections produce zero output and positive-infinity LSE.
+// launchCount is bounded by available AICs; jobs are distributed persistently.
 extern "C" void LaunchFlashMLABf16(
     void* output, float* lse, const uint16_t* q, const uint8_t* cache, const float* sink, const int32_t* indices,
     const int32_t* topkLength, const uint8_t* extraCache, const int32_t* extraIndices, const int32_t* extraTopkLength,

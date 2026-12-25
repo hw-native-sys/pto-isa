@@ -17,7 +17,7 @@
 | 矩阵乘 | 9 |
 | 数据搬运 / 布局 | 15 |
 | 复杂指令 | 20 |
-| 核间通信 | 4 |
+| Cross-core Communication | 4 |
 | 总计 | 138 |
 
 ## D.3 头文件同步状态
@@ -165,10 +165,10 @@
 | 复杂指令 | `TQUANT_HIF4` | `complex` | `dst, src, scale` | `docs/zh/isa/TQUANT_HIF4.md` |
 | 复杂指令 | `TDEQUANT` | `elementwise` | `dst, src, scale, offset` | `docs/zh/isa/TDEQUANT.md` |
 | 复杂指令 | `THISTOGRAM` | `complex` | `dst, src, idx` | `docs/zh/isa/THISTOGRAM.md` |
-| 核间通信 | `TALLOC` | `comm` | `pipe, gmTensor` | `docs/zh/isa/TALLOC.md` |
-| 核间通信 | `TPUSH` | `comm` | `pipe, tile` | `docs/zh/isa/TPUSH.md` |
-| 核间通信 | `TPOP` | `comm` | `pipe, tile` | `docs/zh/isa/TPOP.md` |
-| 核间通信 | `TFREE` | `comm` | `pipe` | `docs/zh/isa/TFREE.md` |
+| Cross-core Communication | `TALLOC` | `comm` | `pipe, gmTensor` | `docs/zh/isa/TALLOC.md` |
+| Cross-core Communication | `TPUSH` | `comm` | `pipe, tile` | `docs/zh/isa/TPUSH.md` |
+| Cross-core Communication | `TPOP` | `comm` | `pipe, tile` | `docs/zh/isa/TPOP.md` |
+| Cross-core Communication | `TFREE` | `comm` | `pipe` | `docs/zh/isa/TFREE.md` |
 
 ## D.5 说明
 

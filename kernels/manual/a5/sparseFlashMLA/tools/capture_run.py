@@ -42,8 +42,6 @@ def command_output(command, cwd=None):
 
 def capture(source, build, fixture, simulator, command, mode, soc):
     sources = {}
-    # The mixed CCE build can emit a host-only depfile that omits device
-    # headers, including MGather and TStore. Capture all potential PTO inputs.
     pto_include = source.parents[3] / "include" / "pto"
     source_scope = {
         "kernel_root": str(source),

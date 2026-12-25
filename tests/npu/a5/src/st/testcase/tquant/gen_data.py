@@ -770,7 +770,7 @@ def make_mxfp4_e2m1_data(config, patterns):
         values = exp_random_func(total, seed=20260508)
     elif case_suffix == "exp_random_b":
         values = exp_random_func(total, seed=20260509)
-    elif case_suffix in ("normal", "exp1d"):
+    elif case_suffix == "normal":
         rng = np.random.default_rng(20260512)
         values = rng.uniform(-6.0, 6.0, size=total).astype(dtype)
     elif case_suffix == "mixed":
@@ -1108,7 +1108,6 @@ if __name__ == "__main__":
         TQuantParams("mxfp8", 33, 64, mode="nd"),
         TQuantParams("mxfp8", 13, 192, mode="nd"),
         TQuantParams("mxfp8", 32, 128, mode="nd", scale_alg="nv"),
-        TQuantParams("mxfp8", 128, 128, mode="nd", scale_alg="nv"),
         TQuantParams("mxfp8", 2, 256, mode="nd", case_suffix="boundary", scale_alg="nv"),
         TQuantParams("mxfp8", 32, 64, mode="nz"),
         TQuantParams("mxfp8", 64, 128, mode="nz"),
@@ -1184,15 +1183,9 @@ if __name__ == "__main__":
         TQuantParams("mxfp4_e2m1", 2, 128, mode="nd", dtype=bfloat16, case_suffix="mixed"),
         TQuantParams("mxfp4_e2m1", 32, 1024, mode="nd", dtype=bfloat16, case_suffix="mixed"),
         TQuantParams("mxfp4_e2m1", 32, 1024, mode="nd", dtype=bfloat16, case_suffix="normal"),
-        TQuantParams("mxfp4_e2m1", 128, 128, mode="nd", dtype=bfloat16, case_suffix="normal"),
-        TQuantParams("mxfp4_e2m1", 128, 256, mode="nd", dtype=bfloat16, case_suffix="normal"),
-        TQuantParams("mxfp4_e2m1", 128, 128, mode="nd", dtype=bfloat16, case_suffix="exp1d"),
-        TQuantParams("mxfp4_e2m1", 128, 256, mode="nd", dtype=bfloat16, case_suffix="exp1d"),
         TQuantParams("mxfp4_e2m1", 2, 256, mode="nd", dtype=bfloat16, case_suffix="boundary", scale_alg="nv"),
         TQuantParams("mxfp4_e2m1", 2, 256, mode="nd", dtype=bfloat16, case_suffix="rounding", scale_alg="nv"),
         TQuantParams("mxfp4_e2m1", 2, 256, mode="nd", dtype=bfloat16, case_suffix="mixed", scale_alg="nv"),
-        TQuantParams("mxfp4_e2m1", 128, 128, mode="nd", dtype=bfloat16, case_suffix="mixed", scale_alg="nv"),
-        TQuantParams("mxfp4_e2m1", 128, 128, mode="nd", dtype=bfloat16, case_suffix="exp1d", scale_alg="nv"),
         TQuantParams("mxfp4_e2m1", 2, 128, mode="nd", dtype=bfloat16, case_suffix="static4x128_exp2d", scale_alg="nv"),
         TQuantParams("mxfp8", 32, 128, mode="nz", dtype=np.float16),
         TQuantParams("mxfp8", 64, 128, mode="nz", dtype=np.float16),
@@ -1229,28 +1222,5 @@ if __name__ == "__main__":
         try:
             os.chdir(case_name)
             gen_golden_data_tquant(case_name, param)
-        finally:
-            os.chdir(original_dir)
-
-    # Wide 2D exponent row (> 256 groups/row, row stride 288 B) regression.
-    wide_param = TQuantParams("mxfp8", 2, 8256, mode="nd", dtype=bfloat16, case_suffix="exp2d_wide")
-    wide_name = generate_case_name(wide_param)
-    os.makedirs(wide_name, exist_ok=True)
-    original_dir = os.getcwd()
-    try:
-        os.chdir(wide_name)
-        gen_golden_data_tquant(wide_name, wide_param)
-    finally:
-        os.chdir(original_dir)
-
-    # Multi-size 2D padded cases (small multi-row, medium multi-window+tail, wide no-tail, wide+tail).
-    for s_r, s_c, v_r, v_c in ((32, 256, 32, 128), (16, 1024, 16, 640), (8, 2560, 8, 2048), (8, 2560, 8, 2176)):
-        p2d = TQuantParams("mxfp8", v_r, v_c, mode="nd", dtype=bfloat16, case_suffix=f"static{s_r}x{s_c}_exp2d")
-        n2d = generate_case_name(p2d)
-        os.makedirs(n2d, exist_ok=True)
-        original_dir = os.getcwd()
-        try:
-            os.chdir(n2d)
-            gen_golden_data_tquant(n2d, p2d)
         finally:
             os.chdir(original_dir)

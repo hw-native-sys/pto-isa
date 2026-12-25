@@ -25,10 +25,10 @@ import numpy as np
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "golden"))
 import gen_data
 from gen_validation import encode_exact
-from reference import DIM, TILE_N, TOKEN_BYTES, _attention, bf16_bits, sparse_attention
+from reference import DIM, TOKEN_BYTES, _attention, bf16_bits, sparse_attention
 
 
-def run_tiles(scores, *, coefficients=None, valid=None, stats=None, trace=None):
+def run_tiles(scores, *, coefficients=None, valid=None, stats=None, trace=None, tile_n=64):
     """Use exact BF16 scores so predicate expectations need no numerical oracle."""
     scores = np.asarray(scores, dtype=np.float32)
     if scores.ndim == 1:
@@ -36,11 +36,11 @@ def run_tiles(scores, *, coefficients=None, valid=None, stats=None, trace=None):
     heads = 64 if coefficients is None else len(coefficients)
     query = np.zeros((heads, DIM), dtype=np.float32)
     query[:, : scores.shape[1]] = 1 if coefficients is None else coefficients
-    values = np.zeros((len(scores) * TILE_N, DIM), dtype=np.float32)
-    values[:, : scores.shape[1]] = scores.repeat(TILE_N, axis=0)
-    values[:, 16] = np.repeat(np.arange(1, len(scores) + 1), TILE_N)
-    mask = np.ones(len(values), dtype=bool) if valid is None else np.repeat(valid, TILE_N)
-    return _attention(query, values, mask, None, True, np.float32(1), TILE_N, trace, stats)
+    values = np.zeros((len(scores) * tile_n, DIM), dtype=np.float32)
+    values[:, : scores.shape[1]] = scores.repeat(tile_n, axis=0)
+    values[:, 16] = np.repeat(np.arange(1, len(scores) + 1), tile_n)
+    mask = np.ones(len(values), dtype=bool) if valid is None else np.repeat(valid, tile_n)
+    return _attention(query, values, mask, None, True, np.float32(1), tile_n, trace, stats)
 
 
 class RescaleStatisticsTests(unittest.TestCase):
@@ -85,38 +85,42 @@ class RescaleStatisticsTests(unittest.TestCase):
         self.assertEqual([job["trigger_tiles"] for job in stats["per_job"]], [[1, 3], [2]])
 
     def test_empty_and_all_masked_jobs_keep_length_based_denominators_and_labels(self):
-        stats = {}
-        q = np.zeros((2, 2, 128, DIM), dtype=np.uint16)
-        cache = encode_exact(np.zeros((1, 1, DIM), dtype=np.float32))
-        indices = np.full((2, 2, 2 * TILE_N + 1), -1, dtype=np.int32)
-        out, lse = sparse_attention(
-            q,
-            cache,
-            indices,
-            topk_length=np.array([0, 2 * TILE_N + 1], dtype=np.int32),
-            device=True,
-            rescale_stats=stats,
-        )
-        np.testing.assert_array_equal(out, 0)
-        self.assertTrue(np.all(np.isposinf(lse)))
-        self.assertEqual(stats["eligible_decisions"], 8)
-        self.assertEqual(stats["conditional_flushes"], 0)
-        self.assertEqual(stats["rate_percent"], 0)
-        self.assertEqual(
-            [(j["batch"], j["query"], j["head_group"]) for j in stats["per_job"]],
-            [(b, s, h) for b in range(2) for s in range(2) for h in range(2)],
-        )
-        self.assertEqual([j["eligible_decisions"] for j in stats["per_job"]], [0] * 4 + [2] * 4)
-        self.assertTrue(all(j["trigger_tiles"] == [] for j in stats["per_job"]))
+        for tile_n in (64, 128):
+            with self.subTest(tile_n=tile_n):
+                stats = {}
+                q = np.zeros((2, 2, 128, DIM), dtype=np.uint16)
+                cache = encode_exact(np.zeros((1, 1, DIM), dtype=np.float32))
+                indices = np.full((2, 2, 2 * tile_n + 1), -1, dtype=np.int32)
+                out, lse = sparse_attention(
+                    q,
+                    cache,
+                    indices,
+                    topk_length=np.array([0, 2 * tile_n + 1], dtype=np.int32),
+                    tile_n=tile_n,
+                    device=True,
+                    rescale_stats=stats,
+                )
+                np.testing.assert_array_equal(out, 0)
+                self.assertTrue(np.all(np.isposinf(lse)))
+                self.assertEqual(stats["eligible_decisions"], 8)
+                self.assertEqual(stats["conditional_flushes"], 0)
+                self.assertEqual(stats["rate_percent"], 0)
+                self.assertEqual(
+                    [(j["batch"], j["query"], j["head_group"]) for j in stats["per_job"]],
+                    [(b, s, h) for b in range(2) for s in range(2) for h in range(2)],
+                )
+                self.assertEqual([j["eligible_decisions"] for j in stats["per_job"]], [0] * 4 + [2] * 4)
+                self.assertTrue(all(j["trigger_tiles"] == [] for j in stats["per_job"]))
 
     def test_no_post_initial_tile_has_undefined_rate(self):
-        for width in (0, 1, TILE_N):
+        for width in (0, 1, 64):
             stats = {}
             sparse_attention(
                 np.zeros((1, 1, 64, DIM), dtype=np.uint16),
                 encode_exact(np.zeros((1, 1, DIM), dtype=np.float32)),
                 np.full((1, 1, width), -1, dtype=np.int32),
                 device=True,
+                tile_n=64,
                 rescale_stats=stats,
             )
             self.assertEqual(stats["eligible_decisions"], 0)
@@ -124,27 +128,30 @@ class RescaleStatisticsTests(unittest.TestCase):
             self.assertIsNone(stats["rate_percent"])
 
     def test_main_and_extra_have_independent_padding_and_one_tile_sequence(self):
-        query = np.zeros((1, 1, 64, DIM), dtype=np.float32)
-        query[..., 0] = 4
-        values = np.zeros((3, 1, DIM), dtype=np.float32)
-        values[:, 0, 0] = [0, 2, 4]
-        cache = encode_exact(values).reshape(3, 1, TOKEN_BYTES)
-        indices = np.zeros((1, 1, TILE_N + 1), dtype=np.int32)
-        indices[..., -1] = 1
-        options = {
-            "extra_kv_cache": cache,
-            "extra_indices": np.full((1, 1, 1), 2, dtype=np.int32),
-            "softmax_scale": 1,
-            "device": True,
-        }
-        stats = {}
-        expected = sparse_attention(bf16_bits(query), cache, indices, **options)
-        actual = sparse_attention(bf16_bits(query), cache, indices, **options, rescale_stats=stats)
-        for observed, unchanged in zip(actual, expected):
-            np.testing.assert_array_equal(observed, unchanged)
-        self.assertEqual(stats["eligible_decisions"], 2)
-        self.assertEqual(stats["conditional_flushes"], 2)
-        self.assertEqual(stats["per_job"][0]["trigger_tiles"], [1, 2])
+        for tile_n in (64, 128):
+            with self.subTest(tile_n=tile_n):
+                query = np.zeros((1, 1, 64, DIM), dtype=np.float32)
+                query[..., 0] = 4
+                values = np.zeros((3, 1, DIM), dtype=np.float32)
+                values[:, 0, 0] = [0, 2, 4]
+                cache = encode_exact(values).reshape(3, 1, TOKEN_BYTES)
+                indices = np.zeros((1, 1, tile_n + 1), dtype=np.int32)
+                indices[..., -1] = 1
+                options = {
+                    "extra_kv_cache": cache,
+                    "extra_indices": np.full((1, 1, 1), 2, dtype=np.int32),
+                    "softmax_scale": 1,
+                    "tile_n": tile_n,
+                    "device": True,
+                }
+                stats = {}
+                expected = sparse_attention(bf16_bits(query), cache, indices, **options)
+                actual = sparse_attention(bf16_bits(query), cache, indices, **options, rescale_stats=stats)
+                for observed, unchanged in zip(actual, expected):
+                    np.testing.assert_array_equal(observed, unchanged)
+                self.assertEqual(stats["eligible_decisions"], 2)
+                self.assertEqual(stats["conditional_flushes"], 2)
+                self.assertEqual(stats["per_job"][0]["trigger_tiles"], [1, 2])
 
     def test_statistics_leave_numerical_output_unchanged(self):
         for valid in ([True] * 4, [False, True, True, True]):
@@ -156,11 +163,13 @@ class RescaleStatisticsTests(unittest.TestCase):
 
 
 class ControlledRescaleFixtureTests(unittest.TestCase):
-    def generate_fixture(self, directory, *, heads=64, batch=1, top_k=None, rate=None):
-        top_k = 2 * TILE_N + 1 if top_k is None else top_k
+    def generate_fixture(self, directory, *, tile_n, heads=64, batch=1, top_k=None, rate=None):
+        top_k = 2 * tile_n + 1 if top_k is None else top_k
         argv = [
             "--output",
             str(directory),
+            "--tile-n",
+            str(tile_n),
             "--num-heads",
             str(heads),
             "--batch-size",
@@ -204,26 +213,29 @@ class ControlledRescaleFixtureTests(unittest.TestCase):
 
     def test_requested_rates_for_multiple_jobs_head_groups_and_partial_tiles(self):
         with tempfile.TemporaryDirectory() as directory:
-            for batch, heads in ((2, 64), (1, 128)):
-                for rate in (0, 50, 100):
-                    with self.subTest(batch=batch, heads=heads, rate=rate):
-                        manifest = self.generate_fixture(directory, batch=batch, heads=heads, rate=rate)
-                        stats = self.assert_recorded_stats_match_inputs(directory, manifest)
-                        self.assertEqual(stats["eligible_decisions"], 4)
-                        self.assertEqual(stats["conditional_flushes"], rate * 4 // 100)
-                        self.assertEqual(stats["rate_percent"], rate)
-                        self.assertEqual(manifest["rescale_stats"]["requested_rate_percent"], rate)
-                        self.assertEqual(len(stats["per_job"]), 2)
-                        for job in stats["per_job"]:
-                            self.assertEqual(job["eligible_decisions"], 2)
-                            self.assertTrue(all(1 <= tile <= 2 for tile in job["trigger_tiles"]))
-                            self.assertEqual(job["conditional_flushes"], len(job["trigger_tiles"]))
+            for tile_n in (64, 128):
+                for batch, heads in ((2, 64), (1, 128)):
+                    for rate in (0, 50, 100):
+                        with self.subTest(tile_n=tile_n, batch=batch, heads=heads, rate=rate):
+                            manifest = self.generate_fixture(
+                                directory, tile_n=tile_n, batch=batch, heads=heads, rate=rate
+                            )
+                            stats = self.assert_recorded_stats_match_inputs(directory, manifest)
+                            self.assertEqual(stats["eligible_decisions"], 4)
+                            self.assertEqual(stats["conditional_flushes"], rate * 4 // 100)
+                            self.assertEqual(stats["rate_percent"], rate)
+                            self.assertEqual(manifest["rescale_stats"]["requested_rate_percent"], rate)
+                            self.assertEqual(len(stats["per_job"]), 2)
+                            for job in stats["per_job"]:
+                                self.assertEqual(job["eligible_decisions"], 2)
+                                self.assertTrue(all(1 <= tile <= 2 for tile in job["trigger_tiles"]))
+                                self.assertEqual(job["conditional_flushes"], len(job["trigger_tiles"]))
 
     def test_requested_event_count_rounds_half_up_globally(self):
         with tempfile.TemporaryDirectory() as directory:
             for heads, rate, expected_rate in ((64, 50, 100), (128, 25, 50)):
                 with self.subTest(heads=heads, rate=rate):
-                    manifest = self.generate_fixture(directory, heads=heads, top_k=TILE_N + 1, rate=rate)
+                    manifest = self.generate_fixture(directory, tile_n=64, heads=heads, top_k=65, rate=rate)
                     stats = self.assert_recorded_stats_match_inputs(directory, manifest)
                     self.assertEqual(stats["eligible_decisions"], heads // 64)
                     self.assertEqual(stats["conditional_flushes"], 1)
@@ -234,7 +246,7 @@ class ControlledRescaleFixtureTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             for rate in (0, 50, 100):
                 with self.subTest(rate=rate):
-                    manifest = self.generate_fixture(directory, top_k=17, rate=rate)
+                    manifest = self.generate_fixture(directory, tile_n=128, top_k=17, rate=rate)
                     stats = self.assert_recorded_stats_match_inputs(directory, manifest)
                     self.assertEqual(stats["eligible_decisions"], 0)
                     self.assertEqual(stats["conditional_flushes"], 0)
@@ -243,7 +255,7 @@ class ControlledRescaleFixtureTests(unittest.TestCase):
 
     def test_default_random_generation_records_measured_rate(self):
         with tempfile.TemporaryDirectory() as directory:
-            manifest = self.generate_fixture(directory, top_k=TILE_N + 1)
+            manifest = self.generate_fixture(directory, tile_n=64, top_k=65)
             self.assert_recorded_stats_match_inputs(directory, manifest)
             self.assertNotIn("requested_rate_percent", manifest["rescale_stats"])
 

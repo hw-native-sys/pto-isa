@@ -29,14 +29,9 @@ See LICENSE in the root of the software repository for the full text of the Lice
 
 namespace {
 using Metadata = std::map<std::string, std::string>;
-using flash_mla_bf16::D;
-using flash_mla_bf16::M;
-using flash_mla_bf16::MAX_CACHE_TOKENS;
-using flash_mla_bf16::N;
 constexpr size_t CACHE_RECORD_BYTES = flash_mla_bf16::CACHE_RECORD_BYTES;
 constexpr const char* CACHE_FORMAT = "deepseek_fp4_288_e4m3_sf16";
 constexpr const char* PV_FORMAT = "bf16";
-constexpr const char* LSE_LAYOUT = "BQH";
 
 void checkAcl(aclError error, const char* operation)
 {
@@ -161,24 +156,24 @@ FlashMLABf16Config readConfig(const Metadata& metadata)
     c.headDim = integer(metadata, "head_dim");
     c.pageSize = integer(metadata, "page_size");
     c.numPages = integer(metadata, "num_pages");
-    c.softmaxScale = real(metadata, "softmax_scale", 1.0f / std::sqrt(float(D)), false);
+    c.softmaxScale = real(metadata, "softmax_scale", 1.0f / std::sqrt(512.0f), false);
     c.topK = integer(metadata, "top_k", 0);
     c.extraTopK = integer(metadata, "extra_top_k", 0);
     c.extraNumPages = integer(metadata, "extra_num_pages", 0);
     c.extraPageSize = integer(metadata, "extra_page_size", c.pageSize);
-    if (c.batchSize == 0 || c.queryLength == 0 || (c.numHeads != M && c.numHeads != 2 * M) || c.headDim != D ||
+    if (c.batchSize == 0 || c.queryLength == 0 || (c.numHeads != 64 && c.numHeads != 128) || c.headDim != 512 ||
         c.pageSize == 0 || c.numPages == 0 || (c.extraNumPages != 0 && c.extraPageSize == 0)) {
         throw std::runtime_error("Unsupported shape: require B,Q,pages,page sizes > 0, H=64/128, D=512");
     }
     if ((c.extraTopK != 0) != (c.extraNumPages != 0)) {
         throw std::runtime_error("extra_top_k and extra_num_pages must be both zero or both positive");
     }
-    if (checkedSize({size_t(c.batchSize), size_t(c.queryLength), size_t(c.numHeads / M)}) >
+    if (checkedSize({size_t(c.batchSize), size_t(c.queryLength), size_t(c.numHeads / 64)}) >
         std::numeric_limits<uint32_t>::max()) {
         throw std::runtime_error("Logical jobs exceed unsigned 32-bit kernel indexing");
     }
-    if (checkedSize({size_t(c.numPages), size_t(c.pageSize)}) > MAX_CACHE_TOKENS ||
-        checkedSize({size_t(c.extraNumPages), size_t(c.extraPageSize)}) > MAX_CACHE_TOKENS) {
+    if (checkedSize({size_t(c.numPages), size_t(c.pageSize)}) > INT32_MAX ||
+        checkedSize({size_t(c.extraNumPages), size_t(c.extraPageSize)}) > INT32_MAX) {
         throw std::runtime_error("Cache token addresses exceed signed 32-bit kernel indexing");
     }
     return c;
@@ -231,7 +226,7 @@ void validateIndices(
 void validateCache(const std::vector<uint8_t>& cache)
 {
     for (size_t record = 0; record < cache.size(); record += CACHE_RECORD_BYTES) {
-        for (size_t scale = D / 2; scale < CACHE_RECORD_BYTES; ++scale) {
+        for (size_t scale = 256; scale < CACHE_RECORD_BYTES; ++scale) {
             if ((cache[record + scale] & 0x7f) == 0x7f) {
                 throw std::runtime_error("Cache contains a reserved E4M3 NaN encoding");
             }
@@ -258,10 +253,6 @@ bool compare(
         if (!std::isfinite(a) || !std::isfinite(e)) {
             // NaN never matches. Infinity requires the same sign.
             if (!(std::isinf(a) && std::isinf(e) && a == e)) {
-                if (nonfiniteFailures < 4) {
-                    std::cerr << label << " nonfinite mismatch index=" << i << " actual=" << a << " expected=" << e
-                              << '\n';
-                }
                 ++failures;
                 ++nonfiniteFailures;
             }
@@ -308,8 +299,6 @@ public:
         }
     }
     ~Runtime() { cleanup(); }
-    Runtime(const Runtime&) = delete;
-    Runtime& operator=(const Runtime&) = delete;
 
 private:
     bool initialized_ = false;
@@ -340,7 +329,12 @@ public:
     explicit DeviceBuffer(const std::vector<T>& values) : DeviceBuffer(checkedSize({values.size(), sizeof(T)}))
     {
         if (size_ != 0) {
-            checkAcl(aclrtMemcpy(pointer_, size_, values.data(), size_, ACL_MEMCPY_HOST_TO_DEVICE), "H2D");
+            try {
+                checkAcl(aclrtMemcpy(pointer_, size_, values.data(), size_, ACL_MEMCPY_HOST_TO_DEVICE), "H2D");
+            } catch (...) {
+                aclrtFree(pointer_);
+                throw;
+            }
         }
     }
     ~DeviceBuffer()
@@ -376,17 +370,17 @@ int run(const RunnerOptions& options)
     requireFormat(m, "query_format", "bf16");
     requireFormat(m, "cache_format", CACHE_FORMAT);
     requireFormat(m, "pv_format", PV_FORMAT);
-    requireFormat(m, "lse_layout", LSE_LAYOUT);
     const int32_t fixturePScale = integer(m, "probability_scale");
     if (fixturePScale != 1) {
         throw std::runtime_error(
             "Fixture probability_scale=" + std::to_string(fixturePScale) +
             " requires direct BF16 probabilities (probability_scale=1)");
     }
-    const int32_t fixtureTileN = integer(m, "tile_n", N);
-    if (fixtureTileN != N) {
+    const int32_t fixtureTileN = integer(m, "tile_n", 128);
+    if (fixtureTileN != FLASH_MLA_TILE_N) {
         throw std::runtime_error(
-            "Fixture tile_n=" + std::to_string(fixtureTileN) + " does not match compiled tile_n=" + std::to_string(N));
+            "Fixture tile_n=" + std::to_string(fixtureTileN) +
+            " does not match compiled tile_n=" + std::to_string(FLASH_MLA_TILE_N));
     }
     const auto c = readConfig(m);
     const size_t rows = checkedSize({size_t(c.batchSize), size_t(c.queryLength), size_t(c.numHeads)});
@@ -440,10 +434,11 @@ int run(const RunnerOptions& options)
     const auto mathLse = readTensor<float>(directory / "golden_lse.bin", rows);
     const auto deviceLse = readTensor<float>(directory / "device_ref_lse.bin", rows);
     if (options.validateOnly) {
-        std::cout << "Fixture metadata and tensor sizes validated (tile_n=" << N << ", probability_scale=1"
+        std::cout << "Fixture metadata and tensor sizes validated (tile_n=" << FLASH_MLA_TILE_N
+                  << ", probability_scale=1"
                   << ", stamp_compute=" << FLASH_MLA_MARK_STAMP_COMPUTE_PIPE
                   << ", stamp_data=" << FLASH_MLA_MARK_STAMP_DATA_PIPE << ", cache_format=" << CACHE_FORMAT
-                  << ", pv_format=" << PV_FORMAT << ", lse_layout=" << LSE_LAYOUT << ")\n";
+                  << ", pv_format=" << PV_FORMAT << ")\n";
         return 0;
     }
     Runtime runtime;
@@ -451,16 +446,15 @@ int run(const RunnerOptions& options)
     if (platform == nullptr || platform->GetCoreNumAic() == 0) {
         throw std::runtime_error("Cannot determine platform AIC count");
     }
-    const uint32_t jobs = static_cast<uint64_t>(c.batchSize) * c.queryLength * (c.numHeads / M);
+    const uint32_t jobs = static_cast<uint64_t>(c.batchSize) * c.queryLength * (c.numHeads / 64);
     const uint32_t available = platform->GetCoreNumAic();
     const uint32_t launchCount =
         std::min(jobs, options.coreLimit == 0 ? available : std::min(available, uint32_t(options.coreLimit)));
-    std::cout << "Sparse FlashMLA (BF16 compute, FP4 cache) jobs=" << jobs << " launch_count=" << launchCount
-              << " platform_aics=" << available << " tile_n=" << N << " gather_slice=" << flash_mla_bf16::K_CHUNK
-              << " gather=DmaPaired"
+    std::cout << "FlashMLA BF16 sparse jobs=" << jobs << " launch_count=" << launchCount
+              << " platform_aics=" << available << " tile_n=" << FLASH_MLA_TILE_N
+              << " gather_slice=" << flash_mla_bf16::K_CHUNK << " gather=paired"
               << " qk_unit_flag=1 pv_unit_flag=1"
-              << " query_format=bf16 cache_format=" << CACHE_FORMAT << " pv_format=" << PV_FORMAT
-              << " lse_layout=" << LSE_LAYOUT << '\n';
+              << " query_format=bf16 cache_format=" << CACHE_FORMAT << " pv_format=" << PV_FORMAT << '\n';
     DeviceBuffer dQ(q), dCache(cache), dSink(sink);
     DeviceBuffer dIndices(indices), dTopkLength(topkLength), dExtraCache(extraCache), dExtraIndices(extraIndices),
         dExtraTopkLength(extraTopkLength);
@@ -502,16 +496,20 @@ int run(const RunnerOptions& options)
     std::transform(mathBits.begin(), mathBits.end(), math.begin(), fromBfloat16);
     std::transform(deviceBits.begin(), deviceBits.end(), device.begin(), fromBfloat16);
     bool passed = true;
-    for (size_t row = 0; row < rows; ++row) {
-        if (mathLse[row] != std::numeric_limits<float>::infinity()) {
-            continue;
-        }
-        const size_t start = row * c.headDim;
-        for (int32_t d = 0; d < c.headDim; ++d) {
-            if (output[start + d] != 0.0f) {
-                std::cerr << "Empty selection must have exactly zero output at index=" << start + d << '\n';
-                passed = false;
-                break;
+    for (int32_t b = 0; b < c.batchSize; ++b) {
+        for (int32_t h = 0; h < c.numHeads; ++h) {
+            for (int32_t qIndex = 0; qIndex < c.queryLength; ++qIndex) {
+                const size_t lseIndex = (size_t(b) * c.numHeads + h) * c.queryLength + qIndex;
+                if (mathLse[lseIndex] == std::numeric_limits<float>::infinity()) {
+                    const size_t start = ((size_t(b) * c.queryLength + qIndex) * c.numHeads + h) * c.headDim;
+                    for (int32_t d = 0; d < c.headDim; ++d) {
+                        if (output[start + d] != 0.0f) {
+                            std::cerr << "Empty selection must have exactly zero output at index=" << start + d << '\n';
+                            passed = false;
+                            break;
+                        }
+                    }
+                }
             }
         }
     }
@@ -585,7 +583,7 @@ int runFlashMla(int argc, char** argv, bool benchmark)
         }
         return run(options);
     } catch (const std::exception& error) {
-        std::cerr << "FlashMLA: " << error.what() << '\n';
+        std::cerr << "FlashMLA BF16: " << error.what() << '\n';
         return 2;
     }
 }

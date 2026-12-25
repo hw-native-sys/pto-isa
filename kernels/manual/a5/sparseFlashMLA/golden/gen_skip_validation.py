@@ -22,7 +22,7 @@ import numpy as np
 
 import gen_data
 from gen_validation import encode_exact
-from reference import CACHE_FORMAT, FP4_MAGNITUDES, TILE_N, bf16_bits, dequantize_fp4_cache
+from reference import FP4_MAGNITUDES, bf16_bits, dequantize_fp4_cache
 
 
 def encode_scaled_exact(values):
@@ -120,8 +120,8 @@ def make_inputs():
         "query_length": 1,
         "num_heads": 64,
         "head_dim": 512,
-        "tile_n": TILE_N,
-        "cache_format": CACHE_FORMAT,
+        "tile_n": 128,
+        "cache_format": "deepseek_fp4_288_e4m3_sf16",
         "pv_format": "bf16",
         "query_format": "bf16",
         "probability_scale": 1,
@@ -143,12 +143,11 @@ def make_inputs():
         "math_lse_rtol": 1e-5,
         "device_lse_atol": 2e-5,
         "device_lse_rtol": 1e-5,
-        "lse_layout": gen_data.LSE_LAYOUT,
     }
     return meta, arrays
 
 
-def generate(destination, tile_n=TILE_N, case="compact_boundaries"):
+def generate(destination, tile_n=128, case="compact_boundaries"):
     metadata, inputs = make_inputs()
     metadata["tile_n"] = tile_n
     if case in ("singleton", "extra_cache"):
@@ -194,7 +193,7 @@ if __name__ == "__main__":
         default=str(Path(__file__).resolve().parents[1] / "build" / "golden" / "skip_validation"),
         help="Skip-validation output directory (default: %(default)s)",
     )
-    parser.add_argument("--tile-n", type=int, choices=[TILE_N], default=TILE_N)
+    parser.add_argument("--tile-n", type=int, choices=(64, 128), default=128)
     parser.add_argument(
         "--case", choices=("compact_boundaries", "singleton", "extra_cache"), default="compact_boundaries"
     )
