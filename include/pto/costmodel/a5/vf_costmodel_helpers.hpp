@@ -332,6 +332,7 @@ inline bool IsA5PathIndependentVfOp(PtoOpcode op)
         case PtoOpcode::TGATHER:
         case PtoOpcode::TMOV:
         case PtoOpcode::TROWARGMAX:
+        case PtoOpcode::TROWARGMIN:
         case PtoOpcode::TSCATTER:
         case PtoOpcode::TSORT32:
         case PtoOpcode::TTRI:

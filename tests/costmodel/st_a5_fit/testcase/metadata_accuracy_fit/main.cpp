@@ -1300,4 +1300,83 @@ TEST(A5ObservableMetadataFit, TriangleFrozenExtentAccuracy)
     }
 }
 
+template <int Op, typename T, int R, int C>
+void CheckWideEqual(const char* name, double measured, int upper = 0)
+{
+    SCOPED_TRACE(name);
+    if constexpr (Op == 6) {
+        Check<6, T, R, C, R, C>(R, C, 0, 0, upper, 0, measured);
+    } else {
+        Check<Op, T, R, C, R, C>(R, C, R, C, 0, 0, measured);
+    }
+}
+
+TEST(A5ObservableMetadataFit, WideEqualPartialHardwareAccuracy)
+{
+    CheckWideEqual<3, int32_t, 1, 8>("a5_hw_tpartmul_int32_equal_1x8", 39.00);
+    CheckWideEqual<3, int32_t, 1, 64>("a5_hw_tpartmul_int32_equal_1x64", 38.00);
+    CheckWideEqual<3, int32_t, 1, 1024>("a5_hw_tpartmul_int32_equal_1x1024", 54.00);
+    CheckWideEqual<3, int32_t, 1, 21824>("a5_hw_tpartmul_int32_equal_1x21824", 702.00);
+    CheckWideEqual<3, int32_t, 2, 8>("a5_hw_tpartmul_int32_equal_2x8", 41.00);
+    CheckWideEqual<3, int32_t, 16, 64>("a5_hw_tpartmul_int32_equal_16x64", 115.00);
+    CheckWideEqual<3, int32_t, 64, 64>("a5_hw_tpartmul_int32_equal_64x64", 403.00);
+    CheckWideEqual<3, int32_t, 2728, 8>("a5_hw_tpartmul_int32_equal_2728x8", 16386.00);
+    CheckWideEqual<5, uint8_t, 1, 32>("a5_hw_tpartmin_uint8_equal_1x32", 37.00);
+    CheckWideEqual<5, uint8_t, 1, 256>("a5_hw_tpartmin_uint8_equal_1x256", 36.00);
+    CheckWideEqual<5, uint8_t, 1, 1024>("a5_hw_tpartmin_uint8_equal_1x1024", 40.00);
+    CheckWideEqual<5, uint8_t, 1, 87296>("a5_hw_tpartmin_uint8_equal_1x87296", 702.00);
+    CheckWideEqual<5, uint8_t, 16, 64>("a5_hw_tpartmin_uint8_equal_16x64", 115.00);
+    CheckWideEqual<5, uint8_t, 64, 64>("a5_hw_tpartmin_uint8_equal_64x64", 403.00);
+    CheckWideEqual<5, uint8_t, 2728, 32>("a5_hw_tpartmin_uint8_equal_2728x32", 16387.00);
+    CheckWideEqual<4, int8_t, 1, 32>("a5_hw_tpartmax_int8_equal_1x32", 37.00);
+    CheckWideEqual<4, int8_t, 1, 256>("a5_hw_tpartmax_int8_equal_1x256", 36.00);
+    CheckWideEqual<4, int8_t, 1, 1024>("a5_hw_tpartmax_int8_equal_1x1024", 40.00);
+    CheckWideEqual<4, int8_t, 1, 87296>("a5_hw_tpartmax_int8_equal_1x87296", 702.00);
+    CheckWideEqual<4, int8_t, 16, 64>("a5_hw_tpartmax_int8_equal_16x64", 115.00);
+    CheckWideEqual<4, int8_t, 64, 64>("a5_hw_tpartmax_int8_equal_64x64", 403.00);
+    CheckWideEqual<4, int8_t, 2728, 32>("a5_hw_tpartmax_int8_equal_2728x32", 16387.00);
+    CheckWideEqual<3, float, 1, 8>("a5_hw_tpartmul_fp32_equal_1x8", 39.00);
+    CheckWideEqual<3, float, 1, 64>("a5_hw_tpartmul_fp32_equal_1x64", 38.00);
+    CheckWideEqual<3, float, 1, 1024>("a5_hw_tpartmul_fp32_equal_1x1024", 54.00);
+    CheckWideEqual<3, float, 1, 21824>("a5_hw_tpartmul_fp32_equal_1x21824", 702.00);
+    CheckWideEqual<3, float, 2, 8>("a5_hw_tpartmul_fp32_equal_2x8", 41.00);
+    CheckWideEqual<3, float, 16, 16>("a5_hw_tpartmul_fp32_equal_16x16", 114.00);
+    CheckWideEqual<3, float, 16, 64>("a5_hw_tpartmul_fp32_equal_16x64", 114.00);
+    CheckWideEqual<3, float, 16, 256>("a5_hw_tpartmul_fp32_equal_16x256", 162.00);
+    CheckWideEqual<3, float, 32, 32>("a5_hw_tpartmul_fp32_equal_32x32", 210.00);
+    CheckWideEqual<3, float, 64, 64>("a5_hw_tpartmul_fp32_equal_64x64", 402.00);
+    CheckWideEqual<3, float, 64, 128>("a5_hw_tpartmul_fp32_equal_64x128", 466.00);
+    CheckWideEqual<3, float, 2728, 8>("a5_hw_tpartmul_fp32_equal_2728x8", 16386.00);
+    CheckWideEqual<4, uint8_t, 1, 32>("a5_hw_tpartmax_uint8_equal_1x32", 37.00);
+    CheckWideEqual<4, uint8_t, 1, 256>("a5_hw_tpartmax_uint8_equal_1x256", 36.00);
+    CheckWideEqual<4, uint8_t, 1, 1024>("a5_hw_tpartmax_uint8_equal_1x1024", 40.00);
+    CheckWideEqual<4, uint8_t, 1, 87296>("a5_hw_tpartmax_uint8_equal_1x87296", 702.00);
+    CheckWideEqual<4, uint8_t, 16, 64>("a5_hw_tpartmax_uint8_equal_16x64", 115.00);
+    CheckWideEqual<4, uint8_t, 64, 64>("a5_hw_tpartmax_uint8_equal_64x64", 403.00);
+    CheckWideEqual<4, uint8_t, 2728, 32>("a5_hw_tpartmax_uint8_equal_2728x32", 16387.00);
+    CheckWideEqual<3, int16_t, 1, 16>("a5_hw_tpartmul_int16_equal_1x16", 39.00);
+    CheckWideEqual<3, int16_t, 1, 128>("a5_hw_tpartmul_int16_equal_1x128", 38.00);
+    CheckWideEqual<3, int16_t, 1, 1024>("a5_hw_tpartmul_int16_equal_1x1024", 46.00);
+    CheckWideEqual<3, int16_t, 1, 43648>("a5_hw_tpartmul_int16_equal_1x43648", 702.00);
+    CheckWideEqual<3, int16_t, 2, 16>("a5_hw_tpartmul_int16_equal_2x16", 41.00);
+    CheckWideEqual<3, int16_t, 16, 64>("a5_hw_tpartmul_int16_equal_16x64", 114.00);
+    CheckWideEqual<3, int16_t, 64, 64>("a5_hw_tpartmul_int16_equal_64x64", 402.00);
+    CheckWideEqual<3, int16_t, 2728, 16>("a5_hw_tpartmul_int16_equal_2728x16", 16386.00);
+    CheckWideEqual<5, int8_t, 1, 32>("a5_hw_tpartmin_int8_equal_1x32", 37.00);
+    CheckWideEqual<5, int8_t, 1, 256>("a5_hw_tpartmin_int8_equal_1x256", 36.00);
+    CheckWideEqual<5, int8_t, 1, 1024>("a5_hw_tpartmin_int8_equal_1x1024", 40.00);
+    CheckWideEqual<5, int8_t, 1, 87296>("a5_hw_tpartmin_int8_equal_1x87296", 702.00);
+    CheckWideEqual<5, int8_t, 16, 64>("a5_hw_tpartmin_int8_equal_16x64", 115.00);
+    CheckWideEqual<5, int8_t, 64, 64>("a5_hw_tpartmin_int8_equal_64x64", 403.00);
+    CheckWideEqual<5, int8_t, 2728, 32>("a5_hw_tpartmin_int8_equal_2728x32", 16387.00);
+    CheckWideEqual<2, float, 1, 21824>("a5_hw_tpartadd_fp32_equal_1x21824", 702.00);
+    CheckWideEqual<2, int32_t, 1, 21824>("a5_hw_tpartadd_int32_equal_1x21824", 702.00);
+    CheckWideEqual<4, float, 1, 21824>("a5_hw_tpartmax_fp32_equal_1x21824", 702.00);
+    CheckWideEqual<5, int32_t, 1, 21824>("a5_hw_tpartmin_int32_equal_1x21824", 702.00);
+    CheckWideEqual<6, half, 1, 130944>("a5_hw_ttri_half_1x130944_u0", 2081.00, 0);
+    CheckWideEqual<6, half, 1, 130944>("a5_hw_ttri_half_1x130944_u1", 1054.00, 1);
+    CheckWideEqual<6, half, 362, 352>("a5_hw_ttri_half_362x352_u0", 6537.00, 0);
+    CheckWideEqual<6, half, 4095, 16>("a5_hw_ttri_half_4095x16_u0", 61446.00, 0);
+}
+
 } // namespace

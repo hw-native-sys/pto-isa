@@ -36,14 +36,20 @@ struct DualReductionFitParams {
 
 inline constexpr uint64_t kRowReductionElementsPerRepeatFp16 = 128;
 inline constexpr DualReductionFitParams kRowProdFit = {9.9344, 124.14, 17.277, 6.5745, 83.493};
-inline constexpr double kRowExtremaStartupCycles = 55.0;
-inline constexpr double kRowExtremaSingleRepeatCyclesPerRow = 35.0;
-inline constexpr double kRowExtremaDualAccumCyclesPerRow = 45.0;
-inline constexpr double kRowExtremaOddRepeatCyclesPerRow = 5.0;
+inline constexpr uint64_t kRowExtremaDualAccumMinFullChunks = 2;
+inline constexpr double kRowExtremaSingleChainStartupCycles = 51.0;
+inline constexpr double kRowExtremaSingleRepeatCyclesPerRow = 36.0;
+inline constexpr double kRowExtremaSingleFullWithTailCyclesPerRow = 41.5;
+inline constexpr double kRowExtremaDualAccumStartupCycles = 45.0;
+inline constexpr double kRowExtremaDualAccumCyclesPerRow = 37.0;
+inline constexpr double kRowExtremaDualAccumOddCyclesPerRow = 1.0;
 inline constexpr uint64_t kRowExtremaPairPipelineDepth = 3;
 inline constexpr uint64_t kRowExtremaRepeatsPerPair = 2;
 inline constexpr double kRowExtremaCyclesPerExtraPair = 2.0;
-inline constexpr double kRowExtremaTailCyclesPerRow = 1.0;
+inline constexpr double kRowExtremaPairThroughputCyclesPerPair = 6.453125;
+inline constexpr double kRowExtremaPairThroughputOffsetCycles = 15.5;
+inline constexpr double kRowExtremaPairThroughputOddCycles = 9.5;
+inline constexpr double kRowExtremaDualAccumTailCyclesPerRow = 6.0;
 
 struct ColReductionFitParams {
     double flatRepeatSlope;
@@ -57,7 +63,7 @@ struct ColReductionFitParams {
 inline constexpr uint64_t kColArithmeticElementsPerRepeatFp16 = 64;
 inline constexpr ColReductionFitParams kColSumFit = {23.25, 44.5, 0.0, 2.0, -38.5, 79.5};
 inline constexpr ColReductionFitParams kColProdFit = {23.5, 76.0, 0.0, 4.0, -105.0, 146.0};
-inline constexpr ColReductionFitParams kColSumHighRepeatSmallRowFit = {4.5919, 43.277, 1.0, 1.2233, 2.2869, 35.158};
+inline constexpr ColReductionFitParams kColSumSmallRowFit = {4.5919, 43.277, 0.955071, 1.042309, 4.546553, 36.453447};
 inline constexpr ColReductionFitParams kColProdHighRepeatSmallRowFit = {13.18966081, 33.17883043,  1.74494416,
                                                                         2.5504652,   -31.06228086, 65.26532138};
 inline constexpr int64_t kColSmallRowLimit = 16;
@@ -115,24 +121,25 @@ inline double EvalA5DualReduction(const DualReductionFitParams& params, double r
     return std::max(flatPath, rowPath);
 }
 
-inline double EvalA5RowExtrema(double rows, uint64_t repeats, bool hasTail)
+inline double EvalA5RowExtrema(double rows, uint64_t fullChunks, bool hasTail)
 {
-    if (repeats == 1) {
-        return kRowExtremaStartupCycles +
-               rows * (kRowExtremaSingleRepeatCyclesPerRow + (hasTail ? kRowExtremaTailCyclesPerRow : 0.0));
+    if (fullChunks < kRowExtremaDualAccumMinFullChunks) {
+        const double cyclesPerRow = (fullChunks == 1 && hasTail) ? kRowExtremaSingleFullWithTailCyclesPerRow :
+                                                                   kRowExtremaSingleRepeatCyclesPerRow;
+        return kRowExtremaSingleChainStartupCycles + rows * cyclesPerRow;
     }
-    const uint64_t repeatPairs = repeats / kRowExtremaRepeatsPerPair;
+    const uint64_t repeatPairs = fullChunks / kRowExtremaRepeatsPerPair;
+    const bool hasOddChunk = fullChunks % kRowExtremaRepeatsPerPair != 0;
     const uint64_t extraPairs =
         repeatPairs > kRowExtremaPairPipelineDepth ? repeatPairs - kRowExtremaPairPipelineDepth : 0;
-    double cyclesPerRow = kRowExtremaDualAccumCyclesPerRow;
-    if (repeats % kRowExtremaRepeatsPerPair != 0) {
-        cyclesPerRow += kRowExtremaOddRepeatCyclesPerRow;
-    }
-    cyclesPerRow += static_cast<double>(extraPairs) * kRowExtremaCyclesPerExtraPair;
-    if (hasTail) {
-        cyclesPerRow += kRowExtremaTailCyclesPerRow;
-    }
-    return kRowExtremaStartupCycles + rows * cyclesPerRow;
+    const double rowBound = kRowExtremaDualAccumCyclesPerRow +
+                            static_cast<double>(extraPairs) * kRowExtremaCyclesPerExtraPair +
+                            (hasOddChunk ? kRowExtremaDualAccumOddCyclesPerRow : 0.0);
+    const double pairBound = static_cast<double>(repeatPairs) * kRowExtremaPairThroughputCyclesPerPair -
+                             kRowExtremaPairThroughputOffsetCycles +
+                             (hasOddChunk ? kRowExtremaPairThroughputOddCycles : 0.0);
+    const double cyclesPerRow = std::max(rowBound, pairBound) + (hasTail ? kRowExtremaDualAccumTailCyclesPerRow : 0.0);
+    return kRowExtremaDualAccumStartupCycles + rows * cyclesPerRow;
 }
 
 inline bool TryEstimateA5RowReductionCycles(const CostModelInput& input, uint64_t& cycles)
@@ -147,9 +154,10 @@ inline bool TryEstimateA5RowReductionCycles(const CostModelInput& input, uint64_
         return false;
     }
     const double rows = static_cast<double>(rows_i);
+    const uint64_t fullChunks = static_cast<uint64_t>(cols_i) / kRowReductionElementsPerRepeatFp16;
     const uint64_t repeats = CeilDivU64(static_cast<uint64_t>(cols_i), kRowReductionElementsPerRepeatFp16);
     const bool hasTail = static_cast<uint64_t>(cols_i) % kRowReductionElementsPerRepeatFp16 != 0;
-    const double value = isRowExtrema ? EvalA5RowExtrema(rows, repeats, hasTail) :
+    const double value = isRowExtrema ? EvalA5RowExtrema(rows, fullChunks, hasTail) :
                                         EvalA5DualReduction(kRowProdFit, rows, static_cast<double>(repeats));
     cycles = RoundA5SpecialCycles(value);
     return true;
@@ -180,20 +188,25 @@ inline bool TryEstimateA5ColReductionCycles(const CostModelInput& input, uint64_
     }
 
     const uint64_t repeatCount = CeilDivU64(static_cast<uint64_t>(cols_i), kColArithmeticElementsPerRepeatFp16);
-    const bool useHighRepeatSmallRowFit = rows_i < kColSmallRowLimit && repeatCount >= kColHighRepeatStart;
-    const ColReductionFitParams* params = nullptr;
+    const double repeats = static_cast<double>(repeatCount);
     if (input.op == PtoOpcode::TCOLSUM) {
-        params = useHighRepeatSmallRowFit ? &kColSumHighRepeatSmallRowFit : &kColSumFit;
-    } else if (input.op == PtoOpcode::TCOLPROD) {
-        params = useHighRepeatSmallRowFit ? &kColProdHighRepeatSmallRowFit : &kColProdFit;
-    } else {
+        if (rows_i == 1) {
+            cycles = RoundA5SpecialCycles(kColSumSmallRowFit.flatRepeatSlope * repeats + kColSumSmallRowFit.flatBase);
+            return true;
+        }
+        const auto& params = rows_i < kColSmallRowLimit ? kColSumSmallRowFit : kColSumFit;
+        cycles = RoundA5SpecialCycles(EvalA5ColArithmeticReduction(params, rows, repeats));
+        return true;
+    }
+    if (input.op != PtoOpcode::TCOLPROD) {
         return false;
     }
-    const double repeats = static_cast<double>(repeatCount);
-    if (input.op == PtoOpcode::TCOLPROD && rows_i == 1) {
+    if (rows_i == 1) {
         cycles = RoundA5SpecialCycles(kColProdSingleRowRepeatSlope * repeats + kColProdSingleRowBaseCycles);
         return true;
     }
+    const bool useHighRepeatSmallRowFit = rows_i < kColSmallRowLimit && repeatCount >= kColHighRepeatStart;
+    const ColReductionFitParams* params = useHighRepeatSmallRowFit ? &kColProdHighRepeatSmallRowFit : &kColProdFit;
     cycles = RoundA5SpecialCycles(EvalA5ColArithmeticReduction(*params, rows, repeats));
     return true;
 }

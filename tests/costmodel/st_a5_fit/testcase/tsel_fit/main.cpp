@@ -13,7 +13,7 @@ See LICENSE in the root of the software repository for the full text of the Lice
 
 #include <gtest/gtest.h>
 
-#include <pto/common/type.hpp>
+#include <pto/pto-inst.hpp>
 #include <pto/costmodel/lightweight_costmodel.hpp>
 
 #include "a5_cost_check.hpp"
@@ -123,6 +123,63 @@ TEST(A5TselFit, DefaultKeyUsesNpuOperandWidth)
         EXPECT_EQ(a5::TselOpParams(dtype, a5::fit::ShapePath::Path1D, 1), "TSel_b16_8");
         EXPECT_EQ(a5::TselOpParams(dtype, a5::fit::ShapePath::Path2D, 2), "TSel_b16_8");
     }
+}
+
+template <typename MaskType>
+void CheckPackedSelect()
+{
+    using namespace pto;
+    using Data = Tile<TileType::Vec, half, 8, 128, BLayout::RowMajor>;
+    using Mask = Tile<TileType::Vec, MaskType, 8, 32 / sizeof(MaskType), BLayout::RowMajor>;
+    Data dst, a, b, tmp;
+    Mask mask;
+    TASSIGN(dst, 0);
+    TASSIGN(a, 2048);
+    TASSIGN(b, 4096);
+    TASSIGN(tmp, 6144);
+    TASSIGN(mask, 8192);
+    // The same 32-byte predicate rows must not change the fp16 curve.
+    TSELS(dst, mask, a, tmp, half(2));
+    EXPECT_EQ(mocker::GetLastPtoInstrCycles(), 66U);
+    TPARTSEL(dst, mask, a, b, tmp);
+    EXPECT_EQ(mocker::GetLastPtoInstrCycles(), 69U);
+}
+
+TEST(A5TselFit, PublicPackedSelectUsesDataDtype)
+{
+    using namespace pto;
+    auto& ctx = perf_sim::GetCostModelCtx();
+    const auto saved = ctx;
+    for (auto arch : {perf_sim::kAscend950Arch, perf_sim::kAscend950UrmaArch}) {
+        ctx.npu_arch = arch;
+        CheckPackedSelect<uint8_t>();
+        CheckPackedSelect<uint16_t>();
+        CheckPackedSelect<uint32_t>();
+
+        using Data = Tile<TileType::Vec, uint16_t, 1, 32, BLayout::RowMajor, -1, -1>;
+        using Mask = Tile<TileType::Vec, uint8_t, 1, 32, BLayout::RowMajor, -1, -1>;
+        Data dst(1, 32), a(1, 32), b(1, 32);
+        Mask mask(1, 32), tmp(1, 32);
+        TASSIGN(dst, 0);
+        TASSIGN(a, 256);
+        TASSIGN(b, 512);
+        TASSIGN(mask, 768);
+        TASSIGN(tmp, 768);
+        TPARTSEL(dst, mask, a, b, tmp);
+        EXPECT_EQ(mocker::GetLastPtoInstrCycles(), 37U);
+        TASSIGN(mask, 512);
+        TPARTSEL(dst, mask, a, b, tmp);
+        EXPECT_EQ(mocker::GetLastPtoInstrCycles(), 0U);
+
+        using Wide = Tile<TileType::Vec, half, 1, 512, BLayout::RowMajor>;
+        Wide out, x, y, scratch;
+        TASSIGN(mask, 768);
+        TSELS(out, mask, x, scratch, half(1));
+        EXPECT_EQ(mocker::GetLastPtoInstrCycles(), 0U);
+        TPARTSEL(out, mask, x, y, scratch);
+        EXPECT_EQ(mocker::GetLastPtoInstrCycles(), 0U);
+    }
+    ctx = saved;
 }
 
 } // namespace

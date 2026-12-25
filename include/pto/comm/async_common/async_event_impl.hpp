@@ -133,6 +133,15 @@ PTO_INTERNAL bool AsyncEvent::Wait(const AsyncSession& session) const
     }
     switch (session.engine) {
         case DmaEngine::SDMA:
+#if defined(__COSTMODEL)
+            if (costmodelSimulated || session.rt.sdma.postDoneBase == nullptr) {
+                uint64_t postId = 0ULL;
+                uint32_t queueCount = 0U;
+                return session.valid && engine == DmaEngine::SDMA &&
+                       sdma::detail::DecodeSdmaEventHandle(handle, postId, queueCount) &&
+                       postId <= session.rt.sdma.nextPostId && queueCount <= session.cfg.sdma.queueNum;
+            }
+#endif
             return sdma::detail::SdmaWaitEvent(handle, session);
 #ifdef PTO_URMA_SUPPORTED
         case DmaEngine::URMA:
@@ -157,6 +166,15 @@ PTO_INTERNAL bool AsyncEvent::Test(const AsyncSession& session) const
     }
     switch (session.engine) {
         case DmaEngine::SDMA:
+#if defined(__COSTMODEL)
+            if (costmodelSimulated || session.rt.sdma.postDoneBase == nullptr) {
+                uint64_t postId = 0ULL;
+                uint32_t queueCount = 0U;
+                return session.valid && engine == DmaEngine::SDMA &&
+                       sdma::detail::DecodeSdmaEventHandle(handle, postId, queueCount) &&
+                       postId <= session.rt.sdma.nextPostId && queueCount <= session.cfg.sdma.queueNum;
+            }
+#endif
             return sdma::detail::SdmaTestEvent(handle, session);
 #ifdef PTO_URMA_SUPPORTED
         case DmaEngine::URMA:

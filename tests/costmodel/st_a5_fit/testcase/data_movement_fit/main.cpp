@@ -102,4 +102,78 @@ TEST(A5DataMovementFit, StoreStreamingHardwareProfiles)
     }
 }
 
+template <int M, int N, typename T = float>
+void CheckFpStore(double measured)
+{
+    using namespace pto;
+    using Acc = TileAcc<T, (M + 15) / 16 * 16, N, M, N>;
+    using Scale = Tile<TileType::Scaling, uint64_t, 1, N, BLayout::RowMajor, 1, N, SLayout::NoneBox>;
+    using Output = GlobalTensor<half, pto::Shape<1, 1, 1, M, N>, pto::Stride<M * N, M * N, M * N, N, 1>>;
+    Acc acc;
+    Scale scale;
+    Output dst(nullptr);
+    TSTORE_FP(dst, acc, scale);
+    EXPECT_NEAR(mocker::GetLastPtoInstrCycles(), measured, 0.10 * measured);
+    TSTORE(dst, acc, scale);
+    EXPECT_NEAR(mocker::GetLastPtoInstrCycles(), measured, 0.10 * measured);
+    TSTORE_FP<Acc, Output, Scale, AtomicType::AtomicNone, ReluPreMode::NormalRelu>(dst, acc, scale);
+    EXPECT_EQ(mocker::GetLastPtoInstrCycles(), 0);
+}
+
+TEST(A5DataMovementFit, FpStorePublicHardwareProfiles)
+{
+    auto& context = pto::perf_sim::GetCostModelCtx();
+    const auto oldArch = context.npu_arch;
+    for (auto arch : {pto::perf_sim::kAscend950Arch, pto::perf_sim::kAscend950UrmaArch}) {
+        context.npu_arch = arch;
+        // Single-core FIX cycles per store, from the 1024 vs 256 iteration slope.
+        CheckFpStore<16, 16, int32_t>(159.87);
+        CheckFpStore<64, 64, int32_t>(245.56);
+        CheckFpStore<32, 256, int32_t>(355.74);
+        CheckFpStore<24, 256, int32_t>(281.60);
+        CheckFpStore<96, 16>(191.9455);
+        CheckFpStore<160, 32>(272.0161);
+        CheckFpStore<128, 48>(303.2722);
+        CheckFpStore<80, 80>(332.8712);
+        CheckFpStore<24, 144>(649.0017);
+        CheckFpStore<192, 144>(1823.8177);
+        CheckFpStore<56, 160>(588.1508);
+        CheckFpStore<64, 176>(814.5253);
+        CheckFpStore<248, 176>(2035.5986);
+        CheckFpStore<128, 192>(729.7380);
+        CheckFpStore<48, 208>(678.2876);
+        CheckFpStore<192, 224>(1548.2328);
+        CheckFpStore<160, 240>(1625.1335);
+        CheckFpStore<112, 256>(662.2006);
+    }
+    context.npu_arch = oldArch;
+}
+
+TEST(A5DataMovementFit, FpStoreRejectsUnmeasuredInputs)
+{
+    using namespace pto;
+    auto& context = perf_sim::GetCostModelCtx();
+    const auto oldArch = context.npu_arch;
+    context.npu_arch = perf_sim::kAscend950Arch;
+    TileAcc<float, 32, 48> acc;
+    TileAcc<int32_t, 32, 48> integerAcc;
+    Tile<TileType::Scaling, uint64_t, 1, 48, BLayout::RowMajor, 1, 48> scale;
+    GlobalTensor<half, pto::Shape<1, 1, 1, 32, 48>, pto::Stride<1536, 1536, 1536, 48, 1>> dst(nullptr);
+    GlobalTensor<half, pto::Shape<1, 1, 1, 32, 48>, pto::Stride<2048, 2048, 2048, 64, 1>> padded(nullptr);
+    Tile<TileType::Acc, float, 32, 48, BLayout::ColMajor, 32, 48, SLayout::RowMajor> explicitAcc;
+    TSTORE_FP(dst, explicitAcc, scale);
+    EXPECT_NEAR(mocker::GetLastPtoInstrCycles(), 203.0, 20.3);
+    TSTORE_FP(padded, acc, scale);
+    EXPECT_EQ(mocker::GetLastPtoInstrCycles(), 0);
+    TSTORE_FP(dst, integerAcc, scale);
+    EXPECT_EQ(mocker::GetLastPtoInstrCycles(), 0);
+    TileAcc<float, 32, 48, 24, 48> partial;
+    TSTORE_FP(dst, partial, scale);
+    EXPECT_EQ(mocker::GetLastPtoInstrCycles(), 0);
+    Tile<TileType::Scaling, uint64_t, 1, 16, BLayout::RowMajor, 1, 16> shortScale;
+    TSTORE_FP(dst, acc, shortScale);
+    EXPECT_EQ(mocker::GetLastPtoInstrCycles(), 0);
+    context.npu_arch = oldArch;
+}
+
 } // namespace

@@ -12,6 +12,7 @@ See LICENSE in the root of the software repository for the full text of the Lice
 #define PTO_MOCKER_A5_VF_COSTMODEL_HPP
 
 #include <pto/costmodel/a5/vf_costmodel_geometry.hpp>
+#include <pto/costmodel/a5/vf_extended_profiles.hpp>
 
 namespace pto::mocker::lightweight::a5 {
 
@@ -224,6 +225,9 @@ inline bool TryEstimateA5ImageConfigCycles(const CostModelInput& input, uint64_t
 
 inline bool TryEstimateA5ImageToColCycles(const CostModelInput& input, uint64_t& cycles)
 {
+    if (TryEstimateA5CompactImg2ColCycles(input, cycles)) {
+        return true;
+    }
     constexpr int64_t kImageMinDimension = 16;
     constexpr int64_t kImageMaxRows = 96;
     constexpr int64_t kImageMaxCols = 128;
@@ -330,6 +334,9 @@ inline bool TryEstimateA5SliceCycles(const CostModelInput& input, uint64_t& cycl
 
 inline bool TryEstimateA5HistogramCycles(const CostModelInput& input, uint64_t& cycles)
 {
+    if (TryEstimateA5HistogramByteCycles(input, cycles)) {
+        return true;
+    }
     constexpr int64_t kMaxMeasuredRows = 16;
     constexpr int64_t kMinMeasuredCols = 32;
     constexpr int64_t kMaxMeasuredCols = 1024;
@@ -357,6 +364,9 @@ inline bool TryEstimateA5HistogramCycles(const CostModelInput& input, uint64_t& 
 
 inline bool TryEstimateA5QuantCycles(const CostModelInput& input, uint64_t& cycles)
 {
+    if (TryEstimateA5MxQuantCycles(input, cycles)) {
+        return true;
+    }
     constexpr int64_t kMaxMeasuredRows = 16;
     constexpr int64_t kMinMeasuredCols = 32;
     constexpr int64_t kMaxMeasuredCols = 1024;

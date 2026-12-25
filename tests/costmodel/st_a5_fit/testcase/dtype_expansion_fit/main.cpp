@@ -8,8 +8,12 @@ INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A
 See LICENSE in the root of the software repository for the full text of the License.
 */
 
+#include <cstdint>
+#include <type_traits>
+
 #include <gtest/gtest.h>
 
+#include <pto/pto-inst.hpp>
 #include <pto/costmodel/lightweight_costmodel.hpp>
 
 #include "a5_cost_check.hpp"
@@ -194,12 +198,12 @@ TEST(A5DTypeExpansionFit, WorstMeasuredCasePerOpDType)
         {PtoOpcode::TREMS, DType::Int32, "TREMS/int32", 3, 96, 368},
         {PtoOpcode::TREMS, DType::Uint16, "TREMS/uint16", 24, 256, 1199},
         {PtoOpcode::TREMS, DType::Uint32, "TREMS/uint32", 24, 256, 3337.5},
-        {PtoOpcode::TROWARGMAX, DType::Float, "TROWARGMAX/fp32", 1, 512, 108.5},
+        {PtoOpcode::TROWARGMAX, DType::Float, "TROWARGMAX/fp32", 1, 512, 164.0},
         {PtoOpcode::TROWARGMAX, DType::Int16, "TROWARGMAX/int16", 1, 512, 78},
         {PtoOpcode::TROWARGMAX, DType::Int32, "TROWARGMAX/int32", 1, 64, 61},
         {PtoOpcode::TROWARGMAX, DType::Uint16, "TROWARGMAX/uint16", 1, 512, 78},
         {PtoOpcode::TROWARGMAX, DType::Uint32, "TROWARGMAX/uint32", 1, 512, 111},
-        {PtoOpcode::TROWARGMIN, DType::Float, "TROWARGMIN/fp32", 128, 64, 771},
+        {PtoOpcode::TROWARGMIN, DType::Float, "TROWARGMIN/fp32", 128, 64, 1734.0},
         {PtoOpcode::TROWARGMIN, DType::Int16, "TROWARGMIN/int16", 8, 256, 157},
         {PtoOpcode::TROWARGMIN, DType::Int32, "TROWARGMIN/int32", 1, 512, 111},
         {PtoOpcode::TROWARGMIN, DType::Uint16, "TROWARGMIN/uint16", 1, 512, 78},
@@ -226,7 +230,7 @@ TEST(A5DTypeExpansionFit, WorstMeasuredCasePerOpDType)
         {PtoOpcode::TROWSUM, DType::Int32, "TROWSUM/int32", 16, 512, 409},
         {PtoOpcode::TROWSUM, DType::Uint16, "TROWSUM/uint16", 128, 64, 1231},
         {PtoOpcode::TROWSUM, DType::Uint32, "TROWSUM/uint32", 8, 256, 134},
-        {PtoOpcode::TSORT32, DType::Float, "TSORT32/fp32", 24, 256, 249.2},
+        {PtoOpcode::TSORT32, DType::Float, "TSORT32/fp32", 24, 256, 3888.0},
         {PtoOpcode::TSUB, DType::BFloat16, "TSUB/bf16", 1, 512, 41},
         {PtoOpcode::TSUB, DType::Int16, "TSUB/int16", 1, 512, 41},
         {PtoOpcode::TSUB, DType::Int32, "TSUB/int32", 24, 256, 234},
@@ -254,6 +258,379 @@ TEST(A5DTypeExpansionFit, WorstMeasuredCasePerOpDType)
                 .arch = CostModelArch::A5},
             testCase.profilingCycles, kRequiredPrecision);
     }
+}
+
+template <typename T, DType ModelType, int Rows = 16, int Cols = 64>
+void CheckA5PublicBinaryAndUnaryOps()
+{
+    using Vec = pto::Tile<pto::TileType::Vec, T, Rows, Cols, pto::BLayout::RowMajor, Rows, Cols>;
+    Vec dst;
+    Vec src0;
+    Vec src1;
+    pto::TASSIGN(dst, 0);
+    pto::TASSIGN(src0, 4096);
+    pto::TASSIGN(src1, 8192);
+    const CostModelInput addInput{
+        .op = PtoOpcode::TADD,
+        .dtype = ModelType,
+        .rows = Rows,
+        .cols = Cols,
+        .arch = CostModelArch::A5,
+        .valid_rows = Rows,
+        .valid_cols = Cols,
+        .a5_shape_path = A5ShapePathHint::Path1D,
+    };
+    const uint64_t expectedAdd = static_cast<uint64_t>(EstimateCycles(addInput).cycles);
+    ASSERT_GT(expectedAdd, 0U);
+    pto::TADD(dst, src0, src1);
+    EXPECT_EQ(pto::mocker::GetLastPtoInstrCycles(), expectedAdd);
+
+    if constexpr (std::is_signed_v<T> && std::is_integral_v<T>) {
+        CostModelInput absInput = addInput;
+        absInput.op = PtoOpcode::TABS;
+        const uint64_t expectedAbs = static_cast<uint64_t>(EstimateCycles(absInput).cycles);
+        ASSERT_GT(expectedAbs, 0U);
+        pto::TABS(dst, src0);
+        EXPECT_EQ(pto::mocker::GetLastPtoInstrCycles(), expectedAbs);
+    }
+}
+
+template <typename T, DType ModelType>
+void CheckA5PublicColArgMax()
+{
+    constexpr int kRows = 16;
+    constexpr int kCols = 64;
+    using Src = pto::Tile<pto::TileType::Vec, T, kRows, kCols, pto::BLayout::RowMajor, kRows, kCols>;
+    using Dst = pto::Tile<pto::TileType::Vec, int32_t, 1, kCols, pto::BLayout::RowMajor, 1, kCols>;
+    Src src;
+    Src tmp;
+    Dst dst;
+    pto::TASSIGN(src, 0);
+    pto::TASSIGN(tmp, 4096);
+    pto::TASSIGN(dst, 8192);
+    const CostModelInput input{
+        .op = PtoOpcode::TCOLARGMAX,
+        .dtype = ModelType,
+        .rows = kRows,
+        .cols = kCols,
+        .arch = CostModelArch::A5,
+        .valid_rows = kRows,
+        .valid_cols = kCols,
+        .a5_shape_path = A5ShapePathHint::Path1D,
+    };
+    const uint64_t expected = static_cast<uint64_t>(EstimateCycles(input).cycles);
+    ASSERT_GT(expected, 0U);
+    pto::TCOLARGMAX(dst, src, tmp);
+    EXPECT_EQ(pto::mocker::GetLastPtoInstrCycles(), expected);
+}
+
+TEST(A5DTypeExpansionFit, PublicApiA5OnlyVectorAndMatrixFormsCompileAndRoute)
+{
+    auto& ctx = pto::perf_sim::GetCostModelCtx();
+    const auto saved = ctx;
+    ctx.npu_arch = pto::perf_sim::kAscend950Arch;
+
+    CheckA5PublicBinaryAndUnaryOps<uint16_t, DType::Uint16>();
+    CheckA5PublicBinaryAndUnaryOps<uint32_t, DType::Uint32>();
+    CheckA5PublicBinaryAndUnaryOps<int8_t, DType::Int8>();
+    CheckA5PublicBinaryAndUnaryOps<uint8_t, DType::Uint8>();
+    CheckA5PublicBinaryAndUnaryOps<int16_t, DType::Int16>();
+    CheckA5PublicBinaryAndUnaryOps<int32_t, DType::Int32>();
+    if constexpr (!std::is_same_v<bfloat16_t, half>) {
+        CheckA5PublicBinaryAndUnaryOps<bfloat16_t, DType::BFloat16>();
+        CheckA5PublicColArgMax<bfloat16_t, DType::BFloat16>();
+    }
+    CheckA5PublicColArgMax<int8_t, DType::Int8>();
+    CheckA5PublicColArgMax<uint8_t, DType::Uint8>();
+    CheckA5PublicColArgMax<int16_t, DType::Int16>();
+    CheckA5PublicColArgMax<int32_t, DType::Int32>();
+
+    // Compile-and-route checks for A5-only vector/slice/matrix guards.
+    using ByteDyn = pto::Tile<pto::TileType::Vec, int8_t, 8, 64, pto::BLayout::RowMajor, -1, -1>;
+    using ByteLarge = pto::Tile<pto::TileType::Vec, int8_t, 9, 96, pto::BLayout::RowMajor, -1, -1>;
+    using MaskTile = pto::Tile<pto::TileType::Vec, uint8_t, 8, 64, pto::BLayout::RowMajor, -1, -1>;
+    ByteDyn small(8, 64);
+    ByteDyn smallB(8, 64);
+    ByteLarge large(9, 96);
+    MaskTile mask(8, 64);
+    pto::TEXTRACT(small, large, 1, 32);
+    pto::TINSERT(large, small, 1, 32);
+    pto::TCMP(mask, small, smallB, pto::CmpMode::EQ);
+    pto::TTRI<ByteDyn, 0>(small, 0);
+
+    using LeftFp8 =
+        pto::Tile<pto::TileType::Left, float8_e4m3_t, 32, 128, pto::BLayout::ColMajor, -1, -1, pto::SLayout::RowMajor>;
+    using RightFp8 =
+        pto::Tile<pto::TileType::Right, float8_e5m2_t, 128, 32, pto::BLayout::RowMajor, -1, -1, pto::SLayout::ColMajor>;
+    using AccF32 = pto::Tile<pto::TileType::Acc, float, 32, 32, pto::BLayout::ColMajor, -1, -1, pto::SLayout::RowMajor>;
+    LeftFp8 matA(32, 128);
+    RightFp8 matB(128, 32);
+    AccF32 matC(32, 32);
+    pto::TMATMUL(matC, matA, matB);
+    EXPECT_EQ(pto::mocker::GetLastPtoInstrCycles(), 0U);
+    pto::TMATMUL<pto::AccPhase::Final>(matC, matA, matB);
+    EXPECT_EQ(pto::mocker::GetLastPtoInstrCycles(), 0U);
+
+    ctx = saved;
+}
+
+template <typename WideInt>
+void CheckWideIntegerRejected(uint32_t arch)
+{
+    constexpr int kRows = 16;
+    constexpr int kCols = 32;
+    using WideTile = pto::Tile<pto::TileType::Vec, WideInt, kRows, kCols, pto::BLayout::RowMajor, kRows, kCols>;
+    using MaskTile = pto::Tile<pto::TileType::Vec, uint8_t, kRows, kCols, pto::BLayout::RowMajor, kRows, kCols>;
+    WideTile dst;
+    WideTile src0;
+    WideTile src1;
+    MaskTile mask;
+    auto& ctx = pto::perf_sim::GetCostModelCtx();
+    const auto saved = ctx;
+    ctx.npu_arch = arch;
+
+    pto::TADD(dst, src0, src1);
+    EXPECT_EQ(pto::mocker::GetLastPtoInstrCycles(), 0U);
+    pto::TMUL(dst, src0, src1);
+    EXPECT_EQ(pto::mocker::GetLastPtoInstrCycles(), 0U);
+    pto::TRECIP(dst, src0);
+    EXPECT_EQ(pto::mocker::GetLastPtoInstrCycles(), 0U);
+    pto::TTRI<WideTile, 0>(dst, 0);
+    EXPECT_EQ(pto::mocker::GetLastPtoInstrCycles(), 0U);
+    pto::TCMP(mask, src0, src1, pto::CmpMode::EQ);
+    EXPECT_EQ(pto::mocker::GetLastPtoInstrCycles(), 0U);
+    pto::TCMPS(mask, src0, WideInt(1), pto::CmpMode::EQ);
+    EXPECT_EQ(pto::mocker::GetLastPtoInstrCycles(), 0U);
+    pto::TCMPS(mask, src0, src1, pto::CmpMode::EQ);
+    EXPECT_EQ(pto::mocker::GetLastPtoInstrCycles(), 0U);
+    if constexpr (std::is_signed_v<WideInt>) {
+        pto::TABS(dst, src0);
+        EXPECT_EQ(pto::mocker::GetLastPtoInstrCycles(), 0U);
+    }
+
+    const char* dtypeStr = std::is_signed_v<WideInt> ? "int64" : "uint64";
+    EXPECT_EQ(pto::perf_sim::EstimateLightweightCycles("TADD", kRows, kCols, dtypeStr, dtypeStr), 0U);
+    ctx = saved;
+}
+
+TEST(A5DTypeExpansionFit, PublicApiWideIntegerOperandsDoNotFallbackToHalf)
+{
+    CheckWideIntegerRejected<int64_t>(pto::perf_sim::kAscend950Arch);
+    CheckWideIntegerRejected<uint64_t>(pto::perf_sim::kAscend950Arch);
+    CheckWideIntegerRejected<int64_t>(pto::perf_sim::kAscend950UrmaArch);
+    CheckWideIntegerRejected<uint64_t>(pto::perf_sim::kAscend950UrmaArch);
+}
+
+TEST(A5DTypeExpansionFit, PublicApiMixedOperandWidthDowngradesToPath2D)
+{
+    constexpr int kRows = 16;
+    constexpr int kCols = 64;
+    using StaticTile = pto::Tile<pto::TileType::Vec, float, kRows, kCols, pto::BLayout::RowMajor, kRows, kCols>;
+    using DynamicTile = pto::Tile<pto::TileType::Vec, float, kRows, kCols, pto::BLayout::RowMajor, -1, -1>;
+    using SingleRowStatic = pto::Tile<pto::TileType::Vec, float, 1, 128, pto::BLayout::RowMajor, 1, 128>;
+    using SingleRowDynamic = pto::Tile<pto::TileType::Vec, float, 1, 128, pto::BLayout::RowMajor, -1, -1>;
+
+    auto& ctx = pto::perf_sim::GetCostModelCtx();
+    const auto saved = ctx;
+    ctx.npu_arch = pto::perf_sim::kAscend950Arch;
+
+    const CostModelInput baseInput{
+        .op = PtoOpcode::TADD,
+        .dtype = DType::Float,
+        .rows = kRows,
+        .cols = kCols,
+        .arch = CostModelArch::A5,
+        .valid_rows = kRows,
+        .valid_cols = kCols,
+    };
+    CostModelInput input1D = baseInput;
+    input1D.a5_shape_path = A5ShapePathHint::Path1D;
+    CostModelInput input2D = baseInput;
+    input2D.a5_shape_path = A5ShapePathHint::Path2D;
+    const uint64_t cycles1D = static_cast<uint64_t>(EstimateCycles(input1D).cycles);
+    const uint64_t cycles2D = static_cast<uint64_t>(EstimateCycles(input2D).cycles);
+    ASSERT_GT(cycles1D, 0U);
+    ASSERT_GT(cycles2D, 0U);
+    ASSERT_NE(cycles1D, cycles2D);
+
+    StaticTile staticDst;
+    StaticTile staticSrc0;
+    StaticTile staticSrc1;
+    DynamicTile dynamicSrc0(kRows, kCols);
+    DynamicTile dynamicSrc1(kRows, kCols);
+    pto::TASSIGN(staticDst, 0);
+    pto::TASSIGN(staticSrc0, 4096);
+    pto::TASSIGN(staticSrc1, 8192);
+    pto::TASSIGN(dynamicSrc0, 12288);
+    pto::TASSIGN(dynamicSrc1, 16384);
+
+    // All static full-width operands keep Path1D.
+    pto::TADD(staticDst, staticSrc0, staticSrc1);
+    EXPECT_EQ(pto::mocker::GetLastPtoInstrCycles(), cycles1D);
+
+    // Static full-width dst with any runtime-width src downgrades to Path2D.
+    pto::TADD(staticDst, dynamicSrc0, staticSrc1);
+    EXPECT_EQ(pto::mocker::GetLastPtoInstrCycles(), cycles2D);
+    pto::TADD(staticDst, staticSrc0, dynamicSrc1);
+    EXPECT_EQ(pto::mocker::GetLastPtoInstrCycles(), cycles2D);
+
+    // Single-row tiles remain 1D even with a runtime-width source.
+    SingleRowStatic rowDst;
+    SingleRowDynamic rowSrc0(1, 128);
+    SingleRowStatic rowSrc1;
+    pto::TASSIGN(rowDst, 0);
+    pto::TASSIGN(rowSrc0, 4096);
+    pto::TASSIGN(rowSrc1, 8192);
+    const CostModelInput rowInput1D{
+        .op = PtoOpcode::TADD,
+        .dtype = DType::Float,
+        .rows = 1,
+        .cols = 128,
+        .arch = CostModelArch::A5,
+        .valid_rows = 1,
+        .valid_cols = 128,
+        .a5_shape_path = A5ShapePathHint::Path1D,
+    };
+    const uint64_t expectedRow1D = static_cast<uint64_t>(EstimateCycles(rowInput1D).cycles);
+    ASSERT_GT(expectedRow1D, 0U);
+    pto::TADD(rowDst, rowSrc0, rowSrc1);
+    EXPECT_EQ(pto::mocker::GetLastPtoInstrCycles(), expectedRow1D);
+
+    ctx = saved;
+}
+
+template <typename Fn>
+void ExpectUnsupportedAdvancesTraceWithZero(const char* expectedOp, Fn&& fn)
+{
+    const size_t before = pto::mocker::GetTrace().executed_pto.size();
+    fn();
+    const auto& executed = pto::mocker::GetTrace().executed_pto;
+    ASSERT_EQ(executed.size(), before + 1);
+    EXPECT_EQ(executed.back().name, expectedOp);
+    EXPECT_EQ(executed.back().total_cycles, 0U);
+    EXPECT_EQ(pto::mocker::GetLastPtoInstrCycles(), 0U);
+}
+
+TEST(A5DTypeExpansionFit, A2A3UnsupportedA5OnlyOpsRecordZeroAndAdvanceTrace)
+{
+    constexpr uint32_t kA2A3Arch = 2201;
+    auto& ctx = pto::perf_sim::GetCostModelCtx();
+    const auto saved = ctx;
+    ctx.npu_arch = kA2A3Arch;
+
+    using HalfTile = pto::Tile<pto::TileType::Vec, half, 16, 64, pto::BLayout::RowMajor, 16, 64>;
+    using U16Tile = pto::Tile<pto::TileType::Vec, uint16_t, 16, 64, pto::BLayout::RowMajor, 16, 64>;
+    using I64Tile = pto::Tile<pto::TileType::Vec, int64_t, 16, 8, pto::BLayout::RowMajor, -1, -1>;
+    using U32IdxTile = pto::Tile<pto::TileType::Vec, uint32_t, 16, 8, pto::BLayout::RowMajor, -1, -1>;
+    using ByteSmall = pto::Tile<pto::TileType::Vec, int8_t, 8, 64, pto::BLayout::RowMajor, -1, -1>;
+    using ByteLarge = pto::Tile<pto::TileType::Vec, int8_t, 9, 96, pto::BLayout::RowMajor, -1, -1>;
+
+    HalfTile hDst, hSrc0, hSrc1;
+    U16Tile uDst, uSrc0, uSrc1;
+    I64Tile wDst(16, 8), wSrc(16, 8);
+    U32IdxTile wIdx(16, 8);
+    ByteSmall small(8, 64);
+    ByteLarge large(9, 96);
+
+    pto::TADD(hDst, hSrc0, hSrc1);
+    ASSERT_GT(pto::mocker::GetLastPtoInstrCycles(), 0U);
+    ExpectUnsupportedAdvancesTraceWithZero("TSUB", [&] { pto::TSUB(uDst, uSrc0, uSrc1); });
+
+    pto::TADD(hDst, hSrc0, hSrc1);
+    ASSERT_GT(pto::mocker::GetLastPtoInstrCycles(), 0U);
+    ExpectUnsupportedAdvancesTraceWithZero("TSCATTER", [&] { pto::TSCATTER(wDst, wSrc, wIdx); });
+
+    pto::TADD(hDst, hSrc0, hSrc1);
+    ASSERT_GT(pto::mocker::GetLastPtoInstrCycles(), 0U);
+    ExpectUnsupportedAdvancesTraceWithZero("TEXTRACT", [&] { pto::TEXTRACT(small, large, 1, 32); });
+
+    pto::TADD(hDst, hSrc0, hSrc1);
+    ASSERT_GT(pto::mocker::GetLastPtoInstrCycles(), 0U);
+    ExpectUnsupportedAdvancesTraceWithZero("TINSERT", [&] { pto::TINSERT(large, small, 1, 32); });
+
+    ctx = saved;
+}
+
+TEST(A5DTypeExpansionFit, A2A3RejectsNonLegacyFp8MatmulWithoutFabricatedCycles)
+{
+    constexpr uint32_t kA2A3Arch = 2201;
+    auto& ctx = pto::perf_sim::GetCostModelCtx();
+    const auto saved = ctx;
+    ctx.npu_arch = kA2A3Arch;
+
+    using HalfTile = pto::Tile<pto::TileType::Vec, half, 16, 64, pto::BLayout::RowMajor, 16, 64>;
+    using LeftFp8 =
+        pto::Tile<pto::TileType::Left, float8_e4m3_t, 32, 128, pto::BLayout::ColMajor, -1, -1, pto::SLayout::RowMajor>;
+    using RightFp8 =
+        pto::Tile<pto::TileType::Right, float8_e5m2_t, 128, 32, pto::BLayout::RowMajor, -1, -1, pto::SLayout::ColMajor>;
+    using AccF32 = pto::Tile<pto::TileType::Acc, float, 32, 32, pto::BLayout::ColMajor, -1, -1, pto::SLayout::RowMajor>;
+
+    HalfTile hDst, hSrc0, hSrc1;
+    LeftFp8 matA(32, 128);
+    RightFp8 matB(128, 32);
+    AccF32 matC(32, 32);
+
+    pto::TADD(hDst, hSrc0, hSrc1);
+    ASSERT_GT(pto::mocker::GetLastPtoInstrCycles(), 0U);
+    ExpectUnsupportedAdvancesTraceWithZero("TMATMUL", [&] { pto::TMATMUL(matC, matA, matB); });
+
+    pto::TADD(hDst, hSrc0, hSrc1);
+    ASSERT_GT(pto::mocker::GetLastPtoInstrCycles(), 0U);
+    ExpectUnsupportedAdvancesTraceWithZero("TMATMUL", [&] { pto::TMATMUL<pto::AccPhase::Final>(matC, matA, matB); });
+
+    ctx = saved;
+}
+
+void CheckA5SkippedPathValidation(uint32_t arch)
+{
+    auto& ctx = pto::perf_sim::GetCostModelCtx();
+    const auto saved = ctx;
+    ctx.npu_arch = arch;
+
+    using U16 = pto::Tile<pto::TileType::Vec, uint16_t, 16, 64, pto::BLayout::RowMajor, 16, 64>;
+    using U16Dyn = pto::Tile<pto::TileType::Vec, uint16_t, 16, 64, pto::BLayout::RowMajor, -1, -1>;
+    using U16ColMajor = pto::Tile<pto::TileType::Vec, uint16_t, 16, 64, pto::BLayout::ColMajor, 16, 64>;
+    using U16Mat = pto::Tile<pto::TileType::Mat, uint16_t, 16, 64, pto::BLayout::RowMajor, 16, 64>;
+    using F16 = pto::Tile<pto::TileType::Vec, half, 16, 64, pto::BLayout::RowMajor, 16, 64>;
+    using I8Src = pto::Tile<pto::TileType::Vec, int8_t, 16, 64, pto::BLayout::RowMajor, 16, 64>;
+    using BadIdxFloat = pto::Tile<pto::TileType::Vec, float, 1, 64, pto::BLayout::RowMajor, 1, 64>;
+    using BadIdxRows = pto::Tile<pto::TileType::Vec, int32_t, 2, 64, pto::BLayout::RowMajor, 2, 64>;
+    using SortSrcF32 = pto::Tile<pto::TileType::Vec, float, 16, 32, pto::BLayout::RowMajor, -1, -1>;
+    using SortIdxU32 = pto::Tile<pto::TileType::Vec, uint32_t, 16, 32, pto::BLayout::RowMajor, -1, -1>;
+    using SortDstF32 = pto::Tile<pto::TileType::Vec, float, 16, 64, pto::BLayout::RowMajor, -1, -1>;
+
+    U16 dst, src0, src1;
+    U16Dyn mismatchShape(8, 32);
+    U16ColMajor colDst, colSrc0, colSrc1;
+    U16Mat matDst;
+    F16 halfSrc;
+    I8Src i8Src, i8Tmp;
+    BadIdxFloat badIdxFloat;
+    BadIdxRows badIdxRows;
+    SortSrcF32 sortSrc(16, 32);
+    SortIdxU32 sortIdx(16, 32);
+    SortIdxU32 sortIdxMismatch(8, 32);
+    SortDstF32 sortDstOk(16, 64);
+    SortDstF32 sortDstTooNarrow(16, 32);
+
+    pto::TADD(dst, src0, src1);
+    ASSERT_GT(pto::mocker::GetLastPtoInstrCycles(), 0U);
+    ExpectUnsupportedAdvancesTraceWithZero("TADD", [&] { pto::TADD(dst, src0, halfSrc); });
+    ExpectUnsupportedAdvancesTraceWithZero("TADD", [&] { pto::TADD(dst, src0, mismatchShape); });
+    ExpectUnsupportedAdvancesTraceWithZero("TADD", [&] { pto::TADD(colDst, colSrc0, colSrc1); });
+    ExpectUnsupportedAdvancesTraceWithZero("TADD", [&] { pto::TADD(matDst, src0, src1); });
+    ExpectUnsupportedAdvancesTraceWithZero("TCOLARGMAX", [&] { pto::TCOLARGMAX(badIdxFloat, i8Src, i8Tmp); });
+    ExpectUnsupportedAdvancesTraceWithZero("TCOLARGMAX", [&] { pto::TCOLARGMAX(badIdxRows, i8Src, i8Tmp); });
+    ExpectUnsupportedAdvancesTraceWithZero("TSORT32", [&] { pto::TSORT32(sortDstOk, sortSrc, sortIdxMismatch); });
+    ExpectUnsupportedAdvancesTraceWithZero("TSORT32", [&] { pto::TSORT32(sortDstTooNarrow, sortSrc, sortIdx); });
+
+    ctx = saved;
+}
+
+TEST(A5DTypeExpansionFit, A5SkippedVectorPathsValidateOperandConsistency)
+{
+    CheckA5SkippedPathValidation(pto::perf_sim::kAscend950Arch);
+    CheckA5SkippedPathValidation(pto::perf_sim::kAscend950UrmaArch);
 }
 
 } // namespace

@@ -62,6 +62,7 @@ set(ALL_TESTCASES
     transpose_fit
     data_movement_fit
     dtype_expansion_fit
+    a5_generalized_fit
 )
 
 foreach(TESTCASE ${ALL_TESTCASES})

@@ -116,4 +116,10 @@ TEST(A5TMulFit, Fp32Default2DNoPostUpdateTail)
     runTMul<float, 20, 1312, 20, 1217, 869.0, 0.9792>();
 }
 
-TEST(A5TMulFit, Fp16UsesDedicatedCurve) { runTMul<half, 1, 1024, 46.0, 0.9500>(); }
+TEST(A5TMulFit, Fp16UsesDedicatedCurve)
+{
+    runTMul<half, 1, 256, 40.0, 0.9500>();
+    runTMul<half, 1, 1024, 46.0, 0.9500>();
+    runTMul<half, 1, 1280, 48.0, 0.9500>();
+    runTMul<half, 1, 4096, 84.0, 0.9500>();
+}

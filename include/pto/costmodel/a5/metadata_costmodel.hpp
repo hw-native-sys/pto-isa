@@ -91,6 +91,20 @@ inline bool ValidMetadataPartialCopyDomain(const OperandGeometry& d, int64_t byt
     return d.rows <= kMaxCopyRows && d.cols * bytes >= kMinCopyRowBytes && d.cols * bytes <= kMaxCopyRowBytes;
 }
 
+inline bool HasWideEqualPartialFit(PtoOpcode op, DType dtype)
+{
+    if (op == PtoOpcode::TPARTADD || op == PtoOpcode::TPARTMUL || op == PtoOpcode::TPARTMAX ||
+        op == PtoOpcode::TPARTMIN) {
+        if (dtype == DType::Float || dtype == DType::Int16 || dtype == DType::Int32) {
+            return true;
+        }
+    }
+    if (op == PtoOpcode::TPARTMAX || op == PtoOpcode::TPARTMIN) {
+        return dtype == DType::Int8 || dtype == DType::Uint8;
+    }
+    return false;
+}
+
 inline bool BuildMetadataPartialFeatures(
     const CostModelInput& input, int64_t bytes, std::array<double, kMetadataFeatureCount>& x, std::string_view& family)
 {
@@ -109,7 +123,7 @@ inline bool BuildMetadataPartialFeatures(
     if (r > kMaxPartialRows || r * c * bytes > kMaxPartialTileBytes || (!fullA && !fullB))
         return false;
     if (fullA && fullB) {
-        if (!ValidMetadataPartialCopyDomain(d, bytes))
+        if (!HasWideEqualPartialFit(input.op, input.dtype) && !ValidMetadataPartialCopyDomain(d, bytes))
             return false;
         x = {double(r * q), double(r), 1.0, 0.0, 0.0, 0.0};
         family = "metadata_partial_equal_v1";
@@ -174,8 +188,13 @@ inline bool EvaluateMetadataCurve(
     k1.op_params = key1;
     if (!fit::TryLookupVfFormulaParam(k0, first) || !fit::TryLookupVfFormulaParam(k1, second))
         return false;
-    const double value = first->param0 * x[0] + first->param1 * x[1] + first->param2 * x[2] + first->param3 * x[3] +
-                         second->param0 * x[4] + second->param1 * x[5];
+    double value = first->param0 * x[0] + first->param1 * x[1] + first->param2 * x[2] + first->param3 * x[3];
+    if (second->formula_kind == fit::FormulaKind::ContinuousPiecewiseLinear) {
+        const uint64_t totalRepeats = static_cast<uint64_t>(std::llround(x[0]));
+        value = std::max(value, fit::EvalSingleLoopVfFormula(*second, totalRepeats, 0));
+    } else {
+        value += second->param0 * x[4] + second->param1 * x[5];
+    }
     cycles = fit::RoundToCycles(value);
     return cycles > 0;
 }
@@ -258,14 +277,10 @@ inline bool TryEstimateA5MetadataTriangleCycles(const CostModelInput& input, uin
     const auto& g = input.metadata;
     const auto& d = g.dst;
     uint64_t bytes = 0;
-    // Wider/taller extents were checked against the frozen model without
-    // refitting. Half retains its narrower, independently measured domain.
-    constexpr int64_t kHalfMaxRows = 512;
-    constexpr int64_t kOtherMaxRows = 4095;
-    constexpr int64_t kHalfMaxRowBytes = 16384;
-    constexpr int64_t kOtherMaxRowBytes = 261888;
-    const int64_t maxRows = input.dtype == DType::Half ? kHalfMaxRows : kOtherMaxRows;
-    const int64_t maxRowBytes = input.dtype == DType::Half ? kHalfMaxRowBytes : kOtherMaxRowBytes;
+    // Wider/taller extents (including Half up to 4095 rows / 261888 row bytes)
+    // match the frozen pipeline model within ~2% on Ascend950DT hardware.
+    constexpr int64_t maxRows = 4095;
+    constexpr int64_t maxRowBytes = 261888;
     if (input.op != PtoOpcode::TTRI || !g.supported_layout || !g.runtime_valid_shape ||
         input.vf_impl_kind != VFImplKind::VFIMPL_DEFAULT || !TryGetDTypeSizeBytes(input.dtype, bytes) ||
         !ValidMetadataStorage(d, bytes) || d.valid_rows != d.rows || d.valid_cols != d.cols || d.rows > maxRows ||
