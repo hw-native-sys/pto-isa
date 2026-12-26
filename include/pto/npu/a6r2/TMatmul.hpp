@@ -373,11 +373,13 @@ PTO_INTERNAL void RunA6R2MatmulAcc(
     PTO_ASSERT(
         cOutMatrix.data() == cInMatrix.data(),
         "TMATMUL_ACC: cOutMatrix and cInMatrix must reference the same accumulator tile. sameAddress=%u.",
-        cOutMatrix.data() == cInMatrix.data());
+        static_cast<unsigned>(cOutMatrix.data() == cInMatrix.data()));
     uint16_t m;
     uint16_t k;
     uint16_t n;
     GetA6R2MadShape(aMatrix, bMatrix, m, k, n);
+    CheckMadAccValidShape(cOutMatrix, cInMatrix);
+    CheckMadValidShape(cOutMatrix, aMatrix, bMatrix, m, k, n);
     TMatmul<Phase, TileRes, TileLeft, TileRight, TileAccScale, false, false, true, true>(
         cOutMatrix.data(), aMatrix.data(), bMatrix.data(), cScaleData.data(), m, k, n);
 }
@@ -390,6 +392,7 @@ PTO_INTERNAL void RunA6R2Matmul(TileRes& cMatrix, TileLeft& aMatrix, TileRight& 
     uint16_t k;
     uint16_t n;
     GetA6R2MadShape(aMatrix, bMatrix, m, k, n);
+    CheckMadValidShape(cMatrix, aMatrix, bMatrix, m, k, n);
     TMatmul<Phase, TileRes, TileLeft, TileRight, false, cmatrixInitVal, true>(
         cMatrix.data(), aMatrix.data(), bMatrix.data(), m, k, n);
 }
@@ -406,8 +409,8 @@ PTO_INTERNAL void TMATMUL_ACC_IMPL(TileRes& cOutMatrix, TileRes& cInMatrix, Tile
     PTO_ASSERT(
         cOutMatrix.data() == cInMatrix.data(),
         "TMATMUL_ACC: cOutMatrix and cInMatrix must reference the same accumulator tile. sameAddress=%u.",
-        cOutMatrix.data() == cInMatrix.data());
-    (void)cInMatrix;
+        static_cast<unsigned>(cOutMatrix.data() == cInMatrix.data()));
+    CheckMadAccValidShape(cOutMatrix, cInMatrix);
     RunA6R2Matmul<false, Phase>(cOutMatrix, aMatrix, bMatrix);
 }
 
@@ -438,7 +441,7 @@ PTO_INTERNAL void TGEMV_ACC_IMPL(
     PTO_ASSERT(
         cOutMatrix.data() == cInMatrix.data(),
         "TGEMV_ACC: cOutMatrix and cInMatrix must reference the same accumulator tile. sameAddress=%u.",
-        cOutMatrix.data() == cInMatrix.data());
+        static_cast<unsigned>(cOutMatrix.data() == cInMatrix.data()));
     uint16_t k = bMatrix.GetValidRow();
     uint16_t n = bMatrix.GetValidCol();
     PTO_ASSERT(
@@ -447,6 +450,8 @@ PTO_INTERNAL void TGEMV_ACC_IMPL(
     PTO_ASSERT(
         n >= 1 && n <= MMAD_MAX_SUPPORT_LENGTH,
         "ERROR: The range of valid bMatrixCol is [1, 4095]. bMatrixCol=%u, limit=%u.", n, MMAD_MAX_SUPPORT_LENGTH);
+    CheckMadAccValidShape(cOutMatrix, cInMatrix);
+    CheckMadValidShape(cOutMatrix, aMatrix, bMatrix, 1, k, n, true);
     TMatmul<Phase, TileRes, TileLeft, TileRight, TileAccScale, false, false, false, true>(
         cOutMatrix.data(), aMatrix.data(), bMatrix.data(), cScaleData.data(), 1, k, n);
 }
@@ -463,11 +468,13 @@ PTO_INTERNAL void TMATMUL_MX_IMPL(
     PTO_ASSERT(
         cOutMatrix.data() == cInMatrix.data(),
         "TMATMUL_MX: cOutMatrix and cInMatrix must reference the same accumulator tile. sameAddress=%u.",
-        cOutMatrix.data() == cInMatrix.data());
+        static_cast<unsigned>(cOutMatrix.data() == cInMatrix.data()));
     uint16_t m = aMatrix.GetValidRow();
     uint16_t k = aMatrix.GetValidCol();
     uint16_t n = bMatrix.GetValidCol();
     CheckDynamicMmad(m, k, n);
+    CheckMadAccValidShape(cOutMatrix, cInMatrix);
+    CheckMadValidShape(cOutMatrix, aMatrix, bMatrix, m, k, n);
     TMatmulMx<Phase, TileRes, TileLeft, TileLeftScale, TileRight, TileRightScale, TileAccScale, false, false, true>(
         cOutMatrix.data(), aMatrix.data(), aScaleMatrix.data(), bMatrix.data(), bScaleMatrix.data(), cScaleData.data(),
         m, k, n);
@@ -485,7 +492,7 @@ PTO_INTERNAL void TGEMV_MX_IMPL(
     PTO_ASSERT(
         cOutMatrix.data() == cInMatrix.data(),
         "TGEMV_MX: cOutMatrix and cInMatrix must reference the same accumulator tile. sameAddress=%u.",
-        cOutMatrix.data() == cInMatrix.data());
+        static_cast<unsigned>(cOutMatrix.data() == cInMatrix.data()));
     uint16_t k = aMatrix.GetValidCol();
     uint16_t n = bMatrix.GetValidCol();
     PTO_ASSERT(
@@ -494,6 +501,8 @@ PTO_INTERNAL void TGEMV_MX_IMPL(
     PTO_ASSERT(
         n >= 1 && n <= MMAD_MAX_SUPPORT_LENGTH,
         "ERROR: The range of valid bMatrixCol is [1, 4095]. bMatrixCol=%u, limit=%u.", n, MMAD_MAX_SUPPORT_LENGTH);
+    CheckMadAccValidShape(cOutMatrix, cInMatrix);
+    CheckMadValidShape(cOutMatrix, aMatrix, bMatrix, 1, k, n, true);
     TMatmulMx<Phase, TileRes, TileLeft, TileLeftScale, TileRight, TileRightScale, TileAccScale, false, false, false>(
         cOutMatrix.data(), aMatrix.data(), aScaleMatrix.data(), bMatrix.data(), bScaleMatrix.data(), cScaleData.data(),
         1, k, n);

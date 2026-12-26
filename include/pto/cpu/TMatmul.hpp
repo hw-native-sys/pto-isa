@@ -77,6 +77,61 @@ PTO_INTERNAL void CheckMadValid()
         "Rows == ceil16(m), or window the columns instead of the rows.");
 }
 
+PTO_INTERNAL void CheckDynamicMmad(uint16_t aMatrixRow, uint16_t aMatrixCol, uint16_t bMatrixCol)
+{
+#ifndef NDEBUG
+    constexpr const int MMAD_MAX_SUPPORT_LENGTH = 4095;
+    assert(
+        aMatrixRow >= 1 && aMatrixRow <= MMAD_MAX_SUPPORT_LENGTH &&
+        "ERROR: The range of valid aMatrixRow is [1, 4095].");
+    assert(
+        aMatrixCol >= 1 && aMatrixCol <= MMAD_MAX_SUPPORT_LENGTH &&
+        "ERROR: The range of valid aMatrixCol is [1, 4095].");
+    assert(
+        bMatrixCol >= 1 && bMatrixCol <= MMAD_MAX_SUPPORT_LENGTH &&
+        "ERROR: The range of valid bMatrixCol is [1, 4095].");
+#else
+    (void)aMatrixRow;
+    (void)aMatrixCol;
+    (void)bMatrixCol;
+#endif
+}
+
+template <typename TileAcc, typename TileLeft, typename TileRight>
+PTO_INTERNAL void CheckCpuMadValidShape(
+    TileAcc& dst, TileAcc* acc, TileLeft& src0, TileRight& src1, uint16_t M, uint16_t K, uint16_t N)
+{
+#ifndef NDEBUG
+    CheckDynamicMmad(M, K, N);
+    assert(src0.GetValidCol() == src1.GetValidRow() && "TMATMUL: aMatrix valid cols must match bMatrix valid rows.");
+    assert(dst.GetValidRow() >= 1 && dst.GetValidRow() <= M && "TMATMUL: cMatrix valid rows must be in [1, m].");
+    assert(dst.GetValidCol() >= 1 && dst.GetValidCol() <= N && "TMATMUL: cMatrix valid cols must be in [1, n].");
+    if constexpr (TileAcc::Rows != DYNAMIC) {
+        assert(
+            static_cast<uint32_t>(M) <= static_cast<uint32_t>(TileAcc::Rows) &&
+            "TMATMUL: m exceeds cMatrix physical rows.");
+    }
+    if constexpr (TileAcc::Cols != DYNAMIC) {
+        assert(
+            static_cast<uint32_t>(N) <= static_cast<uint32_t>(TileAcc::Cols) &&
+            "TMATMUL: n exceeds cMatrix physical cols.");
+    }
+    if (acc != nullptr) {
+        assert(
+            dst.GetValidRow() == acc->GetValidRow() && dst.GetValidCol() == acc->GetValidCol() &&
+            "TMATMUL_ACC: cOutMatrix and cInMatrix valid shape must match.");
+    }
+#else
+    (void)dst;
+    (void)acc;
+    (void)src0;
+    (void)src1;
+    (void)M;
+    (void)K;
+    (void)N;
+#endif
+}
+
 template <typename TileAcc, typename TileLeft, typename TileRight>
 void TMatmulNzZn(TileAcc& dst, TileAcc* acc, TileLeft& src0, TileRight& src1)
 {
@@ -85,6 +140,7 @@ void TMatmulNzZn(TileAcc& dst, TileAcc* acc, TileLeft& src0, TileRight& src1)
     uint16_t M = src0.GetValidRow();
     uint16_t K = src0.GetValidCol();
     uint16_t N = src1.GetValidCol();
+    CheckCpuMadValidShape(dst, acc, src0, src1, M, K, N);
 
     // Materialize lazy tile storage before starting workers. Tile::data() is not
     // thread-safe during its first access in CPU auto-allocation mode.
@@ -144,20 +200,6 @@ PTO_INTERNAL void CheckMadMxValid()
         "TMatmulMX:Non-conforming matrix fractal");
 }
 
-PTO_INTERNAL void CheckDynamicMmad(uint16_t aMatrixRow, uint16_t aMatrixCol, uint16_t bMatrixCol)
-{
-    constexpr const int MMAD_MAX_SUPPORT_LENGTH = 4095;
-    assert(
-        aMatrixRow >= 1 && aMatrixRow <= MMAD_MAX_SUPPORT_LENGTH &&
-        "ERROR: The range of valid aMatrixRow is [1, 4095].");
-    assert(
-        aMatrixCol >= 1 && aMatrixCol <= MMAD_MAX_SUPPORT_LENGTH &&
-        "ERROR: The range of valid aMatrixCol is [1, 4095].");
-    assert(
-        bMatrixCol >= 1 && bMatrixCol <= MMAD_MAX_SUPPORT_LENGTH &&
-        "ERROR: The range of valid bMatrixCol is [1, 4095].");
-}
-
 template <typename TileAcc, typename TileBias>
 PTO_INTERNAL void CheckBiasValid()
 {
@@ -177,7 +219,7 @@ void TMatmulMX(
     uint16_t K = src0.GetValidCol();
     uint16_t N = src1.GetValidCol();
     CheckMadMxValid<TileAcc, TileLeft, TileLeftScale, TileRight, TileRightScale>();
-    CheckDynamicMmad(M, K, N);
+    CheckCpuMadValidShape(dst, acc, src0, src1, M, K, N);
 
     // Materialize lazy tile storage before starting workers. Tile::data() is not
     // thread-safe during its first access in CPU auto-allocation mode.
@@ -223,6 +265,9 @@ template <typename TileAcc, typename TileLeft, typename TileRight, typename Tile
 PTO_INTERNAL void TMATMUL_BIAS_IMPL(TileAcc& cMatrix, TileLeft& aMatrix, TileRight& bMatrix, TileBias& biasMatrix)
 {
     CheckBiasValid<TileAcc, TileBias>();
+    assert(
+        biasMatrix.GetValidRow() == 1 && biasMatrix.GetValidCol() >= bMatrix.GetValidCol() &&
+        "TMATMUL_BIAS: biasData valid shape must be [1, >=n].");
     TMatmulNzZn(cMatrix, static_cast<TileAcc*>(nullptr), aMatrix, bMatrix);
     for (size_t c = 0; c < cMatrix.GetValidCol(); c++) {
         auto bias = biasMatrix.GetElement(0, c);
@@ -284,6 +329,9 @@ PTO_INTERNAL void TMATMUL_MX_IMPL(
     static_assert((TileBias::Loc == TileType::Bias) && (TileBias::Rows == 1), "TMatmulMX:TileBias must be single row.");
 
     CheckBiasValid<TileRes, TileBias>();
+    assert(
+        biasTile.GetValidRow() == 1 && biasTile.GetValidCol() >= bMatrix.GetValidCol() &&
+        "TMATMUL_BIAS: biasData valid shape must be [1, >=n].");
 
     TMatmulMX(cMatrix, static_cast<TileRes*>(nullptr), aMatrix, bMatrix, aScaleMatrix, bScaleMatrix);
     for (size_t c = 0; c < cMatrix.GetValidCol(); c++) {
