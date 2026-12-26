@@ -13,6 +13,12 @@
 <!-- end id3 -->
 
 
+## Tile Operation Diagram
+
+![TPUT synchronous remote write in the point-to-point communication family](../../../figures/isa/comm_p2p_sync.svg)
+
+TPUT is the synchronous remote-write path in the point-to-point family diagram above: local GM -> UB staging tile -> remote GM.
+
 ## Introduction
 
 Remote write operation: write local data to remote NPU's memory. Data is transferred via a UB tile as intermediate staging buffer.

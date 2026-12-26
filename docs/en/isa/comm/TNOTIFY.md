@@ -13,6 +13,12 @@
 <!-- end id3 -->
 
 
+## Tile Operation Diagram
+
+![TNOTIFY producer-side flag signal in the synchronization and notification family](../../../figures/isa/comm_sync_notify.svg)
+
+TNOTIFY is the producer-side operation in the synchronization family diagram above: it raises / increments the signal flag that TWAIT and TTEST observe.
+
 ## Introduction
 
 Send flag notification to remote NPU. Used for lightweight synchronization between NPUs without transferring bulk data.

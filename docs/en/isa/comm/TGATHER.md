@@ -13,6 +13,12 @@
 <!-- end id3 -->
 
 
+## Tile Operation Diagram
+
+![TGATHER all-to-root concatenation in the collective communication family](../../../figures/isa/comm_collective.svg)
+
+TGATHER is the gather quadrant of the collective family diagram above: all ranks send to root R0, which concatenates each rank's block (no reduction).
+
 ## Introduction
 
 Gather operation: the calling NPU (root) collects data from all ranks in the parallel group and concatenates the results along **DIM_3** (row dimension) into a local output buffer.

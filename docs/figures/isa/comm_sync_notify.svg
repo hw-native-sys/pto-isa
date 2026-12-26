@@ -1,0 +1,60 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="520" viewBox="0 0 1200 520" role="img" aria-label="Synchronization and notification family diagram: TNOTIFY, TWAIT and TTEST">
+<defs>
+  <marker id="arrow" markerWidth="12" markerHeight="12" refX="10" refY="6" orient="auto"><path d="M0,0 L0,12 L12,6 z" fill="#2D5BCE"/></marker>
+  <marker id="arrowO" markerWidth="12" markerHeight="12" refX="10" refY="6" orient="auto"><path d="M0,0 L0,12 L12,6 z" fill="#d9731a"/></marker>
+</defs>
+<style>
+svg { font-family: Arial, Helvetica, sans-serif; }
+.title { font-size: 28px; font-weight: 700; fill: #0f172a; }
+.subtitle { font-size: 14px; fill: #334155; }
+.meta { font-size: 12px; fill: #64748b; }
+.frame { fill: white; }
+.panel { fill: #EAF2FF; stroke: #e2e8f0; stroke-width: 1.5; }
+.npu { fill: #ffffff; stroke: #475569; stroke-width: 2; }
+.npuTitle { font-size: 15px; font-weight: 700; fill: #0f172a; }
+.flag { fill: #FFF3D6; stroke: #d9a300; stroke-width: 1.8; }
+.op { fill: #f8fafc; stroke: #cbd5e1; stroke-width: 1.5; }
+.opText { font-size: 13px; font-weight: 700; fill: #0f172a; }
+.memText { font-size: 12px; fill: #0f172a; }
+.arrow { stroke-width: 2.5; fill: none; stroke-linejoin: round; stroke-linecap: round; }
+.flow { font-size: 12px; font-weight: 700; }
+.note { font-size: 12px; fill: #334155; }
+</style>
+<rect x="0" y="0" width="1200" height="520" class="frame" />
+<rect x="24" y="24" width="1152" height="472" class="panel" rx="14"/>
+<text x="40" y="58" class="title">Synchronization &amp; Notification (TNOTIFY / TWAIT / TTEST)</text>
+<text x="40" y="84" class="subtitle">A signal flag in shared/remote memory is raised by a producer and observed by a consumer, decoupling the two ranks in time.</text>
+<text x="1160" y="84" class="meta" text-anchor="end">Family: TWAIT, TTEST, TNOTIFY</text>
+<line x1="40" y1="98" x2="1160" y2="98" stroke="#e2e8f0" stroke-width="1.5" />
+
+<!-- Producer -->
+<rect x="70" y="150" width="300" height="230" rx="12" class="npu" />
+<text x="220" y="180" class="npuTitle" text-anchor="middle">Producer rank</text>
+<rect x="110" y="220" width="220" height="56" rx="8" class="op" />
+<text x="220" y="254" class="opText" text-anchor="middle">TNOTIFY</text>
+<text x="220" y="320" class="note" text-anchor="middle">raises / increments the flag</text>
+
+<!-- Flag -->
+<rect x="500" y="200" width="200" height="110" rx="12" class="flag" />
+<text x="600" y="240" class="npuTitle" text-anchor="middle">Signal flag</text>
+<text x="600" y="266" class="memText" text-anchor="middle">shared / remote GM</text>
+<text x="600" y="288" class="meta" text-anchor="middle">counter or event value</text>
+
+<!-- Consumer -->
+<rect x="830" y="150" width="300" height="230" rx="12" class="npu" />
+<text x="980" y="180" class="npuTitle" text-anchor="middle">Consumer rank</text>
+<rect x="890" y="210" width="200" height="50" rx="8" class="op" />
+<text x="990" y="242" class="opText" text-anchor="middle">TWAIT (block)</text>
+<rect x="890" y="276" width="200" height="50" rx="8" class="op" />
+<text x="990" y="308" class="opText" text-anchor="middle">TTEST (non-blocking)</text>
+
+<!-- arrows -->
+<path d="M 330 248 L 496 248" class="arrow" stroke="#d9731a" marker-end="url(#arrowO)" />
+<text x="410" y="240" class="flow" fill="#d9731a" text-anchor="middle">set</text>
+<path d="M 700 240 L 886 235" class="arrow" stroke="#2D5BCE" marker-end="url(#arrow)" />
+<text x="790" y="226" class="flow" fill="#2D5BCE" text-anchor="middle">TWAIT polls until satisfied</text>
+<path d="M 700 290 L 886 300" class="arrow" stroke="#2D5BCE" marker-end="url(#arrow)" />
+<text x="790" y="322" class="flow" fill="#2D5BCE" text-anchor="middle">TTEST reads once, returns ready/not</text>
+
+<text x="600" y="430" class="note" text-anchor="middle">TNOTIFY publishes a flag value; TWAIT blocks until the expected condition holds; TTEST probes the flag once and returns its status without blocking.</text>
+</svg>

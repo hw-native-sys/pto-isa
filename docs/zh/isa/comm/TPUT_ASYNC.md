@@ -12,6 +12,12 @@
 - Atlas A2系列产品：支持
 <!-- end id3 -->
 
+## 指令示意图
+
+![TPUT_ASYNC 异步远程写（异步流水族）](../../../figures/isa/comm_async_pipeline.svg)
+
+图中 PUT 箭头表示 `TPUT_ASYNC` 将本地 GM 的数据写入远端 GM。
+
 ## 简介
 
 `TPUT_ASYNC` 是远程写原语。它发起一次从本地GM到远端GM的传输，并返回 `AsyncEvent` 用于后续等待。
@@ -19,6 +25,20 @@
 数据流：
 
 `srcGlobalData（本地 GM）` → DMA引擎 → `dstGlobalData（远端 GM）`
+
+## 数学语义
+
+对于 `N` 个元素的连续传输，`TPUT_ASYNC` 将本地源区间逐元素映射到远端目的区间：
+
+$$ \mathrm{dst}^{\mathrm{remote}}[i] = \mathrm{src}^{\mathrm{local}}[i], \quad i \in [0, N) $$
+
+其中 `N` 为源 Tensor 的元素个数。源和目的 Tensor 均须为扁平连续的逻辑一维 Tensor，目的 Tensor 至少能容纳 `N` 个元素。
+
+传输成功完成后，上述映射成立。对于异步传输，须使用发起传输的 session 和覆盖该传输的事件，仅当 `event.Wait(session)` 或 `event.Test(session)` 返回 `true` 时才确认完成。批量提交时，应使用实际提交该批次的调用返回的事件。
+
+- **SDMA**：在 A2/A3 上，非空 SDMA 写入完成也意味着同一 session 中此前提交的 SDMA 操作均已完成。在 Ascend 950 上，SDMA PUT 同步完成，返回的已完成事件不会等待此前的异步读取。
+- **URMA**：使用非共享 jetty 时，须按 peer 分别等待。非空 URMA `NoCqe` 事件不支持 `Wait`/`Test`，须等待后续覆盖该操作的 `Final` 事件。
+- **RDMA**：须分别等待每个 peer/QP 队列的最后一个事件。
 
 ## 模板参数
 
@@ -316,7 +336,8 @@ auto event = comm::TPUT_ASYNC(dst1, src1, session);   // 暂存并提交整个�
 
 ## 完成语义（Quiet语义）
 
-- **SDMA**：每次`TPUT_ASYNC`都会提交数据传输SQE和用于标记本次操作完成的flag SQE。对其返回的Event调用`Wait`或`Test`时，通过轮询对应flag判断该次`TPUT_ASYNC`是否完成；完成后也能保证同一Session中此前提交的所有SDMA操作均已完成。
+- **SDMA（A2/A3）**：`Wait` 和 `Test` 通过完成标志判断已提交的写入是否完成。非空写入完成也意味着同一 session 中此前提交的 SDMA 操作均已完成。
+- **SDMA（Ascend 950）**：写入在调用返回前已完成，参见 [A5上的SDMA路径](#a5上的sdma路径)。
 - **URMA连续Tensor重载**：提交时机由 `submitMode` 控制，`Wait` 等待 Event 覆盖的该 peer 的写入。
 - **URMA Gather重载**：提交时机由 `submitMode` 控制，完成语义由 `cqePolicy` 控制。`OneCqe`和`Final`返回的Event可等待；含负载的`NoCqe` Event不可等待，必须由后续`Final`完成确认。
 - **RDMA**：`TPUT_ASYNC` 向 `peer` 选择的队列提交RDMA WRITE WQE；不同peer/queue分别跟踪完成状态。

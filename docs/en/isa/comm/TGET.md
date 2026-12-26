@@ -13,6 +13,12 @@
 <!-- end id3 -->
 
 
+## Tile Operation Diagram
+
+![TGET synchronous remote read in the point-to-point communication family](../../../figures/isa/comm_p2p_sync.svg)
+
+TGET is the synchronous remote-read path in the point-to-point family diagram above: remote GM -> UB staging tile -> local GM.
+
 ## Introduction
 
 Remote read operation: read remote NPU's data to local memory. Data is transferred via a UB tile as intermediate staging buffer.

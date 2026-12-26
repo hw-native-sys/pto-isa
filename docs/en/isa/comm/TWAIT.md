@@ -21,6 +21,12 @@ returns success with an unsatisfied predicate.
 <!-- end id3 -->
 
 
+## Tile Operation Diagram
+
+![TWAIT blocking flag wait in the synchronization and notification family](../../../figures/isa/comm_sync_notify.svg)
+
+TWAIT is the consumer-side operation in the synchronization family diagram above: it blocks until the signal flag satisfies the expected condition.
+
 ## Introduction
 
 Blocking wait until signal(s) meet comparison condition. Used in conjunction with `TNOTIFY` for flag-based synchronization.

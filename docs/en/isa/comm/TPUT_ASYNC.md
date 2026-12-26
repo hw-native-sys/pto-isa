@@ -13,6 +13,12 @@
 <!-- end id3 -->
 
 
+## Tile Operation Diagram
+
+![TPUT_ASYNC asynchronous remote write in the async pipeline family](../../../figures/isa/comm_async_pipeline.svg)
+
+The PUT arrows show `TPUT_ASYNC` writing from local GM to remote GM.
+
 ## Introduction
 
 `TPUT_ASYNC` is a remote write primitive. It issues a transfer from local GM to remote GM and returns an `AsyncEvent` to wait on.
@@ -21,6 +27,20 @@ Data flow:
 
 `srcGlobalData (local GM) -> DMA engine -> dstGlobalData (remote GM)`
 
+
+## Math Interpretation
+
+For a contiguous transfer of `N` elements, `TPUT_ASYNC` maps the local source range onto the remote destination range element-by-element:
+
+$$ \mathrm{dst}^{\mathrm{remote}}[i] = \mathrm{src}^{\mathrm{local}}[i], \quad i \in [0, N) $$
+
+Here `N` is the source element count. Both tensors must be flat and contiguous, and the destination must hold at least `N` elements.
+
+The mapping holds on successful completion. For asynchronous transfers, use the issuing session and an event that covers the transfer: `event.Wait(session)` or `event.Test(session)` must return `true`. For a batch, use the event from the call that submits it.
+
+- **SDMA**: On A2/A3, completion of a non-empty SDMA write also covers earlier SDMA operations submitted in the same session. On Ascend 950, SDMA PUT completes synchronously; its already-complete event does not wait for earlier asynchronous reads.
+- **URMA**: With non-shared jetties, wait separately for each peer. A non-empty URMA `NoCqe` event cannot be waited on or tested; wait on a later `Final` that covers it.
+- **RDMA**: Wait for the last event on each peer/QP pair.
 
 ## Template Parameter
 
@@ -348,7 +368,8 @@ auto event = comm::TPUT_ASYNC(dst1, src1, session);   // staged, then the whole 
 
 ## Completion Semantics (Quiet Semantics)
 
-- **SDMA**: Each `TPUT_ASYNC` submits data-transfer SQEs and flag SQEs that mark completion of that operation. `Wait` or `Test` on its returned event polls the corresponding flags to determine whether that `TPUT_ASYNC` has completed; completion also guarantees that all earlier SDMA operations in the same session have completed.
+- **SDMA (A2/A3)**: `Wait` and `Test` check completion flags for the submitted write. Completion of a non-empty write also covers earlier SDMA operations submitted in the same session.
+- **SDMA (Ascend 950)**: The write completes before the call returns. See [SDMA Path on A5](#sdma-path-on-a5).
 - **URMA contiguous tensor overload**: Submission follows `submitMode`. `Wait` waits for the selected peer’s writes covered by the event.
 - **URMA Gather overload**: `submitMode` controls submission, and `cqePolicy` controls completion semantics. Events returned with `OneCqe` or `Final` support waiting. A non-empty `NoCqe` event does not; use a later `Final` to confirm completion.
 - **RDMA**: `TPUT_ASYNC` submits an RDMA WRITE WQE to the queue selected by `peer`. Completion is tracked independently for each peer/queue.

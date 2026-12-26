@@ -12,6 +12,12 @@
 - Atlas A2系列产品：支持
 <!-- end id3 -->
 
+## 指令示意图
+
+![TPUT_ASYNC_NOTIFY 异步远程写并通知（异步流水族）](../../../figures/isa/comm_async_pipeline.svg)
+
+TPUT_ASYNC_NOTIFY 对应上图异步流水族图中的 PUT 路径，并在写入完成后额外置位远端通知标志。
+
 ## 简介
 
 `TPUT_ASYNC_NOTIFY` 是带通知的异步远程写原语。它先将非空payload从本地GM传输到远端GM，再更新一个

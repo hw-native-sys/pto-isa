@@ -13,6 +13,12 @@
 <!-- end id3 -->
 
 
+## Tile Operation Diagram
+
+![TGET_ASYNC asynchronous remote read in the async pipeline family](../../../figures/isa/comm_async_pipeline.svg)
+
+The GET arrows show `TGET_ASYNC` reading from remote GM into local GM.
+
 ## Introduction
 
 `TGET_ASYNC` is an asynchronous remote read primitive. It starts a transfer from remote GM to local GM and returns an `AsyncEvent` immediately.
@@ -20,6 +26,20 @@
 Data flow:
 
 `srcGlobalData (remote GM) -> DMA engine -> dstGlobalData (local GM)`
+
+## Math Interpretation
+
+For a contiguous transfer of `N` elements, `TGET_ASYNC` maps the remote source range onto the local destination range element-by-element:
+
+$$ \mathrm{dst}^{\mathrm{local}}[i] = \mathrm{src}^{\mathrm{remote}}[i], \quad i \in [0, N) $$
+
+Here `N` is the source element count. Both tensors must be flat and contiguous, and the destination must hold at least `N` elements.
+
+The mapping holds on successful completion. For asynchronous transfers, use the issuing session and an event that covers the transfer: `event.Wait(session)` or `event.Test(session)` must return `true`. For a batch, use the event from the call that submits it.
+
+- **SDMA**: Completion of a non-empty read also covers earlier SDMA operations submitted in the same session.
+- **URMA**: With non-shared jetties, wait separately for each peer. A non-empty URMA `NoCqe` event cannot be waited on or tested; wait on a later `Final` that covers it.
+- **RDMA**: Wait for the last event on each peer/QP pair.
 
 ## Template Parameter
 
@@ -222,7 +242,7 @@ Before reading, URMA `TGET_ASYNC` submits a pending contiguous tensor PUT batch 
 
 Contiguous tensor overloads:
 
-- **SDMA**: Each `TGET_ASYNC` submits data-transfer SQEs and flag SQEs that mark completion of that operation. `Wait` or `Test` on its returned event polls the corresponding flags to determine whether that `TGET_ASYNC` has completed; completion also guarantees that all earlier SDMA operations in the same session have completed.
+- **SDMA**: Each non-empty `TGET_ASYNC` submits data-transfer SQEs and flag SQEs that mark completion of that operation. `Wait` or `Test` on its returned event polls the corresponding flags to determine whether that `TGET_ASYNC` has completed; completion also guarantees that all earlier SDMA operations in the same session have completed.
 - **URMA**: Completion follows `session.cfg.urma.cqePolicy`, default `OneCqe`. See [Gather PUT completion policies](TPUT_ASYNC.md#urma-gather-completion-policies). A published `OneCqe` event covers that peer’s reads submitted by the time of the call.
 - **RDMA**: `TGET_ASYNC` submits an RDMA READ WQE to the queue selected by `peer`. Completion is tracked independently for each peer/queue.
 

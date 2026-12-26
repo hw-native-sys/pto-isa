@@ -13,6 +13,12 @@
 <!-- end id3 -->
 
 
+## Tile Operation Diagram
+
+![TREDUCE all-to-root reduction in the collective communication family](../../../figures/isa/comm_collective.svg)
+
+TREDUCE is the reduce quadrant of the collective family diagram above: all ranks send to root R0, which combines them with an operator (sum/max/...).
+
 ## Introduction
 
 Reduce operation: gather data from multiple remote NPUs and perform element-wise reduction locally.

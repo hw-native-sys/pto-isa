@@ -17,19 +17,31 @@ namespace pto {
 template <typename T>
 PTO_INTERNAL void ExpPrecisionImpl(RegTensor<T>& dstReg, RegTensor<T>& srcReg, MaskReg& mask)
 {
-    using ConvUnion = std::conditional_t<sizeof(T) == sizeof(half), union HalfConvUnion, union FloatConvUnion>;
-    RegTensor<T> regTwo;
-    RegTensor<T> tmpReg;
-    MaskReg subnormalMask;
-    ConvUnion subnormalVal;
-    subnormalVal.i = std::is_same_v<T, half> ? 0x03ff : 0x007FFFFF;
-    vexp(dstReg, srcReg, mask, MODE_ZEROING);
-    vcmps_le(subnormalMask, dstReg, subnormalVal.f, mask);
-    vdup(regTwo, 2, subnormalMask, MODE_ZEROING);
-    vdiv(tmpReg, srcReg, regTwo, subnormalMask, MODE_ZEROING);
-    vexp(tmpReg, tmpReg, subnormalMask, MODE_ZEROING);
-    vmul(tmpReg, tmpReg, tmpReg, subnormalMask, MODE_ZEROING);
-    vsel(dstReg, tmpReg, dstReg, subnormalMask);
+    if constexpr (std::is_same_v<T, half>) {
+        // Even the smallest nonzero half result is normal in float.
+        RegTensor<float> even, odd;
+        RegTensor<half> evenResult, oddResult;
+        vcvt(even, srcReg, mask, PART_EVEN);
+        vcvt(odd, srcReg, mask, PART_ODD);
+        vexp(even, even, mask, MODE_ZEROING);
+        vexp(odd, odd, mask, MODE_ZEROING);
+        vcvt(evenResult, even, mask, ROUND_R, RS_DISABLE, PART_EVEN);
+        vcvt(oddResult, odd, mask, ROUND_R, RS_DISABLE, PART_ODD);
+        vor(dstReg, evenResult, oddResult, mask);
+    } else {
+        RegTensor<T> regTwo;
+        RegTensor<T> tmpReg;
+        MaskReg subnormalMask;
+        FloatConvUnion subnormalVal;
+        subnormalVal.i = 0x007FFFFF;
+        vexp(dstReg, srcReg, mask, MODE_ZEROING);
+        vcmps_le(subnormalMask, dstReg, subnormalVal.f, mask);
+        vdup(regTwo, 2, subnormalMask, MODE_ZEROING);
+        vdiv(tmpReg, srcReg, regTwo, subnormalMask, MODE_ZEROING);
+        vexp(tmpReg, tmpReg, subnormalMask, MODE_ZEROING);
+        vmul(tmpReg, tmpReg, tmpReg, subnormalMask, MODE_ZEROING);
+        vsel(dstReg, tmpReg, dstReg, subnormalMask);
+    }
 }
 } // namespace pto
 

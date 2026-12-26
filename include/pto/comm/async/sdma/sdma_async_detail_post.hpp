@@ -185,7 +185,8 @@ PTO_INTERNAL void RingDoorbell(
     __gm__ BatchWriteChannelInfo* channel, uint32_t sqTail, UbTmpBuf& tmpBuf, uint32_t syncId)
 {
 #if defined(PTO_NPU_ARCH_A5) || defined(PTO_NPU_ARCH_A6)
-    SetValue<uint32_t>((__gm__ uint8_t*)channel->sq_reg_base, tmpBuf, syncId, sqTail);
+    st_dev(sqTail, reinterpret_cast<__gm__ uint32_t*>(channel->sq_reg_base), 0);
+    dsb(DSB_DDR);
 #else
     SetValue<uint32_t>((__gm__ uint8_t*)channel->sq_reg_base + 8U, tmpBuf, syncId, sqTail);
 #endif
