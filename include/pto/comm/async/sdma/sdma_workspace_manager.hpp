@@ -120,34 +120,13 @@ public:
 
     bool Init(void* workspaceAddr, uint64_t workspaceSize)
     {
-        // Finalize streams retained by a failed initialization before retrying.
-        if (inited_ || !streams_.empty()) {
-            return inited_ && workspaceAddr == GetWorkspaceAddr() && workspaceSize >= workspaceBytes_;
-        }
+        return InitImpl(workspaceAddr, workspaceSize, /*rollbackOnFailure=*/true);
+    }
 
-        SelectWorkspaceLayout();
-        if (workspaceAddr == nullptr || workspaceSize < layout_.scratchOffset) {
-            return false;
-        }
-        if (!LoadDynamicSymbols())
-            return false;
-        workspaceBytes_ = workspaceSize;
-        if (!CreateStarsStreams(layout_.channelCount))
-            return false;
-        if (!BindWorkspace(workspaceAddr))
-            return false;
-        if (!CopyOpResToDevice())
-            return false;
-        if (!LaunchAicpuKernel(reinterpret_cast<uint64_t>(opResDevicePtr_), opResInfo_.workspace_addr))
-            return false;
-
-        auto* countAddr = static_cast<uint8_t*>(workspaceAddr) + kSdmaTotalQueueNumOffset;
-        if (aclrtMemcpy(
-                countAddr, sizeof(layout_.channelCount), &layout_.channelCount, sizeof(layout_.channelCount),
-                ACL_MEMCPY_HOST_TO_DEVICE) != ACL_SUCCESS)
-            return false;
-        inited_ = true;
-        return true;
+    // CreateWorkspace owns the failure policy, including whether it is safe to destroy streams.
+    bool InitRetainingOnFailure(void* workspaceAddr, uint64_t workspaceSize)
+    {
+        return InitImpl(workspaceAddr, workspaceSize, /*rollbackOnFailure=*/false);
     }
 
     void Finalize()
@@ -189,6 +168,50 @@ private:
     detail::AclnnExecFn pAclnnExec_{nullptr};
     detail::AclExecutorFn pAclSetExecutorRepeatable_{nullptr};
     detail::AclExecutorFn pAclDestroyExecutor_{nullptr};
+
+    bool InitImpl(void* workspaceAddr, uint64_t workspaceSize, bool rollbackOnFailure)
+    {
+        if (inited_) {
+            return workspaceAddr == GetWorkspaceAddr() && workspaceSize >= workspaceBytes_;
+        }
+        // A retained attempt must be explicitly finalized before the manager can be reused.
+        if (!streams_.empty() || rtHandle_ != nullptr || opapiHandle_ != nullptr) {
+            return false;
+        }
+        SelectWorkspaceLayout();
+        if (workspaceAddr == nullptr || workspaceSize < layout_.scratchOffset) {
+            return false;
+        }
+
+        // Cover both false returns and exceptions after partial resource acquisition.
+        struct InitRollback {
+            SdmaWorkspaceManager* owner;
+            ~InitRollback()
+            {
+                if (owner != nullptr && !owner->inited_) {
+                    owner->Finalize();
+                }
+            }
+        } rollback{rollbackOnFailure ? this : nullptr};
+
+        if (!LoadDynamicSymbols()) {
+            return false;
+        }
+        workspaceBytes_ = workspaceSize;
+        if (!CreateStarsStreams(layout_.channelCount) || !BindWorkspace(workspaceAddr) || !CopyOpResToDevice() ||
+            !LaunchAicpuKernel(reinterpret_cast<uint64_t>(opResDevicePtr_), opResInfo_.workspace_addr)) {
+            return false;
+        }
+
+        auto* countAddr = static_cast<uint8_t*>(workspaceAddr) + kSdmaTotalQueueNumOffset;
+        if (aclrtMemcpy(
+                countAddr, sizeof(layout_.channelCount), &layout_.channelCount, sizeof(layout_.channelCount),
+                ACL_MEMCPY_HOST_TO_DEVICE) != ACL_SUCCESS) {
+            return false;
+        }
+        inited_ = true;
+        return true;
+    }
 
     void SelectWorkspaceLayout()
     {
