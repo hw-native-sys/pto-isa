@@ -488,7 +488,7 @@ PTO 使用三种常见的断言机制：
 
 ### CPU 模拟器检查（`assert`）
 
-- **CA-0001** assert (src.GetValidRow() == dst.GetValidRow() && src.GetValidRow() == dst.GetValidRow()); (位置： `include/pto/cpu/TMov.hpp:23`)
+- **CA-0001** assert (src.GetValidRow() == dst.GetValidRow() && src.GetValidCol() == dst.GetValidCol()); (位置： `include/pto/cpu/TMov.hpp:23`)
 - **CA-0002** assert((rowsMerged && TileData::isRowMajor) || (colsMerged && !TileData::isRowMajor) || ndIntoNzTile || partialMultiNd); (位置： `include/pto/cpu/TLoad.hpp:116`)
 - **CA-0003** assert(dst.GetValidCol() == DstTileData::Cols); (位置： `include/pto/cpu/TGather.hpp:119`)
 - **CA-0006** assert(src.GetValidRow() - idxRow == dst.GetValidRow() && src.GetValidCol() - idxCol == dst.GetValidCol()); (位置： `include/pto/cpu/TExtract.hpp:20`)
