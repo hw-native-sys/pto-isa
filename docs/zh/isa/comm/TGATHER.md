@@ -13,6 +13,12 @@
 <!-- end id3 -->
 
 
+## 指令示意图
+
+![TGATHER 多对根拼接（集合通信族）](../../../figures/isa/comm_collective.svg)
+
+TGATHER 对应上图集合通信族图中的收集象限：所有 rank 发送到根 R0，由 R0 按序拼接各 rank 的数据块（不做归约）。
+
 ## 简介
 
 Gather 操作：调用方 NPU（根节点）从并行组中所有 rank 收集数据，并沿 **DIM_3**（行维度）拼接到本地输出缓冲区。

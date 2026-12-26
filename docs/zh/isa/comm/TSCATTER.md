@@ -13,6 +13,12 @@
 <!-- end id3 -->
 
 
+## 指令示意图
+
+![TSCATTER 根到多散发（集合通信族）](../../../figures/isa/comm_collective.svg)
+
+TSCATTER 对应上图集合通信族图中的散发象限：根 R0 向每个 rank 分发各自不同的数据块（收集的逆操作）。
+
 ## 简介
 
 Scatter 操作：调用方 NPU（根节点）将本地源 tensor 沿 **DIM_3**（行维度）拆分后分发到并行组中所有 rank。该操作是 `TGATHER` 的逆操作。

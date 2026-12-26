@@ -13,6 +13,12 @@
 <!-- end id3 -->
 
 
+## Tile Operation Diagram
+
+![TBROADCAST one-to-all pattern in the collective communication family](../../../figures/isa/comm_collective.svg)
+
+TBROADCAST is the broadcast quadrant of the collective family diagram above: root R0 sends identical data that every rank receives.
+
 ## Introduction
 
 Broadcast data from current NPU to all ranks in the parallel group. The calling NPU is the root and its data is copied to all other NPUs.

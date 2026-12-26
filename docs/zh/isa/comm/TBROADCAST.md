@@ -12,6 +12,12 @@
 - Atlas A2系列产品：支持
 <!-- end id3 -->
 
+## 指令示意图
+
+![TBROADCAST 一对多广播（集合通信族）](../../../figures/isa/comm_collective.svg)
+
+TBROADCAST 对应上图集合通信族图中的广播象限：根 R0 发出相同数据，所有 rank 都接收到该数据。
+
 ## 简介
 
 将当前NPU的数据广播到并行组中所有rank。调用方NPU为根节点，其数据将被复制到所有其他NPU。

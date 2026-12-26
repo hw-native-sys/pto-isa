@@ -12,6 +12,12 @@
 - Atlas A2系列产品：支持
 <!-- end id3 -->
 
+## 指令示意图
+
+![TGET_ASYNC 异步远程读（异步流水族）](../../../figures/isa/comm_async_pipeline.svg)
+
+图中 GET 箭头表示 `TGET_ASYNC` 从远端 GM 读取数据到本地 GM。
+
 ## 简介
 
 `TGET_ASYNC` 是异步远程读原语。它启动一次从远端GM到本地GM的传输，并立即返回 `AsyncEvent`。
@@ -19,6 +25,20 @@
 数据流：
 
 `srcGlobalData（远端 GM）` → DMA引擎 → `dstGlobalData（本地 GM）`
+
+## 数学语义
+
+对于 `N` 个元素的连续传输，`TGET_ASYNC` 将远端源区间逐元素映射到本地目的区间：
+
+$$ \mathrm{dst}^{\mathrm{local}}[i] = \mathrm{src}^{\mathrm{remote}}[i], \quad i \in [0, N) $$
+
+其中 `N` 为源 Tensor 的元素个数。源和目的 Tensor 均须为扁平连续的逻辑一维 Tensor，目的 Tensor 至少能容纳 `N` 个元素。
+
+传输成功完成后，上述映射成立。对于异步传输，须使用发起传输的 session 和覆盖该传输的事件，仅当 `event.Wait(session)` 或 `event.Test(session)` 返回 `true` 时才确认完成。批量提交时，应使用实际提交该批次的调用返回的事件。
+
+- **SDMA**：非空读取完成也意味着同一 session 中此前提交的 SDMA 操作均已完成。
+- **URMA**：使用非共享 jetty 时，须按 peer 分别等待。非空 URMA `NoCqe` 事件不支持 `Wait`/`Test`，须等待后续覆盖该操作的 `Final` 事件。
+- **RDMA**：须分别等待每个 peer/QP 队列的最后一个事件。
 
 ## 模板参数
 
@@ -208,7 +228,7 @@ URMA `TGET_ASYNC` 会先提交占用同一组 jetty 的连续 Tensor PUT 批次�
 
 连续 Tensor 重载：
 
-- **SDMA**：每次`TGET_ASYNC`都会提交数据传输SQE和用于标记本次操作完成的flag SQE。对其返回的Event调用`Wait`或`Test`时，通过轮询对应flag判断该次`TGET_ASYNC`是否完成；完成后也能保证同一Session中此前提交的所有SDMA操作均已完成。
+- **SDMA**：每次非空 `TGET_ASYNC` 都会提交数据传输SQE和用于标记本次操作完成的flag SQE。对其返回的Event调用`Wait`或`Test`时，通过轮询对应flag判断该次`TGET_ASYNC`是否完成；完成后也能保证同一Session中此前提交的所有SDMA操作均已完成。
 - **URMA**：完成通知由 `session.cfg.urma.cqePolicy` 控制，默认 `OneCqe`，语义同 [Gather PUT 完成策略](TPUT_ASYNC.md#urma-gather完成策略)。已发布的 `OneCqe` Event 覆盖该 peer 在本次调用时已提交的读取。
 - **RDMA**：`TGET_ASYNC` 向 `peer` 选择的队列提交RDMA READ WQE；不同peer/queue分别跟踪完成状态。
 

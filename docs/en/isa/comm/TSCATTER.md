@@ -13,6 +13,12 @@
 <!-- end id3 -->
 
 
+## Tile Operation Diagram
+
+![TSCATTER root-to-all distribution in the collective communication family](../../../figures/isa/comm_collective.svg)
+
+TSCATTER is the scatter quadrant of the collective family diagram above: root R0 distributes a distinct block to each rank (the inverse of gather).
+
 ## Introduction
 
 Scatter operation: the calling NPU (root) distributes data to all ranks in the parallel group by splitting the local source tensor along **DIM_3** (row dimension). This is the inverse of `TGATHER`.

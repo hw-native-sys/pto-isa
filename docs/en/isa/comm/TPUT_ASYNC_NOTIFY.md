@@ -13,6 +13,12 @@
 <!-- end id3 -->
 
 
+## Tile Operation Diagram
+
+![TPUT_ASYNC_NOTIFY asynchronous remote write plus notify in the async pipeline family](../../../figures/isa/comm_async_pipeline.svg)
+
+TPUT_ASYNC_NOTIFY is the PUT path in the pipeline diagram above that additionally raises the remote notify flag after the write completes.
+
 ## Introduction
 
 `TPUT_ASYNC_NOTIFY` is an asynchronous remote write with notification. It transfers a non-empty payload from local

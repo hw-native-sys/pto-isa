@@ -12,6 +12,12 @@
 - Atlas A2系列产品：支持
 <!-- end id3 -->
 
+## 指令示意图
+
+![TREDUCE 多对根归约（集合通信族）](../../../figures/isa/comm_collective.svg)
+
+TREDUCE 对应上图集合通信族图中的归约象限：所有 rank 发送到根 R0，由 R0 用算子（求和/求最大值/……）合并。
+
 ## 简介
 
 Reduce操作：从多个远端NPU收集数据并在本地执行逐元素归约。

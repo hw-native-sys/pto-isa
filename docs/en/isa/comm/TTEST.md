@@ -13,6 +13,12 @@
 <!-- end id3 -->
 
 
+## Tile Operation Diagram
+
+![TTEST non-blocking flag probe in the synchronization and notification family](../../../figures/isa/comm_sync_notify.svg)
+
+TTEST is the consumer-side operation in the synchronization family diagram above: it probes the signal flag once and returns its status without blocking.
+
 ## Introduction
 
 Non-blocking test if signal(s) meet comparison condition. Returns `true` if condition is satisfied, `false` otherwise. Used for polling-based synchronization with timeout or interleaved work.

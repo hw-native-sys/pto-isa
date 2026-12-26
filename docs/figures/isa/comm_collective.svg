@@ -1,0 +1,79 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="760" viewBox="0 0 1200 760" role="img" aria-label="Collective communication family diagram: TBROADCAST, TREDUCE, TGATHER and TSCATTER">
+<defs>
+  <marker id="arrow" markerWidth="11" markerHeight="11" refX="9" refY="5.5" orient="auto"><path d="M0,0 L0,11 L11,5.5 z" fill="#2D5BCE"/></marker>
+  <marker id="arrowG" markerWidth="11" markerHeight="11" refX="9" refY="5.5" orient="auto"><path d="M0,0 L0,11 L11,5.5 z" fill="#0f9d58"/></marker>
+</defs>
+<style>
+svg { font-family: Arial, Helvetica, sans-serif; }
+.title { font-size: 28px; font-weight: 700; fill: #0f172a; }
+.subtitle { font-size: 14px; fill: #334155; }
+.meta { font-size: 12px; fill: #64748b; }
+.frame { fill: white; }
+.panel { fill: #EAF2FF; stroke: #e2e8f0; stroke-width: 1.5; }
+.cell { fill: #ffffff; stroke: #475569; stroke-width: 1.8; }
+.root { fill: #FFF3D6; stroke: #d9a300; stroke-width: 2; }
+.quad { fill: #fbfdff; stroke: #cbd5e1; stroke-width: 1.5; }
+.rankText { font-size: 12px; font-weight: 700; fill: #0f172a; }
+.quadTitle { font-size: 15px; font-weight: 700; fill: #0f172a; }
+.arrow { stroke-width: 2.2; fill: none; stroke-linejoin: round; stroke-linecap: round; }
+.note { font-size: 11px; fill: #334155; }
+</style>
+<rect x="0" y="0" width="1200" height="760" class="frame" />
+<rect x="24" y="24" width="1152" height="712" class="panel" rx="14"/>
+<text x="40" y="58" class="title">Collective Communication (TBROADCAST / TREDUCE / TGATHER / TSCATTER)</text>
+<text x="40" y="84" class="subtitle">Four data-distribution patterns across ranks. R0 acts as the root; R1..R3 are participating ranks.</text>
+<text x="1160" y="84" class="meta" text-anchor="end">Family: TBROADCAST, TREDUCE, TGATHER, TSCATTER</text>
+<line x1="40" y1="98" x2="1160" y2="98" stroke="#e2e8f0" stroke-width="1.5" />
+
+<!-- Quadrant 1: TBROADCAST -->
+<rect x="48" y="120" width="540" height="290" rx="12" class="quad" />
+<text x="68" y="150" class="quadTitle">TBROADCAST</text>
+<text x="68" y="170" class="note">root R0 -> all ranks receive the same data</text>
+<rect x="250" y="190" width="120" height="48" rx="8" class="root" />
+<text x="310" y="219" class="rankText" text-anchor="middle">R0 (root)</text>
+<rect x="90" y="320" width="110" height="44" rx="8" class="cell" /><text x="145" y="347" class="rankText" text-anchor="middle">R1</text>
+<rect x="255" y="320" width="110" height="44" rx="8" class="cell" /><text x="310" y="347" class="rankText" text-anchor="middle">R2</text>
+<rect x="420" y="320" width="110" height="44" rx="8" class="cell" /><text x="475" y="347" class="rankText" text-anchor="middle">R3</text>
+<path d="M 300 238 L 150 318" class="arrow" stroke="#2D5BCE" marker-end="url(#arrow)" />
+<path d="M 310 238 L 310 318" class="arrow" stroke="#2D5BCE" marker-end="url(#arrow)" />
+<path d="M 320 238 L 470 318" class="arrow" stroke="#2D5BCE" marker-end="url(#arrow)" />
+
+<!-- Quadrant 2: TREDUCE -->
+<rect x="612" y="120" width="540" height="290" rx="12" class="quad" />
+<text x="632" y="150" class="quadTitle">TREDUCE</text>
+<text x="632" y="170" class="note">all ranks -> root R0 combines with an operator (sum/max/...)</text>
+<rect x="654" y="320" width="110" height="44" rx="8" class="cell" /><text x="709" y="347" class="rankText" text-anchor="middle">R1</text>
+<rect x="819" y="320" width="110" height="44" rx="8" class="cell" /><text x="874" y="347" class="rankText" text-anchor="middle">R2</text>
+<rect x="984" y="320" width="110" height="44" rx="8" class="cell" /><text x="1039" y="347" class="rankText" text-anchor="middle">R3</text>
+<rect x="814" y="190" width="120" height="48" rx="8" class="root" />
+<text x="874" y="219" class="rankText" text-anchor="middle">R0 (root)</text>
+<path d="M 709 320 L 859 240" class="arrow" stroke="#0f9d58" marker-end="url(#arrowG)" />
+<path d="M 874 320 L 874 240" class="arrow" stroke="#0f9d58" marker-end="url(#arrowG)" />
+<path d="M 1039 320 L 889 240" class="arrow" stroke="#0f9d58" marker-end="url(#arrowG)" />
+
+<!-- Quadrant 3: TGATHER -->
+<rect x="48" y="430" width="540" height="290" rx="12" class="quad" />
+<text x="68" y="460" class="quadTitle">TGATHER</text>
+<text x="68" y="480" class="note">all ranks -> root R0 concatenates each rank's block (no reduction)</text>
+<rect x="90" y="630" width="110" height="44" rx="8" class="cell" /><text x="145" y="657" class="rankText" text-anchor="middle">R1</text>
+<rect x="255" y="630" width="110" height="44" rx="8" class="cell" /><text x="310" y="657" class="rankText" text-anchor="middle">R2</text>
+<rect x="420" y="630" width="110" height="44" rx="8" class="cell" /><text x="475" y="657" class="rankText" text-anchor="middle">R3</text>
+<rect x="230" y="500" width="160" height="48" rx="8" class="root" />
+<text x="310" y="529" class="rankText" text-anchor="middle">R0 [b1|b2|b3]</text>
+<path d="M 145 630 L 270 550" class="arrow" stroke="#2D5BCE" marker-end="url(#arrow)" />
+<path d="M 310 630 L 310 550" class="arrow" stroke="#2D5BCE" marker-end="url(#arrow)" />
+<path d="M 475 630 L 350 550" class="arrow" stroke="#2D5BCE" marker-end="url(#arrow)" />
+
+<!-- Quadrant 4: TSCATTER -->
+<rect x="612" y="430" width="540" height="290" rx="12" class="quad" />
+<text x="632" y="460" class="quadTitle">TSCATTER</text>
+<text x="632" y="480" class="note">root R0 -> each rank receives a distinct block (inverse of gather)</text>
+<rect x="794" y="500" width="160" height="48" rx="8" class="root" />
+<text x="874" y="529" class="rankText" text-anchor="middle">R0 [b1|b2|b3]</text>
+<rect x="654" y="630" width="110" height="44" rx="8" class="cell" /><text x="709" y="657" class="rankText" text-anchor="middle">R1</text>
+<rect x="819" y="630" width="110" height="44" rx="8" class="cell" /><text x="874" y="657" class="rankText" text-anchor="middle">R2</text>
+<rect x="984" y="630" width="110" height="44" rx="8" class="cell" /><text x="1039" y="657" class="rankText" text-anchor="middle">R3</text>
+<path d="M 864 548 L 714 628" class="arrow" stroke="#0f9d58" marker-end="url(#arrowG)" />
+<path d="M 874 548 L 874 628" class="arrow" stroke="#0f9d58" marker-end="url(#arrowG)" />
+<path d="M 884 548 L 1034 628" class="arrow" stroke="#0f9d58" marker-end="url(#arrowG)" />
+</svg>

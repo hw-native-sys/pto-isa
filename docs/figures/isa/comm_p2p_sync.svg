@@ -1,0 +1,55 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="520" viewBox="0 0 1200 520" role="img" aria-label="Point-to-point synchronous communication family diagram: TGET and TPUT">
+<defs>
+  <marker id="arrow" markerWidth="12" markerHeight="12" refX="10" refY="6" orient="auto"><path d="M0,0 L0,12 L12,6 z" fill="#2D5BCE"/></marker>
+  <marker id="arrowG" markerWidth="12" markerHeight="12" refX="10" refY="6" orient="auto"><path d="M0,0 L0,12 L12,6 z" fill="#0f9d58"/></marker>
+</defs>
+<style>
+svg { font-family: Arial, Helvetica, sans-serif; }
+.title { font-size: 28px; font-weight: 700; fill: #0f172a; }
+.subtitle { font-size: 14px; fill: #334155; }
+.meta { font-size: 12px; fill: #64748b; }
+.frame { fill: white; }
+.panel { fill: #EAF2FF; stroke: #e2e8f0; stroke-width: 1.5; }
+.npu { fill: #ffffff; stroke: #475569; stroke-width: 2; }
+.npuTitle { font-size: 15px; font-weight: 700; fill: #0f172a; }
+.mem { fill: #f8fafc; stroke: #cbd5e1; stroke-width: 1.5; }
+.memText { font-size: 12px; fill: #0f172a; }
+.ub { fill: #FFF3D6; stroke: #d9a300; stroke-width: 1.8; }
+.arrow { stroke-width: 2.5; fill: none; stroke-linejoin: round; stroke-linecap: round; }
+.flow { font-size: 12px; font-weight: 700; }
+.note { font-size: 12px; fill: #334155; }
+</style>
+<rect x="0" y="0" width="1200" height="520" class="frame" />
+<rect x="24" y="24" width="1152" height="472" class="panel" rx="14"/>
+<text x="40" y="58" class="title">Point-to-Point Synchronous Transfer (TGET / TPUT)</text>
+<text x="40" y="84" class="subtitle">Remote read / write staged through a UB tile; the instruction returns only after the transfer completes (blocking).</text>
+<text x="1160" y="84" class="meta" text-anchor="end">Family: TGET, TPUT</text>
+<line x1="40" y1="98" x2="1160" y2="98" stroke="#e2e8f0" stroke-width="1.5" />
+
+<!-- Local NPU -->
+<rect x="70" y="150" width="300" height="250" rx="12" class="npu" />
+<text x="220" y="180" class="npuTitle" text-anchor="middle">Local NPU (current)</text>
+<rect x="100" y="210" width="240" height="60" rx="8" class="mem" />
+<text x="220" y="246" class="memText" text-anchor="middle">Local GM (dst for TGET / src for TPUT)</text>
+<rect x="120" y="300" width="200" height="60" rx="8" class="ub" />
+<text x="220" y="330" class="memText" text-anchor="middle">UB staging tile</text>
+<text x="220" y="348" class="meta" text-anchor="middle">intermediate buffer</text>
+
+<!-- Remote NPU -->
+<rect x="830" y="150" width="300" height="250" rx="12" class="npu" />
+<text x="980" y="180" class="npuTitle" text-anchor="middle">Remote NPU (peer)</text>
+<rect x="860" y="210" width="240" height="60" rx="8" class="mem" />
+<text x="980" y="246" class="memText" text-anchor="middle">Remote GM (src for TGET / dst for TPUT)</text>
+
+<!-- TGET flow: remote GM -> UB -> local GM -->
+<path d="M 860 230 L 330 230" class="arrow" stroke="#2D5BCE" marker-end="url(#arrow)" />
+<text x="595" y="222" class="flow" fill="#2D5BCE" text-anchor="middle">TGET: remote GM -> UB -> local GM</text>
+<path d="M 220 300 L 220 272" class="arrow" stroke="#2D5BCE" marker-end="url(#arrow)" />
+
+<!-- TPUT flow: local GM -> UB -> remote GM -->
+<path d="M 330 388 L 980 388 L 980 272" class="arrow" stroke="#0f9d58" marker-end="url(#arrowG)" />
+<text x="595" y="410" class="flow" fill="#0f9d58" text-anchor="middle">TPUT: local GM -> UB -> remote GM</text>
+<path d="M 220 270 L 220 300" stroke="#0f9d58" stroke-width="2.5" fill="none" stroke-dasharray="5 4"/>
+
+<text x="600" y="470" class="note" text-anchor="middle">Synchronous: TGET reads a peer's data into local memory; TPUT writes local data to a peer. Both block until done and return a RecordEvent.</text>
+</svg>

@@ -1,0 +1,75 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="560" viewBox="0 0 1200 560" role="img" aria-label="Asynchronous pipeline communication family diagram: TGET_ASYNC, TPUT_ASYNC and TPUT_ASYNC_NOTIFY">
+<defs>
+  <marker id="arrow" markerWidth="12" markerHeight="12" refX="10" refY="6" orient="auto"><path d="M0,0 L0,12 L12,6 z" fill="#2D5BCE"/></marker>
+  <marker id="arrowO" markerWidth="12" markerHeight="12" refX="10" refY="6" orient="auto"><path d="M0,0 L0,12 L12,6 z" fill="#d9731a"/></marker>
+</defs>
+<style>
+svg { font-family: Arial, Helvetica, sans-serif; }
+.title { font-size: 28px; font-weight: 700; fill: #0f172a; }
+.subtitle { font-size: 14px; fill: #334155; }
+.meta { font-size: 12px; fill: #64748b; }
+.frame { fill: white; }
+.panel { fill: #EAF2FF; stroke: #e2e8f0; stroke-width: 1.5; }
+.npu { fill: #ffffff; stroke: #475569; stroke-width: 2; }
+.npuTitle { font-size: 15px; font-weight: 700; fill: #0f172a; }
+.mem { fill: #f8fafc; stroke: #cbd5e1; stroke-width: 1.5; }
+.memText { font-size: 12px; fill: #0f172a; }
+.dma { fill: #E4F0E4; stroke: #0f9d58; stroke-width: 1.8; }
+.evt { fill: #FFF3D6; stroke: #d9a300; stroke-width: 1.8; }
+.arrow { stroke-width: 2.5; fill: none; stroke-linejoin: round; stroke-linecap: round; }
+.flow { font-size: 12px; font-weight: 700; }
+.note { font-size: 12px; fill: #334155; }
+.step { font-size: 12px; fill: #64748b; font-weight: 700; }
+</style>
+<rect x="0" y="0" width="1200" height="560" class="frame" />
+<rect x="24" y="24" width="1152" height="512" class="panel" rx="14"/>
+<text x="40" y="58" class="title">Asynchronous Pipeline (TGET_ASYNC / TPUT_ASYNC / TPUT_ASYNC_NOTIFY)</text>
+<text x="40" y="84" class="subtitle">Arrows show data direction. Completion depends on the engine, platform and event policy.</text>
+<text x="1160" y="84" class="meta" text-anchor="end">Family: TGET_ASYNC, TPUT_ASYNC, TPUT_ASYNC_NOTIFY</text>
+<line x1="40" y1="98" x2="1160" y2="98" stroke="#e2e8f0" stroke-width="1.5" />
+
+<!-- Local NPU -->
+<rect x="70" y="140" width="300" height="200" rx="12" class="npu" />
+<text x="220" y="168" class="npuTitle" text-anchor="middle">Local NPU</text>
+<rect x="100" y="190" width="240" height="50" rx="8" class="mem" />
+<text x="220" y="220" class="memText" text-anchor="middle">Local GM</text>
+<rect x="100" y="270" width="240" height="50" rx="8" class="evt" />
+<text x="220" y="300" class="memText" text-anchor="middle">AsyncEvent</text>
+
+<!-- DMA engine -->
+<rect x="480" y="150" width="240" height="120" rx="12" class="dma" />
+<text x="600" y="200" class="npuTitle" text-anchor="middle">Transfer path</text>
+<text x="600" y="224" class="memText" text-anchor="middle">SDMA / URMA / RDMA</text>
+<text x="600" y="246" class="meta" text-anchor="middle">bound by AsyncSession</text>
+
+<!-- Remote NPU -->
+<rect x="830" y="140" width="300" height="200" rx="12" class="npu" />
+<text x="980" y="168" class="npuTitle" text-anchor="middle">Remote NPU (peer)</text>
+<rect x="860" y="190" width="240" height="50" rx="8" class="mem" />
+<text x="980" y="220" class="memText" text-anchor="middle">Remote GM</text>
+<rect x="860" y="270" width="240" height="50" rx="8" class="evt" />
+<text x="980" y="294" class="memText" text-anchor="middle">notify flag</text>
+<text x="980" y="312" class="meta" text-anchor="middle">set by TPUT_ASYNC_NOTIFY</text>
+
+<!-- flows -->
+<path d="M 340 200 L 476 200" class="arrow" stroke="#2D5BCE" marker-end="url(#arrow)" />
+<text x="408" y="192" class="flow" fill="#2D5BCE" text-anchor="middle">PUT</text>
+<path d="M 724 200 L 856 200" class="arrow" stroke="#2D5BCE" marker-end="url(#arrow)" />
+<path d="M 856 182 L 724 182" class="arrow" stroke="#0f9d58" marker-end="url(#arrowO)" />
+<text x="790" y="174" class="flow" fill="#0f9d58" text-anchor="middle">GET</text>
+<path d="M 476 182 L 344 182" class="arrow" stroke="#0f9d58" marker-end="url(#arrowO)" />
+
+<!-- notify -->
+<path d="M 724 258 L 860 290" class="arrow" stroke="#d9731a" marker-end="url(#arrowO)" />
+<text x="790" y="262" class="flow" fill="#d9731a" text-anchor="middle">NOTIFY</text>
+
+<!-- event return -->
+<path d="M 480 240 L 340 290" class="arrow" stroke="#d9a300" marker-end="url(#arrow)" />
+
+<rect x="60" y="370" width="1080" height="130" rx="12" class="mem" />
+<text x="80" y="398" class="step">Timeline (conceptual)</text>
+<text x="80" y="424" class="note">1. Build once: BuildAsyncSession&lt;engine&gt;(...) -> AsyncSession bound to the DMA engine and workspace.</text>
+<text x="80" y="446" class="note">2. GET reads from the peer. PUT writes to the peer. On Ascend 950, SDMA PUT completes synchronously and returns an already-complete event.</text>
+<text x="80" y="468" class="note">3. TPUT_ASYNC_NOTIFY additionally sets a remote notify flag after the write, so the peer can observe arrival.</text>
+<text x="80" y="490" class="note">4. Check completion with the issuing session. Only covered operations are confirmed. For non-empty URMA NoCqe events, wait on a later Final.</text>
+</svg>

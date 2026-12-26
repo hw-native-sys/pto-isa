@@ -12,6 +12,12 @@
 - Atlas A2系列产品：支持
 <!-- end id3 -->
 
+## 指令示意图
+
+![TNOTIFY 生产者侧标志置位（同步与通知族）](../../../figures/isa/comm_sync_notify.svg)
+
+TNOTIFY 对应上图同步与通知族图中的生产者侧操作：置位 / 递增供 TWAIT 与 TTEST 观测的信号标志。
+
 ## 简介
 
 向远端NPU发送标志通知。用于NPU之间的轻量级同步，无需传输大量数据。
