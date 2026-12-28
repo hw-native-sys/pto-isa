@@ -93,7 +93,9 @@ __tf__ PTO_INTERNAL void TSel_b32(
     __ubuf__ T* src0 = (__ubuf__ T*)__cce_get_tile_ptr(src0Data);
     __ubuf__ T* src1 = (__ubuf__ T*)__cce_get_tile_ptr(src1Data);
     __ubuf__ uint8_t* mask = (__ubuf__ uint8_t*)__cce_get_tile_ptr(maskData);
-    uint16_t loopTimes = CeilDivision(validCol, nRepeatElem) / 2;
+    uint16_t repeatTimes = CeilDivision(validCol, nRepeatElem);
+    uint16_t loopTimes = repeatTimes / 2;
+    uint16_t tailCount = repeatTimes - 2 * loopTimes;
     __VEC_SCOPE__
     {
         unsigned sReg = validCol;
@@ -101,9 +103,9 @@ __tf__ PTO_INTERNAL void TSel_b32(
         sReg = validCol;
         TSel_b32FullLoop<T, dstRowStride, maskRowStride, src0RowStride, src1RowStride, nRepeatElem>(
             dst, mask, src0, src1, tmpMask1, validRow, validCol, loopTimes, sReg);
-        if (sReg > 0) {
+        for (uint16_t r = 0; r < tailCount; ++r) {
             TSel_b32RemLoop<T, dstRowStride, maskRowStride, src0RowStride, src1RowStride, nRepeatElem>(
-                dst, mask, src0, src1, validRow, loopTimes, sReg);
+                dst, mask, src0, src1, validRow, loopTimes, validCol - 2u * loopTimes * nRepeatElem);
         }
     } // end of vf
 }
