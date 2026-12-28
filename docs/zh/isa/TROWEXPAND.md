@@ -45,9 +45,9 @@ PTO_INST RecordEvent TROWEXPAND(TileDataDst &dst, TileDataSrc &src, WaitEvents &
 - A5 的源静态 `ValidCol` 必须为 1 或动态值 -1；单标量行广播应使用有效列数 1。
 - 数据类型（Atlas A2/A3 训练系列产品/Atlas A2/A3 推理系列产品）：元素类型必须是以下之一：`int8_t`、`uint8_t`、`int16_t`、`uint16_t`、`int32_t`、`uint32_t`、`half`、`bfloat16_t`、`float`。
 - 数据类型（Ascend 950PR/Ascend 950DT）：元素类型必须是以下之一：`int8_t`、`uint8_t`、`int16_t`、`uint16_t`、`int32_t`、`uint32_t`、`int64_t`、`uint64_t`、`half`、`bfloat16_t`、`float`。
-- 运行期有效区域检查：
-    - Atlas A2/A3 训练系列产品/Atlas A2/A3 推理系列产品：若 `dstValidRow`、`dstValidCol`、`srcValidRow`、`srcValidCol` 中任意一个为零则提前返回。
-    - Ascend 950PR/Ascend 950DT：断言 `srcValidRow == dstValidRow`，且断言 `srcValidRow != 0 && srcValidCol != 0`。
+- 运行期有效区域检查通过 `PTO_ASSERT` 实现，仅在定义 `_DEBUG` 时启用；这些检查不会提前返回。有效维度为零是不支持的输入，其结果未定义。
+    - Atlas A2/A3 训练系列产品/Atlas A2/A3 推理系列产品：调试断言要求 `srcValidRow == dstValidRow`，且 `dstValidRow`、`dstValidCol`、`srcValidRow`、`srcValidCol` 均非零。
+    - Ascend 950PR/Ascend 950DT：调试断言要求 `srcValidRow == dstValidRow`，且 `srcValidRow != 0 && srcValidCol != 0`。
 
 - 64 位输入（Ascend 950PR/Ascend 950DT）：ND 源可使用物理 `[64,4]`、有效 `[64,1]`，DN 源可使用紧凑 `[64,1]`。每行广播 `src[i,0]`，地址使用物理 `RowStride`。
 - 与 [TROWEXPANDADD](TROWEXPANDADD.md) 等二元行广播不同，本指令的 ND 源仍提供每行单标量，不重复广播 32 字节块。

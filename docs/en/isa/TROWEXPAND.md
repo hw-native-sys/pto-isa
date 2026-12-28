@@ -46,9 +46,9 @@ Implementation checks (NPU):
 - A5 requires source static `ValidCol` to be 1 or dynamic (-1); use valid column count 1 for scalar row broadcast.
 - Data type (A2A3): element types must be one of: `int8_t` or `uint8_t` or `int16_t` or `uint16_t` or `int32_t` or `uint32_t` or `half` or `bfloat16_t` or `float`.
 - Data type (A5): element types must be one of: `int8_t` or `uint8_t` or `int16_t` or `uint16_t` or `int32_t` or `uint32_t` or `int64_t` or `uint64_t` or `half` or `bfloat16_t` or `float`.
-- Runtime valid checks:
-    - A2A3: returns early if any of `dstValidRow`, `dstValidCol`, `srcValidRow`, `srcValidCol` is zero.
-    - A5: asserts `srcValidRow == dstValidRow` and asserts `srcValidRow != 0 && srcValidCol != 0`.
+- Runtime valid checks use `PTO_ASSERT`, which is enabled only when `_DEBUG` is defined; these checks do not return early. Zero valid dimensions are unsupported and have no defined result.
+    - A2A3: the debug assertion requires `srcValidRow == dstValidRow` and all of `dstValidRow`, `dstValidCol`, `srcValidRow`, and `srcValidCol` to be nonzero.
+    - A5: the debug assertion requires `srcValidRow == dstValidRow` and `srcValidRow != 0 && srcValidCol != 0`.
 
 - 64-bit input (A5): an ND source may use physical `[64,4]`, valid `[64,1]`; a DN source may use compact `[64,1]`. Each row broadcasts `src[i,0]` using the physical `RowStride`.
 - Unlike binary row-broadcast instructions such as [TROWEXPANDADD](TROWEXPANDADD.md), this instruction uses one scalar per row for ND sources as well, without repeating a 32-byte block.
