@@ -393,12 +393,12 @@ template <typename DstTileData, typename SrcTileData>
 PTO_INTERNAL constexpr void CommonCheckMX()
 {
 #if defined(PTO_NPU_ARCH_A6) || defined(PTO_NPU_ARCH_A6R2)
-    // On the CCE side, the storage type of float8_e8m0_t is uint8_t; TLoad's MX/HIF4
-    // checks also keep L1 scale tiles in uint8_t. Keep hif4_scale for packed GM tiles.
+    // Scale tiles may use their byte storage type directly, or the packed GM type.
     static_assert(
         std::is_same_v<typename DstTileData::DType, float8_e8m0_t> ||
+            std::is_same_v<typename DstTileData::DType, uint8_t> ||
             std::is_same_v<typename DstTileData::DType, hif4_scale>,
-        "TMov MX: Unsupported data type! Only float8_e8m0_t, and hif4_scale are supported.");
+        "TMov MX: Unsupported data type! Only float8_e8m0_t, uint8_t, and hif4_scale are supported.");
 #else
     static_assert(
         std::is_same_v<typename DstTileData::DType, float8_e8m0_t>,
@@ -846,8 +846,7 @@ AICORE void TMovToLeft(DstTileData& dst, SrcTileData& src)
     CommonCheck<DstTileData, SrcTileData>();
     static_assert(
         DstTileData::SFractal == SLayout::RowMajor && !DstTileData::isRowMajor, "TMov: DstTile Invalid Fractal.");
-    constexpr bool isFp4Type = std::is_same<typename SrcTileData::DType, float4_e2m1x2_t>::value ||
-                               std::is_same<typename SrcTileData::DType, float4_e1m2x2_t>::value;
+    constexpr bool isFp4Type = caps::IsFP4<typename SrcTileData::DType>();
     if constexpr (SrcTileData::Rows == 1 && SrcTileData::isRowMajor) {
         TExtractToAVector<DstTileData, SrcTileData, isFp4Type>(dst.data(), src.data(), 0, 0, dst.GetValidCol());
     } else if constexpr (DstTileData::SFractal == SrcTileData::SFractal) {
@@ -873,9 +872,7 @@ AICORE void TMovToRight(DstTileData& dst, SrcTileData& src)
     CommonCheck<DstTileData, SrcTileData>();
     static_assert(
         DstTileData::SFractal == SLayout::ColMajor && DstTileData::isRowMajor, "TMov: DstTile Invalid Fractal.");
-    constexpr bool isFp4Type = std::is_same<typename SrcTileData::DType, float4_e2m1x2_t>::value ||
-                               std::is_same<typename SrcTileData::DType, float4_e1m2x2_t>::value ||
-                               std::is_same<typename SrcTileData::DType, pto::int4b_t>::value;
+    constexpr bool isFp4Type = caps::IsFP4<typename SrcTileData::DType>();
     if constexpr (DstTileData::SFractal == SrcTileData::SFractal) {
         if constexpr (DstTileData::Compact == CompactMode::Normal) {
             TExtractToBCompact<DstTileData, SrcTileData, isFp4Type>(
