@@ -36,8 +36,8 @@ template <
 PTO_INTERNAL void TColExpandBinaryNormMode(
     __ubuf__ T* dstPtr, __ubuf__ T* src0Ptr, __ubuf__ T* src1Ptr, unsigned validRow, unsigned validCol)
 {
-    constexpr uint8_t dstRepeatStride = (uint8_t)(DstRowStride / BlockSizeElem);
-    constexpr uint8_t src0RepeatStride = (uint8_t)(Src0RowStride / BlockSizeElem);
+    constexpr uint8_t dstRepeatStride = static_cast<uint8_t>(DstRowStride / BlockSizeElem);
+    constexpr uint8_t src0RepeatStride = static_cast<uint8_t>(Src0RowStride / BlockSizeElem);
     if constexpr (DstRowStride < ElementsPerRepeat && Src0RowStride < ElementsPerRepeat) {
         SetContMaskByDType<T>(validCol);
         Op::ColExpandBinInstr(dstPtr, src0Ptr, src1Ptr, validRow, dstRepeatStride, src0RepeatStride, src0RepeatStride);
@@ -73,9 +73,20 @@ __tf__ PTO_INTERNAL void ColExpandBinaryInstr(
     __ubuf__ T* src0Ptr = (__ubuf__ T*)__cce_get_tile_ptr(src0);
     __ubuf__ T* src1Ptr = (__ubuf__ T*)__cce_get_tile_ptr(src1);
 
-    if constexpr ((TileData::Cols == TileData::ValidCol) || (TileData::Rows == 1)) {
-        TColExpandBinaryNormMode<Op, T, ElementsPerRepeat, BlockSizeElem, DstRowStride, Src0RowStride>(
-            dstPtr, src0Ptr, src1Ptr, validRow, validCol);
+    // Both the repeats and the repeat strides of the vector instruction are 8-bit fields.
+    // Fall back to count mode when either operand cannot be expressed: a row stride above
+    // REPEAT_STRIDE_MAX blocks would truncate the strides to zero, and a row count above
+    // REPEAT_MAX would truncate repeats (e.g. validRow == 256 -> repeats == 0, no output).
+    constexpr bool repeatStrideOverflow =
+        DstRowStride / BlockSizeElem > REPEAT_STRIDE_MAX || Src0RowStride / BlockSizeElem > REPEAT_STRIDE_MAX;
+    if constexpr (((TileData::Cols == TileData::ValidCol) || (TileData::Rows == 1)) && !repeatStrideOverflow) {
+        if (validRow > REPEAT_MAX) {
+            TColExpandBinaryCountMode<Op, T, BlockSizeElem, DstRowStride, Src0RowStride>(
+                dstPtr, src0Ptr, src1Ptr, validRow, validCol);
+        } else {
+            TColExpandBinaryNormMode<Op, T, ElementsPerRepeat, BlockSizeElem, DstRowStride, Src0RowStride>(
+                dstPtr, src0Ptr, src1Ptr, validRow, validCol);
+        }
     } else {
         TColExpandBinaryCountMode<Op, T, BlockSizeElem, DstRowStride, Src0RowStride>(
             dstPtr, src0Ptr, src1Ptr, validRow, validCol);
