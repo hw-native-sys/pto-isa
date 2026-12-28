@@ -84,6 +84,7 @@ PTO_INTERNAL void TMINS_IMPL(TileDataDst& dst, TileDataSrc& src0, typename TileD
     unsigned validCol = dst.GetValidCol();
 
     PTO_ASSERT(src0.GetValidCol() == dst.GetValidCol(), "Number of columns of src and dst must be the same.");
+    PTO_ASSERT(src0.GetValidRow() == dst.GetValidRow(), "Number of rows of src and dst must be the same.");
 
     TMinS<TileDataDst, TileDataSrc, elementsPerRepeat, blockSizeElem, dstRowStride, srcRowStride>(
         dst.data(), src0.data(), src1, validRow, validCol);

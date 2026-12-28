@@ -102,7 +102,7 @@ PTO_INTERNAL RecordEvent TPOW(DstTile &dst, BaseTile &base, ExpTile &exp, TmpTil
 
 - 对于**浮点**类型（`float`）：`tmp` **被使用**作为中间暂存存储。实现计算 `pow(base, exp) = exp(ln(|base|) * exp)`，并使用 `tmp` 存储带绝对值的 `exp(ln(|base|) * exp)` 结果，用于特殊情况处理（负数底数配奇数整数指数）。
   - `tmp` 必须与 `dst`/`base`/`exp` 具有相同的元素类型。
-  - `tmp.GetValidRow() >= dst.GetValidRow()` 且 `tmp.GetValidCol() >= dst.GetValidCol()`。
+  - `tmp.GetValidRow() == dst.GetValidRow()` 且 `tmp.GetValidCol() == dst.GetValidCol()`。
 - 对于**整数**类型：`tmp` **不使用**。整数幂路径使用标量计算，不需要暂存 Tile 存储。
 
 ### A5

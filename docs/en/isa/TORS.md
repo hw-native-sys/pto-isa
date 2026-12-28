@@ -49,6 +49,7 @@ PTO_INST RecordEvent TORS(TileDataDst &dst, TileDataSrc &src, typename TileDataD
     - Intended for integral element types supported by `TEXPANDS` and `TOR`.
     - `dst` and `src` must use the same element type.
     - `dst` and `src` must be vector tiles.
+    - `src` and `dst` must have the same valid row and column counts.
     - In manual mode, setting the source tile and destination tile to the same memory is unsupported.
 - **Valid region**:
     - The op uses `dst.GetValidRow()` / `dst.GetValidCol()` as the iteration domain.

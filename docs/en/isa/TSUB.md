@@ -52,7 +52,7 @@ PTO_INST RecordEvent TSUB(TileDataDst &dst, TileDataSrc0 &src0, TileDataSrc1 &sr
     - Static valid bounds: `TileData::ValidRow <= TileData::Rows` and `TileData::ValidCol <= TileData::Cols`.
     - Runtime: `src0`, `src1` and `dst` tiles should have the same `validRow/validCol`.
 - **Valid region**:
-    - The op uses `dst.GetValidRow()` / `dst.GetValidCol()` as the iteration domain; `src0/src1` are assumed to be compatible (not validated by explicit runtime checks in this op).
+    - The op uses `dst.GetValidRow()` / `dst.GetValidCol()` as the iteration domain. Implementations that use `PTO_ASSERT` check that `src0`, `src1`, and `dst` have identical valid row and column counts only when `_DEBUG` is defined; in release builds, callers must ensure this compatibility.
 
 ## Examples
 
