@@ -71,7 +71,7 @@ PTO_INTERNAL void TRemHpStageIterS(
     }
 }
 
-template <bool isFmod, unsigned DstStride, unsigned Src0Stride>
+template <bool isFmod, unsigned DstStride, unsigned Src0Stride, int ScalarSign = 0>
 PTO_INTERNAL void TRemHpPostPassS(
     __ubuf__ float* dst, __ubuf__ float* src0, float scalar, uint32_t validRows, uint32_t fullPerRow)
 {
@@ -87,7 +87,7 @@ PTO_INTERNAL void TRemHpPostPassS(
             uint32_t col = j * elemsPerRepeat;
             vlds(stateReg, dst, row * DstStride + col, NORM);
             vlds(src0Reg, src0, row * Src0Stride + col, NORM);
-            TFmodRemHPPost<isFmod>(stateReg, src0Reg, src1Reg, nanReg, preg);
+            TFmodRemHPPost<isFmod, ScalarSign>(stateReg, src0Reg, src1Reg, nanReg, preg);
             vsts(stateReg, dst, row * DstStride + col, distValue, preg);
         }
     }
@@ -124,7 +124,16 @@ PTO_INTERNAL void TRemSStaged(
     // the scalar variant (load-light passes lose to bar_all drain stalls).
     TRemHpStageIterS<RoundMode, FMOD_ITERATION_NUM_MAX, DstStride, Src0Stride>(
         dst, src0, scalar, validRows, fullPerRow);
-    __VEC_SCOPE__ { TRemHpPostPassS<isFmod, DstStride, Src0Stride>(dst, src0, scalar, validRows, fullPerRow); }
+    if constexpr (isFmod) {
+        __VEC_SCOPE__ { TRemHpPostPassS<true, DstStride, Src0Stride>(dst, src0, scalar, validRows, fullPerRow); }
+    } else if (scalar > 0.0f) {
+        __VEC_SCOPE__ { TRemHpPostPassS<false, DstStride, Src0Stride, 1>(dst, src0, scalar, validRows, fullPerRow); }
+    } else if (scalar < 0.0f) {
+        __VEC_SCOPE__ { TRemHpPostPassS<false, DstStride, Src0Stride, -1>(dst, src0, scalar, validRows, fullPerRow); }
+    } else {
+        // scalar is +-0 or NaN: result is already NaN, skip sign adjustment.
+        __VEC_SCOPE__ { TRemHpPostPassS<true, DstStride, Src0Stride>(dst, src0, scalar, validRows, fullPerRow); }
+    }
     if (tailCount > 0) {
         __VEC_SCOPE__ { TRemHpTailPassS<isFmod, DstStride, Src0Stride>(dst, src0, scalar, validRows, validCols); }
     }

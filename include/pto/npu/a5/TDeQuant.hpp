@@ -265,7 +265,9 @@ PTO_INTERNAL void TDeQuantImpl(
 #endif // PTO_NPU_ARCH_A5 || PTO_NPU_ARCH_A6
 
 template <typename TileDataDst, typename TileDataSrc, typename TileDataPara>
-PTO_INTERNAL void TDeQuantCheck(const TileDataDst& dst, const TileDataSrc& src, unsigned scaleRow, unsigned offsetRow)
+PTO_INTERNAL void TDeQuantCheck(
+    const TileDataDst& dst, const TileDataSrc& src, [[maybe_unused]] unsigned scaleRow,
+    [[maybe_unused]] unsigned offsetRow, [[maybe_unused]] unsigned scaleCol, [[maybe_unused]] unsigned offsetCol)
 {
     using dstType = typename TileDataDst::DType;
     using srcType = typename TileDataSrc::DType;
@@ -275,14 +277,17 @@ PTO_INTERNAL void TDeQuantCheck(const TileDataDst& dst, const TileDataSrc& src, 
         "Fix: TDEQUANT has invalid data type.");
     static_assert(TileDataDst::isRowMajor && TileDataSrc::isRowMajor, "Fix: TDEQUANT only support row major layout.");
     static_assert(std::is_same_v<dstType, paraType>, "Fix: TDEQUANT tile dst, para tile data type mismatch.");
-    unsigned validRows = dst.GetValidRow();
-    unsigned validCols = dst.GetValidCol();
+    if constexpr (TileDataPara::ValidCol != DYNAMIC) {
+        static_assert(TileDataPara::ValidCol == 1, "Fix: TDEQUANT parameter tile valid column count must be 1.");
+    }
+    [[maybe_unused]] unsigned validRows = dst.GetValidRow();
+    [[maybe_unused]] unsigned validCols = dst.GetValidCol();
     PTO_ASSERT(
         src.GetValidRow() == validRows && src.GetValidCol() == validCols,
         "Fix: TDEQUANT input tile src0 valid shape mismatch with output tile dst shape.");
     PTO_ASSERT(
-        scaleRow == validRows && offsetRow == validRows,
-        "Fix: TDEQUANT input tile para valid shape mismatch with output tile dst shape.");
+        scaleRow == validRows && offsetRow == validRows && scaleCol == 1 && offsetCol == 1,
+        "Fix: TDEQUANT parameter tile valid shape must be M x 1.");
 }
 
 template <
@@ -320,7 +325,8 @@ __tf__ OP_NAME(TDEQUANT) OP_TYPE(element_wise) PTO_INTERNAL void TDeQuant(
 template <typename TileDataDst, typename TileDataSrc, typename TileDataPara>
 PTO_INTERNAL void TDEQUANT_IMPL(TileDataDst& dst, TileDataSrc& src, TileDataPara& scale, TileDataPara& offset)
 {
-    TDeQuantCheck<TileDataDst, TileDataSrc, TileDataPara>(dst, src, scale.GetValidRow(), offset.GetValidRow());
+    TDeQuantCheck<TileDataDst, TileDataSrc, TileDataPara>(
+        dst, src, scale.GetValidRow(), offset.GetValidRow(), scale.GetValidCol(), offset.GetValidCol());
     constexpr unsigned dstStride = TileDataDst::RowStride;
     constexpr unsigned srcStride = TileDataSrc::RowStride;
     constexpr unsigned paraStride = TileDataPara::RowStride;

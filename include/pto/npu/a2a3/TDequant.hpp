@@ -125,11 +125,18 @@ PTO_INTERNAL void TDequantCheck(
     static_assert(
         TileDataDst::isRowMajor && TileDataSrc::isRowMajor,
         "Fix: TDEQUANT src and dst tile only support row major layout.");
+    if constexpr (TileDataPara::ValidCol != DYNAMIC) {
+        static_assert(TileDataPara::ValidCol == 1, "Fix: TDEQUANT parameter tile valid column count must be 1.");
+    }
     unsigned dstValidRows = dst.GetValidRow();
     unsigned dstValidCols = dst.GetValidCol();
     PTO_ASSERT(
         src.GetValidRow() == dstValidRows && src.GetValidCol() == dstValidCols,
         "Fix: TDEQUANT source tile valid shape mismatch with dst tile valid shape.");
+    PTO_ASSERT(
+        scale.GetValidRow() == dstValidRows && offset.GetValidRow() == dstValidRows && scale.GetValidCol() == 1 &&
+            offset.GetValidCol() == 1,
+        "Fix: TDEQUANT parameter tile valid shape must be M x 1.");
 }
 
 template <typename TileDataDst, typename TileDataSrc, typename TileDataPara>

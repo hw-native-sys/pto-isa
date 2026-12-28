@@ -21,9 +21,9 @@
 
 ## Introduction
 
-Computes a histogram (per byte-value 0–255 occurrence count) over a selected **byte** of each source-tile element, with an optional cascaded filter that restricts the count to elements whose already-processed upper bytes equal supplied index values. It is the **byte-bucket counting primitive of radix sort**: the first pass histograms the most-significant byte (MSB); each subsequent pass histograms the next lower byte but counts only elements whose upper bytes match the previous pass's bucket index, yielding the current radix digit's distribution within a given prefix bucket.
+Computes an ascending cumulative histogram (prefix sum of per-byte-value 0–255 occurrence counts) over a selected **byte** of each source-tile element, with an optional cascaded filter that restricts the count to elements whose already-processed upper bytes equal supplied index values. It is the **byte-bucket prefix-counting primitive of radix sort**: the first pass histograms the most-significant byte (MSB); each subsequent pass histograms the next lower byte but counts only elements whose upper bytes match the previous pass's bucket index, yielding the current radix digit's cumulative distribution within a given prefix bucket.
 
-A single call produces, for each valid source row, a set of 256 `uint32` bin counts.
+A single call produces, for each valid source row, 256 `uint32` ascending cumulative bin counts.
 
 ## Math Interpretation
 
@@ -36,7 +36,8 @@ $$
 The template parameter `byte` selects the byte $k\in\{0,1,2,3\}$ being histogrammed. For each source row $r\in[0,R)$ and each bin value $b\in[0,256)$:
 
 $$
-\mathrm{dst}_{r,b} = \bigl|\{\,j\in[0,C)\ \big|\ B_k(\mathrm{src}_{r,j})=b\ \wedge\ F_{k}(r,j)\ \}\bigr|
+\mathrm{count}_{r,b} = \bigl|\{\,j\in[0,C)\ \big|\ B_k(\mathrm{src}_{r,j})=b\ \wedge\ F_{k}(r,j)\ \}\bigr|,\qquad
+\mathrm{dst}_{r,b} = \sum_{q=0}^{b}\mathrm{count}_{r,q}
 $$
 
 where the cascaded filter $F_k$ is defined MSB-first (process $k=3$, then $k=2,1,0$):
@@ -50,9 +51,9 @@ where the cascaded filter $F_k$ is defined MSB-first (process $k=3$, then $k=2,1
 | `uint32` | `BYTE_1` | $B_3=\mathrm{idx}_{r,0}\ \wedge\ B_2=\mathrm{idx}_{r,1}$ | 2 filter-byte rows |
 | `uint32` | `BYTE_0` (LSB) | $B_3=\mathrm{idx}_{r,0}\wedge B_2=\mathrm{idx}_{r,1}\wedge B_1=\mathrm{idx}_{r,2}$ | 3 filter-byte rows |
 
-- `dst` always has 256 `uint32` bins per row (one per byte value 0–255).
+- `dst` always has 256 `uint32` bins per row (one per byte value 0–255) storing ascending prefix cumulative counts rather than independent raw counts; the last bin (`b = 255`) therefore equals the total number of valid elements in row `r` passing the cascaded filter.
 - A `uint16` source supports only `BYTE_0` / `BYTE_1` (only two bytes are extractable).
-- Unless otherwise specified, semantics are defined over the valid region; the exact in-memory interleaved layout of the bin counts (N0/N1 dual banks, even/odd split) is implementation-defined — the logical result is 256 counts per row.
+- Unless otherwise specified, semantics are defined over the valid region; the exact in-memory interleaved layout of the bin counts (N0/N1 dual banks, even/odd split) is implementation-defined — the logical result is 256 ascending cumulative counts per row.
 
 > `src` and `idx` are ISA-visible tile operands (not compiler scratch).
 
@@ -86,7 +87,7 @@ For a source valid shape $R \times C$:
 
 | Tile | dtype | Valid shape | Layout | Notes |
 |------|-------|-------------|--------|-------|
-| `dst` | `uint32_t` | $R \times 256$ | RowMajor | 256 bin counts per row |
+| `dst` | `uint32_t` | $R \times 256$ | RowMajor | 256 cumulative bin counts per row |
 | `src` | `uint16_t` or `uint32_t` | $R \times C$ | RowMajor | Data being histogrammed |
 | `idx` (`uint16` src) | `uint8_t` | $R \times 1$ | ColMajor (DN) | 1 match byte per row (upper byte) |
 | `idx` (`uint32` src) | `uint8_t` | $(3-k) \times C$ | RowMajor | 1 filter byte broadcast per row; 0 rows when $k=3$ (unused) |
@@ -108,7 +109,7 @@ THISTOGRAM runs on the vector pipeline (`PIPE_V`):
 
 1. **Byte extraction**: source elements are deinterleaved into per-byte vectors — `uint16` via `DINTLV_B8` (splits MSB/LSB), `uint32` via `DINTLV_B16` + `vdintlv` (splits into 4 bytes).
 2. **Cascaded filter**: `vcmp_eq` builds a predicate of "already-processed upper byte == idx", AND-ed across bytes (the MSB first pass has no filter).
-3. **Byte histogram**: the hardware `chistv2` op counts the selected byte under the filter predicate, accumulating internally across the N0/N1 dual banks with an even/odd split; each row finally stores 256 `uint32` bins (`INTLV_B32` interleaved store). The dual-bank / even-odd split is an implementation detail — the logical result is 256 counts per row.
+3. **Byte histogram**: the hardware `chistv2` op computes ascending cumulative counts for the selected byte under the filter predicate, accumulating internally across the N0/N1 dual banks with an even/odd split; each row finally stores 256 `uint32` bins (`INTLV_B32` interleaved store). The dual-bank / even-odd split is an implementation detail — the logical result is 256 ascending cumulative counts per row.
 
 ## Constraints
 

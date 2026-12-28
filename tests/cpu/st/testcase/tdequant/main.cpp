@@ -9,6 +9,7 @@ See LICENSE in the root of the software repository for the full text of the Lice
 */
 
 #include "test_common.h"
+#include <algorithm>
 #include <gtest/gtest.h>
 #include <pto/pto-inst.hpp>
 
@@ -103,3 +104,38 @@ void test_tdequant()
 TEST_F(TDEQUANTTest, case1) { test_tdequant<float, int16_t, 64, 64, 64, 64>(); }
 
 TEST_F(TDEQUANTTest, case2) { test_tdequant<float, int8_t, 64, 64, 64, 64>(); }
+
+using TDequantSrcTile = pto::Tile<pto::TileType::Vec, int8_t, 1, 32, pto::BLayout::RowMajor, -1, -1>;
+using TDequantDstTile = pto::Tile<pto::TileType::Vec, float, 1, 8, pto::BLayout::RowMajor, -1, -1>;
+using TDequantParaTile = pto::Tile<pto::TileType::Vec, float, 8, 8, pto::BLayout::ColMajor, -1, -1>;
+
+void InvokeTDequantForParameterShapeValidation(unsigned paraRows, unsigned paraCols)
+{
+    TDequantSrcTile src(1, 2);
+    TDequantDstTile dst(1, 2);
+    TDequantParaTile scale(paraRows, paraCols);
+    TDequantParaTile offset(paraRows, paraCols);
+    pto::NPU_MEMORY_INIT(pto::NPUArch::A5);
+    pto::TASSIGN(src, 0);
+    pto::TASSIGN(dst, src.GetSizeInBytes());
+    pto::TASSIGN(scale, src.GetSizeInBytes() + dst.GetSizeInBytes());
+    pto::TASSIGN(offset, src.GetSizeInBytes() + dst.GetSizeInBytes() + scale.GetSizeInBytes());
+    std::fill_n(src.data(), TDequantSrcTile::Numel, int8_t{10});
+    std::fill_n(scale.data(), TDequantParaTile::Numel, 2.0f);
+    std::fill_n(offset.data(), TDequantParaTile::Numel, 1.0f);
+    pto::TDEQUANT(dst, src, scale, offset);
+    EXPECT_FLOAT_EQ(dst.data()[0], 18.0f);
+    EXPECT_FLOAT_EQ(dst.data()[1], 18.0f);
+}
+
+TEST_F(TDEQUANTTest, case_cpu_rejects_multiple_parameter_columns)
+{
+    EXPECT_DEATH(InvokeTDequantForParameterShapeValidation(1, 2), "one valid value per row");
+}
+
+TEST_F(TDEQUANTTest, case_cpu_rejects_mismatched_parameter_rows)
+{
+    EXPECT_DEATH(InvokeTDequantForParameterShapeValidation(2, 1), "one valid value per row");
+}
+
+TEST_F(TDEQUANTTest, case_cpu_accepts_single_parameter_column) { InvokeTDequantForParameterShapeValidation(1, 1); }
