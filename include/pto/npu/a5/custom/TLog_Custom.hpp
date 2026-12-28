@@ -17,22 +17,23 @@ namespace pto {
 template <typename T>
 PTO_INTERNAL void LogPrecisionImpl(RegTensor<T>& dstReg, RegTensor<T>& srcReg, MaskReg& mask)
 {
-    using ConvUnion = std::conditional_t<sizeof(T) == sizeof(half), union HalfConvUnion, union FloatConvUnion>;
-    MaskReg cmpMask;
-    ConvUnion mulFactor;
-    mulFactor.i = std::is_same_v<T, half> ? 0x6400 : 0x4B000000;
-    ConvUnion subnormalThreshold;
-    subnormalThreshold.i = std::is_same_v<T, half> ? 0x03ff : 0x007FFFFF;
-    const T compensationFactor = std::is_same_v<T, half> ? -6.931471805599453094172 : -15.9423851528787421;
-    RegTensor<T> tmpReg;
-    RegTensor<T> srcCopy;
-    RegTensor<T> dstCopy;
-    vcmps_lt(cmpMask, srcReg, subnormalThreshold.f, mask);
-    vmuls(tmpReg, srcReg, mulFactor.f, mask);
-    vsel(srcCopy, tmpReg, srcReg, cmpMask);
-    vln(dstCopy, srcCopy, mask, MODE_ZEROING);
-    vadds(tmpReg, dstCopy, compensationFactor, mask, MODE_ZEROING);
-    vsel(dstReg, tmpReg, dstCopy, cmpMask);
+    if constexpr (std::is_same_v<T, half>) {
+        // A5 vln accepts half subnormals directly. Scaling and adding a rounded
+        // half correction would round the logarithm twice.
+        vln(dstReg, srcReg, mask, MODE_ZEROING);
+    } else {
+        constexpr float minNormal = 0x1p-126f;
+        constexpr float scale = 0x1p23f;
+        constexpr float correction = -15.9423851528787421f; // -23 * ln(2)
+        MaskReg subnormal;
+        RegTensor<T> scaled, input, logarithm;
+        vcmps_lt(subnormal, srcReg, minNormal, mask);
+        vmuls(scaled, srcReg, scale, mask);
+        vsel(input, scaled, srcReg, subnormal);
+        vln(logarithm, input, mask, MODE_ZEROING);
+        vadds(scaled, logarithm, correction, mask, MODE_ZEROING);
+        vsel(dstReg, scaled, logarithm, subnormal);
+    }
 }
 } // namespace pto
 
