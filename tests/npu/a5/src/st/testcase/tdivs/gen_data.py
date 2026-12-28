@@ -64,7 +64,27 @@ class TDivsParams:
         self.inplace = inplace
 
 
+def gen_fp32_boundary_data():
+    directory = "TDIVSTest.case_float_hp_2x16_ieee_boundaries"
+    os.makedirs(directory, exist_ok=True)
+    magnitude = np.array(
+        [
+            0x00000001, 0x00000002, 0x00000003, 0x00000004, 0x00010000, 0x001FFFFF,
+            0x00200000, 0x003FFFFF, 0x007FFFFE, 0x007FFFFF, 0x00800000, 0x00800001,
+            0x00FFFFFF, 0x3F800000, 0x7F7FFFFF, 0x7F800000,
+        ],
+        dtype=np.uint32,
+    )
+    src = np.concatenate((magnitude, magnitude | np.uint32(0x80000000))).view(np.float32)
+    divisor = np.array([2.0], dtype=np.float32)
+    golden = (src.astype(np.float64) / divisor[0]).astype(np.float32)
+    src.tofile(os.path.join(directory, "input.bin"))
+    divisor.tofile(os.path.join(directory, "divider.bin"))
+    golden.tofile(os.path.join(directory, "golden.bin"))
+
+
 if __name__ == "__main__":
+    gen_fp32_boundary_data()
     case_params_list = [
         TDivsParams("TDIVSTest.case1", np.float32, 32, 128, 32, 64),
         TDivsParams("TDIVSTest.case2", np.float16, 63, 128, 63, 64),
