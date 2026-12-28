@@ -2459,3 +2459,193 @@ template void launchTInsertFp4OddValidCol<4, 0>(uint8_t* out, uint8_t* src, uint
 template void launchTInsertFp4OddValidCol<0, 1>(uint8_t* out, uint8_t* src, uint32_t validCol, void* stream);
 template void launchTInsertFp4OddValidCol<2, 1>(uint8_t* out, uint8_t* src, uint32_t validCol, void* stream);
 template void launchTInsertFp4OddValidCol<4, 1>(uint8_t* out, uint8_t* src, uint32_t validCol, void* stream);
+
+template <
+    typename T, int SrcRows, int SrcCols, int SrcValidRows, int SrcValidCols, int DstRows, int DstCols,
+    int SubRowOff = 0, int SubColOff = 0, bool PlaceSrcAtUbEnd = false>
+__global__ AICORE void runTInsertNDVecSubviewKernel(
+    __gm__ uint8_t* out, __gm__ uint8_t* src, __gm__ uint8_t* dstInit, uint16_t idxRow, uint16_t idxCol)
+{
+#if defined(__DAV_VEC__)
+    constexpr bool isFp4 = std::is_same_v<T, float4_e2m1x2_t> || std::is_same_v<T, float4_e1m2x2_t>;
+    constexpr uint32_t packedPerByte = isFp4 ? 2 : 1;
+    constexpr uint32_t srcBytes = static_cast<uint32_t>(SrcRows * SrcCols) * sizeof(T) / packedPerByte;
+    constexpr uint32_t dstBytes = static_cast<uint32_t>(DstRows * DstCols) * sizeof(T) / packedPerByte;
+    constexpr uint32_t srcBlocks = srcBytes / BLOCK_BYTE_SIZE;
+    constexpr uint32_t dstBlocks = dstBytes / BLOCK_BYTE_SIZE;
+    constexpr uint32_t srcBaseAddr = PlaceSrcAtUbEnd ? (PTO_UBUF_SIZE_BYTES - srcBytes) : 0x0;
+    constexpr uint32_t dstBaseAddr = PlaceSrcAtUbEnd ? 0x0 : (((srcBytes + 0xFF) / 0x100) * 0x100);
+    constexpr uint32_t subByteOff = static_cast<uint32_t>(SubRowOff * SrcCols + SubColOff) * sizeof(T) / packedPerByte;
+
+    using SrcInsertTile = Tile<TileType::Vec, T, SrcRows, SrcCols, BLayout::RowMajor, SrcValidRows, SrcValidCols>;
+    using DstTile = Tile<TileType::Vec, T, DstRows, DstCols, BLayout::RowMajor>;
+
+    SrcInsertTile srcTile;
+    DstTile dstTile;
+    TASSIGN(srcTile, srcBaseAddr + subByteOff);
+    TASSIGN(dstTile, dstBaseAddr);
+
+    copy_gm_to_ubuf((__ubuf__ void*)(uintptr_t)srcBaseAddr, (__gm__ void*)src, 0, 1, srcBlocks, 0, 0);
+    copy_gm_to_ubuf((__ubuf__ void*)(uintptr_t)dstBaseAddr, (__gm__ void*)dstInit, 0, 1, dstBlocks, 0, 0);
+    set_flag(PIPE_MTE2, PIPE_V, EVENT_ID0);
+    wait_flag(PIPE_MTE2, PIPE_V, EVENT_ID0);
+
+    TINSERT(dstTile, srcTile, idxRow, idxCol);
+
+    using OutTile =
+        Tile<TileType::Vec, uint8_t, dstBlocks, BLOCK_BYTE_SIZE, BLayout::RowMajor, dstBlocks, BLOCK_BYTE_SIZE>;
+    using OutGlobal = GlobalTensor<
+        uint8_t, pto::Shape<1, 1, 1, dstBlocks, BLOCK_BYTE_SIZE>,
+        pto::Stride<
+            dstBlocks * BLOCK_BYTE_SIZE, dstBlocks * BLOCK_BYTE_SIZE, dstBlocks * BLOCK_BYTE_SIZE, BLOCK_BYTE_SIZE, 1>>;
+    OutTile outTile;
+    TASSIGN(outTile, dstBaseAddr);
+    OutGlobal outGlobal(out);
+
+    set_flag(PIPE_V, PIPE_MTE3, EVENT_ID0);
+    wait_flag(PIPE_V, PIPE_MTE3, EVENT_ID0);
+    TSTORE(outGlobal, outTile);
+#endif
+}
+
+template <typename T, int SrcRows, int SrcCols, int SrcValidRows, int SrcValidCols, int DstRows, int DstCols>
+__global__ AICORE void runTInsertNDVecDynamicKernel(
+    __gm__ uint8_t* out, __gm__ uint8_t* src, __gm__ uint8_t* dstInit, uint32_t validRow, uint32_t validCol,
+    uint16_t idxRow, uint16_t idxCol)
+{
+#if defined(__DAV_VEC__)
+    constexpr uint32_t srcBytes = static_cast<uint32_t>(SrcRows * SrcCols) * sizeof(T);
+    constexpr uint32_t dstBytes = static_cast<uint32_t>(DstRows * DstCols) * sizeof(T);
+    constexpr uint32_t srcBlocks = srcBytes / BLOCK_BYTE_SIZE;
+    constexpr uint32_t dstBlocks = dstBytes / BLOCK_BYTE_SIZE;
+    constexpr uint32_t dstBaseAddr = ((srcBytes + 0xFF) / 0x100) * 0x100;
+
+    using SrcTile = Tile<TileType::Vec, T, SrcRows, SrcCols, BLayout::RowMajor, SrcValidRows, SrcValidCols>;
+    using DstTile = Tile<TileType::Vec, T, DstRows, DstCols, BLayout::RowMajor>;
+
+    SrcTile srcTile;
+    if constexpr (SrcValidRows == DYNAMIC) {
+        srcTile.SetValidRow(validRow);
+    }
+    if constexpr (SrcValidCols == DYNAMIC) {
+        srcTile.SetValidCol(validCol);
+    }
+    DstTile dstTile;
+    TASSIGN(srcTile, 0x0);
+    TASSIGN(dstTile, dstBaseAddr);
+
+    copy_gm_to_ubuf((__ubuf__ void*)(uintptr_t)0x0, (__gm__ void*)src, 0, 1, srcBlocks, 0, 0);
+    copy_gm_to_ubuf((__ubuf__ void*)(uintptr_t)dstBaseAddr, (__gm__ void*)dstInit, 0, 1, dstBlocks, 0, 0);
+    set_flag(PIPE_MTE2, PIPE_V, EVENT_ID0);
+    wait_flag(PIPE_MTE2, PIPE_V, EVENT_ID0);
+
+    TINSERT(dstTile, srcTile, idxRow, idxCol);
+
+    using OutTile =
+        Tile<TileType::Vec, uint8_t, dstBlocks, BLOCK_BYTE_SIZE, BLayout::RowMajor, dstBlocks, BLOCK_BYTE_SIZE>;
+    using OutGlobal = GlobalTensor<
+        uint8_t, pto::Shape<1, 1, 1, dstBlocks, BLOCK_BYTE_SIZE>,
+        pto::Stride<
+            dstBlocks * BLOCK_BYTE_SIZE, dstBlocks * BLOCK_BYTE_SIZE, dstBlocks * BLOCK_BYTE_SIZE, BLOCK_BYTE_SIZE, 1>>;
+    OutTile outTile;
+    TASSIGN(outTile, dstBaseAddr);
+    OutGlobal outGlobal(out);
+
+    set_flag(PIPE_V, PIPE_MTE3, EVENT_ID0);
+    wait_flag(PIPE_V, PIPE_MTE3, EVENT_ID0);
+    TSTORE(outGlobal, outTile);
+#endif
+}
+
+template <int CaseId>
+void launchTInsertNDVecSubview(
+    uint8_t* out, uint8_t* src, uint8_t* dstInit, uint16_t idxRow, uint16_t idxCol, void* stream)
+{
+    if constexpr (CaseId == 1) {
+        runTInsertNDVecSubviewKernel<float, 32, 32, 8, 8, 16, 16>
+            <<<1, nullptr, stream>>>(out, src, dstInit, idxRow, idxCol);
+    } else if constexpr (CaseId == 2) {
+        runTInsertNDVecSubviewKernel<float, 32, 32, 8, 8, 16, 16, 24, 24, true>
+            <<<1, nullptr, stream>>>(out, src, dstInit, idxRow, idxCol);
+    } else if constexpr (CaseId == 3) {
+        runTInsertNDVecSubviewKernel<float, 32, 32, 8, 5, 16, 16>
+            <<<1, nullptr, stream>>>(out, src, dstInit, idxRow, idxCol);
+    } else if constexpr (CaseId == 4) {
+        runTInsertNDVecSubviewKernel<float, 32, 32, 8, 5, 16, 16, 24, 24, true>
+            <<<1, nullptr, stream>>>(out, src, dstInit, idxRow, idxCol);
+    } else if constexpr (CaseId == 5) {
+        runTInsertNDVecSubviewKernel<float, 32, 32, 16, 16, 16, 16>
+            <<<1, nullptr, stream>>>(out, src, dstInit, idxRow, idxCol);
+    } else if constexpr (CaseId == 6) {
+        runTInsertNDVecSubviewKernel<float, 32, 32, 1, 1, 16, 16>
+            <<<1, nullptr, stream>>>(out, src, dstInit, idxRow, idxCol);
+    } else if constexpr (CaseId == 7) {
+        runTInsertNDVecSubviewKernel<half, 32, 32, 8, 8, 16, 16>
+            <<<1, nullptr, stream>>>(out, src, dstInit, idxRow, idxCol);
+    } else if constexpr (CaseId == 8) {
+        runTInsertNDVecSubviewKernel<half, 32, 32, 8, 16, 16, 16>
+            <<<1, nullptr, stream>>>(out, src, dstInit, idxRow, idxCol);
+    } else if constexpr (CaseId == 9) {
+        runTInsertNDVecSubviewKernel<half, 32, 32, 8, 5, 16, 16>
+            <<<1, nullptr, stream>>>(out, src, dstInit, idxRow, idxCol);
+    } else if constexpr (CaseId == 10) {
+        runTInsertNDVecSubviewKernel<half, 32, 32, 1, 1, 16, 16>
+            <<<1, nullptr, stream>>>(out, src, dstInit, idxRow, idxCol);
+    } else if constexpr (CaseId == 11) {
+        runTInsertNDVecSubviewKernel<int8_t, 64, 64, 8, 32, 32, 32>
+            <<<1, nullptr, stream>>>(out, src, dstInit, idxRow, idxCol);
+    } else if constexpr (CaseId == 12) {
+        runTInsertNDVecSubviewKernel<int8_t, 64, 64, 8, 5, 32, 32>
+            <<<1, nullptr, stream>>>(out, src, dstInit, idxRow, idxCol);
+    } else if constexpr (CaseId == 13) {
+        runTInsertNDVecSubviewKernel<int8_t, 64, 64, 1, 1, 32, 32>
+            <<<1, nullptr, stream>>>(out, src, dstInit, idxRow, idxCol);
+    } else if constexpr (CaseId == 14) {
+        runTInsertNDVecSubviewKernel<hifloat8_t, 64, 64, 8, 5, 32, 32>
+            <<<1, nullptr, stream>>>(out, src, dstInit, idxRow, idxCol);
+    } else if constexpr (CaseId == 15) {
+        runTInsertNDVecSubviewKernel<half, 16, 256, 4, 136, 8, 160>
+            <<<1, nullptr, stream>>>(out, src, dstInit, idxRow, idxCol);
+    } else if constexpr (CaseId == 16) {
+        runTInsertNDVecSubviewKernel<float4_e2m1x2_t, 16, 128, 8, 64, 16, 64>
+            <<<1, nullptr, stream>>>(out, src, dstInit, idxRow, idxCol);
+    }
+}
+
+template <int CaseId>
+void launchTInsertNDVecDynamic(
+    uint8_t* out, uint8_t* src, uint8_t* dstInit, uint32_t validRow, uint32_t validCol, uint16_t idxRow,
+    uint16_t idxCol, void* stream)
+{
+    if constexpr (CaseId == 1) {
+        runTInsertNDVecDynamicKernel<float, 16, 16, DYNAMIC, DYNAMIC, 16, 16>
+            <<<1, nullptr, stream>>>(out, src, dstInit, validRow, validCol, idxRow, idxCol);
+    } else if constexpr (CaseId == 2) {
+        runTInsertNDVecDynamicKernel<float, 32, 16, 8, DYNAMIC, 16, 16>
+            <<<1, nullptr, stream>>>(out, src, dstInit, validRow, validCol, idxRow, idxCol);
+    } else if constexpr (CaseId == 3) {
+        runTInsertNDVecDynamicKernel<float, 16, 32, DYNAMIC, 5, 16, 16>
+            <<<1, nullptr, stream>>>(out, src, dstInit, validRow, validCol, idxRow, idxCol);
+    }
+}
+
+template void launchTInsertNDVecSubview<1>(uint8_t*, uint8_t*, uint8_t*, uint16_t, uint16_t, void*);
+template void launchTInsertNDVecSubview<2>(uint8_t*, uint8_t*, uint8_t*, uint16_t, uint16_t, void*);
+template void launchTInsertNDVecSubview<3>(uint8_t*, uint8_t*, uint8_t*, uint16_t, uint16_t, void*);
+template void launchTInsertNDVecSubview<4>(uint8_t*, uint8_t*, uint8_t*, uint16_t, uint16_t, void*);
+template void launchTInsertNDVecSubview<5>(uint8_t*, uint8_t*, uint8_t*, uint16_t, uint16_t, void*);
+template void launchTInsertNDVecSubview<6>(uint8_t*, uint8_t*, uint8_t*, uint16_t, uint16_t, void*);
+template void launchTInsertNDVecSubview<7>(uint8_t*, uint8_t*, uint8_t*, uint16_t, uint16_t, void*);
+template void launchTInsertNDVecSubview<8>(uint8_t*, uint8_t*, uint8_t*, uint16_t, uint16_t, void*);
+template void launchTInsertNDVecSubview<9>(uint8_t*, uint8_t*, uint8_t*, uint16_t, uint16_t, void*);
+template void launchTInsertNDVecSubview<10>(uint8_t*, uint8_t*, uint8_t*, uint16_t, uint16_t, void*);
+template void launchTInsertNDVecSubview<11>(uint8_t*, uint8_t*, uint8_t*, uint16_t, uint16_t, void*);
+template void launchTInsertNDVecSubview<12>(uint8_t*, uint8_t*, uint8_t*, uint16_t, uint16_t, void*);
+template void launchTInsertNDVecSubview<13>(uint8_t*, uint8_t*, uint8_t*, uint16_t, uint16_t, void*);
+template void launchTInsertNDVecSubview<14>(uint8_t*, uint8_t*, uint8_t*, uint16_t, uint16_t, void*);
+template void launchTInsertNDVecSubview<15>(uint8_t*, uint8_t*, uint8_t*, uint16_t, uint16_t, void*);
+template void launchTInsertNDVecSubview<16>(uint8_t*, uint8_t*, uint8_t*, uint16_t, uint16_t, void*);
+
+template void launchTInsertNDVecDynamic<1>(uint8_t*, uint8_t*, uint8_t*, uint32_t, uint32_t, uint16_t, uint16_t, void*);
+template void launchTInsertNDVecDynamic<2>(uint8_t*, uint8_t*, uint8_t*, uint32_t, uint32_t, uint16_t, uint16_t, void*);
+template void launchTInsertNDVecDynamic<3>(uint8_t*, uint8_t*, uint8_t*, uint32_t, uint32_t, uint16_t, uint16_t, void*);

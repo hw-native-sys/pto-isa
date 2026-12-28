@@ -7,4 +7,5 @@ set(PTO_AUTO_CCU ON)
 
 pto_comm_ccu_st(tccu_fusion
     collective_program_aiv.cpp collective_program.cpp
-    routed_program_aiv.cpp routed_program.cpp)
+    routed_program_aiv.cpp routed_program.cpp
+    HOST_SOURCES main.cc config_test.cc)

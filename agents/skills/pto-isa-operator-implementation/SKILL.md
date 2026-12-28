@@ -425,7 +425,7 @@ template void launchOperator<aclFloat16, 16, 256, 16, 256>(aclFloat16 *out, aclF
 | TSHL | 逐元素左移 | dst = src0 << src1 |
 | TSHR | 逐元素右移 | dst = src0 >> src1 |
 | TAND | 逐元素按位与 | dst = src0 & src1 |
-| TOR | 逐元素按位或 | dst = src0 | src1 |
+| TOR | 逐元素按位或 | dst = src0 \| src1 |
 | TXOR | 逐元素按位异或 | dst = src0 ^ src1 |
 | TNOT | 逐元素按位取反 | dst = ~src |
 

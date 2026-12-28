@@ -105,17 +105,19 @@ template <typename DstTileData, typename SrcTileData>
 PTO_INTERNAL void CheckTInsertVecToVecND()
 {
     using T = typename DstTileData::DType;
+    constexpr int kSrcCheckRows = (SrcTileData::ValidRow > 0) ? SrcTileData::ValidRow : SrcTileData::Rows;
+    constexpr int kSrcCheckCols = (SrcTileData::ValidCol > 0) ? SrcTileData::ValidCol : SrcTileData::Cols;
     static_assert(
-        SrcTileData::Rows <= DstTileData::Rows, "TINSERT ND Vec->Vec : Source Rows must not exceed destination Rows.");
+        kSrcCheckRows <= DstTileData::Rows, "TINSERT ND Vec->Vec : Source Rows must not exceed destination Rows.");
     static_assert(
-        SrcTileData::Cols <= DstTileData::Cols, "TINSERT ND Vec->Vec : Source Cols must not exceed destination Cols.");
+        kSrcCheckCols <= DstTileData::Cols, "TINSERT ND Vec->Vec : Source Cols must not exceed destination Cols.");
     static_assert(
         SrcTileData::RowStride * sizeof(T) % BLOCK_BYTE_SIZE == 0,
         "TINSERT ND Vec->Vec : SrcTile RowStride bytes must be 32-byte aligned.");
     static_assert(
         DstTileData::RowStride * sizeof(T) % BLOCK_BYTE_SIZE == 0,
         "TINSERT ND Vec->Vec : DstTile RowStride bytes must be 32-byte aligned.");
-    if constexpr (!(SrcTileData::ValidRow == 1 && SrcTileData::ValidCol == 1)) {
+    if constexpr (SrcTileData::ValidCol > 0 && !(SrcTileData::ValidRow == 1 && SrcTileData::ValidCol == 1)) {
         static_assert(
             (SrcTileData::ValidCol * sizeof(T)) % sizeof(uint16_t) == 0,
             "TINSERT ND Vec->Vec : SrcTile ValidCol bytes must be at least 2-byte aligned.");
@@ -127,15 +129,17 @@ PTO_INTERNAL void CheckTInsertVecToVecNZ()
 {
     using T = typename DstTileData::DType;
     constexpr uint32_t kC0Size = BLOCK_BYTE_SIZE / sizeof(T);
+    constexpr int kSrcCheckRows = (SrcTileData::ValidRow > 0) ? SrcTileData::ValidRow : SrcTileData::Rows;
+    constexpr int kSrcCheckCols = (SrcTileData::ValidCol > 0) ? SrcTileData::ValidCol : SrcTileData::Cols;
     static_assert(
-        SrcTileData::Rows <= DstTileData::Rows, "TINSERT NZ Vec->Vec : Source Rows must not exceed destination Rows.");
+        kSrcCheckRows <= DstTileData::Rows, "TINSERT NZ Vec->Vec : Source Rows must not exceed destination Rows.");
     static_assert(
-        SrcTileData::Cols <= DstTileData::Cols, "TINSERT NZ Vec->Vec : Source Cols must not exceed destination Cols.");
+        kSrcCheckCols <= DstTileData::Cols, "TINSERT NZ Vec->Vec : Source Cols must not exceed destination Cols.");
     static_assert(SrcTileData::Rows % FRACTAL_NZ_ROW == 0, "TINSERT NZ Vec->Vec : SrcTile Rows must be 16-aligned.");
     static_assert(DstTileData::Rows % FRACTAL_NZ_ROW == 0, "TINSERT NZ Vec->Vec : DstTile Rows must be 16-aligned.");
     static_assert(SrcTileData::Cols % kC0Size == 0, "TINSERT NZ Vec->Vec : SrcTile Cols must be c0Size-aligned.");
     static_assert(DstTileData::Cols % kC0Size == 0, "TINSERT NZ Vec->Vec : DstTile Cols must be c0Size-aligned.");
-    if constexpr (!(SrcTileData::ValidRow == 1 && SrcTileData::ValidCol == 1)) {
+    if constexpr (SrcTileData::ValidCol > 0 && !(SrcTileData::ValidRow == 1 && SrcTileData::ValidCol == 1)) {
         static_assert(
             (SrcTileData::ValidCol * sizeof(T)) % sizeof(uint16_t) == 0,
             "TINSERT NZ Vec->Vec : SrcTile ValidCol bytes must be at least 2-byte aligned.");
@@ -160,13 +164,23 @@ PTO_INTERNAL void TInsertVecToVecNZDispatch(DstTileData& dst, SrcTileData& src, 
         PTO_ASSERT(idxCol % kC0Size == 0, "TINSERT NZ Vec->Vec : indexCol must be c0Size-aligned (A3 limitation).");
         uint16_t validRow = static_cast<uint16_t>(src.GetValidRow());
         uint16_t validCol = static_cast<uint16_t>(src.GetValidCol());
+        if constexpr (SrcTileData::ValidCol == DYNAMIC) {
+            PTO_ASSERT(
+                (static_cast<uint32_t>(validCol) * sizeof(T)) % sizeof(uint16_t) == 0,
+                "TINSERT NZ Vec->Vec : SrcTile validCol bytes must be at least 2-byte aligned.");
+        }
         PTO_ASSERT(
             idxRow + validRow <= DstTileData::Rows,
             "TINSERT NZ Vec->Vec : indexRow + validRow exceeds destination rows!");
         PTO_ASSERT(
             idxCol + validCol <= DstTileData::Cols,
             "TINSERT NZ Vec->Vec : indexCol + validCol exceeds destination cols!");
-        if constexpr ((SrcTileData::ValidCol % kC0Size) == 0) {
+        if constexpr (SrcTileData::ValidRow == DYNAMIC || SrcTileData::ValidCol == DYNAMIC) {
+            if (validRow == 0 || validCol == 0) {
+                return;
+            }
+        }
+        if constexpr (SrcTileData::ValidCol > 0 && (SrcTileData::ValidCol % kC0Size) == 0) {
             TInsertVecToVecNZAligned<T, DstTileData, SrcTileData>(
                 dst.data(), src.data(), validRow, validCol, idxRow, idxCol);
         } else {

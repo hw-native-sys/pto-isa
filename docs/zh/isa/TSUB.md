@@ -51,7 +51,7 @@ PTO_INST RecordEvent TSUB(TileDataDst &dst, TileDataSrc0 &src0, TileDataSrc1 &sr
     - 静态有效边界： `TileData::ValidRow <= TileData::Rows`且`TileData::ValidCol <= TileData::Cols`。
     - 运行时： `src0`， `src1`且`dst` tiles应具有相同的 `validRow/validCol`。
 - **有效区域**:
-    - 该操作使用 `dst.GetValidRow()` / `dst.GetValidCol()` 作为迭代域； `src0/src1` 假定是兼容的 （此操作中不通过显式运行时检查进行验证）.
+    - 该操作使用 `dst.GetValidRow()` / `dst.GetValidCol()` 作为迭代域。使用 `PTO_ASSERT` 的实现仅在定义 `_DEBUG` 时检查 `src0`、`src1` 和 `dst` 的有效行列数是否相同；Release 构建中该断言为空操作，调用方必须自行保证维度兼容。
 
 ## 示例
 

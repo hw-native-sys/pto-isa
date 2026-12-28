@@ -100,7 +100,7 @@ PTO_INTERNAL RecordEvent TPOW(DstTile &dst, BaseTile &base, ExpTile &exp, TmpTil
 
 - For **floating-point** types (`float`): `tmp` **is used** as intermediate scratch storage. The implementation computes `pow(base, exp) = exp(ln(|base|) * exp)` and uses `tmp` to store the `exp(ln(|base|) * exp)` result with absolute value for special-case handling (negative base with odd integer exponent).
   - `tmp` must have the same element type as `dst`/`base`/`exp`.
-  - `tmp.GetValidRow() >= dst.GetValidRow()` and `tmp.GetValidCol() >= dst.GetValidCol()`.
+  - `tmp.GetValidRow() == dst.GetValidRow()` and `tmp.GetValidCol() == dst.GetValidCol()`.
 - For **integer** types: `tmp` is **not used**. The integer power path uses scalar computation without scratch tile storage.
 
 ### A5

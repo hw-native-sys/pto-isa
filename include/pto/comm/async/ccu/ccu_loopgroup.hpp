@@ -16,8 +16,12 @@ See LICENSE in the root of the software repository for the full text of the Lice
 #endif
 
 #include <algorithm>
+#include <atomic>
+#include <charconv>
 #include <cstdint>
+#include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <memory>
 #include <vector>
 #include "hcomm/ccu/ccu_primitives.hpp"
@@ -90,16 +94,35 @@ inline constexpr uint32_t kCcuReduceMaxOperands = 8;
 // Transfer-head bank indices must fit the 16-bit completion mask.
 inline constexpr uint32_t kCcuLaneEventMaskBits = 16;
 
+namespace detail {
+
+// Zero denotes an unset or invalid override. Keep the original positive int range.
+inline uint32_t ReadPositiveEnv(const char* name, std::atomic_flag& warned)
+{
+    const char* env = std::getenv(name);
+    if (env == nullptr || *env == '\0') {
+        return 0;
+    }
+    const char* end = env + std::strlen(env);
+    int value = 0;
+    const auto result = std::from_chars(env, end, value);
+    if (result.ec != std::errc{} || result.ptr != end || value <= 0) {
+        if (!warned.test_and_set(std::memory_order_relaxed)) {
+            std::fprintf(
+                stderr, "[CCU] Invalid %s, expected decimal digits only in range 1..INT_MAX. Using default.\n", name);
+        }
+        return 0;
+    }
+    return static_cast<uint32_t>(value);
+}
+
+} // namespace detail
+
 inline uint32_t ActiveMsBanksPerLane()
 {
-    const char* env = std::getenv("PTO_CCU_MS_BANKS_PER_LANE");
-    if (env != nullptr && *env != '\0') {
-        const int requested = std::atoi(env);
-        if (requested > 0) {
-            return std::min(static_cast<uint32_t>(requested), kCcuLaneEventMaskBits);
-        }
-    }
-    return CCU_MS_INTERLEAVE;
+    static std::atomic_flag warned = ATOMIC_FLAG_INIT;
+    const uint32_t requested = detail::ReadPositiveEnv("PTO_CCU_MS_BANKS_PER_LANE", warned);
+    return requested == 0 ? CCU_MS_INTERLEAVE : std::min(requested, kCcuLaneEventMaskBits);
 }
 
 inline constexpr uint32_t OperandAwareMsPerLoop(uint32_t operandCount, uint32_t banksPerLane = CCU_MS_INTERLEAVE)

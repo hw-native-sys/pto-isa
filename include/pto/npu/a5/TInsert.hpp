@@ -469,31 +469,88 @@ __tf__ PTO_INTERNAL OP_NAME(TINSERT) OP_TYPE(element_wise) void TInsertVecToVecN
     typename DstTileData::TileDType __out__ dst, typename SrcTileData::TileDType __in__ src, uint16_t indexRow,
     uint16_t indexCol, uint16_t validRow, uint16_t validCol, VFImplKind version)
 {
-    __ubuf__ T* srcAddr = (__ubuf__ T*)__cce_get_tile_ptr(src);
-    __ubuf__ T* dstAddr = (__ubuf__ T*)__cce_get_tile_ptr(dst);
+    using RegT = TInsertRegT<T>;
+    __ubuf__ RegT* srcAddr = (__ubuf__ RegT*)__cce_get_tile_ptr(src);
+    __ubuf__ RegT* dstAddr = (__ubuf__ RegT*)__cce_get_tile_ptr(dst);
     constexpr uint32_t dstRowStride = DstTileData::RowStride;
     constexpr uint32_t srcRowStride = SrcTileData::RowStride;
-    constexpr uint32_t elementsPerRepeat = CCE_VL / sizeof(T);
+    constexpr uint32_t elementsPerRepeat = CCE_VL / sizeof(RegT);
     uint16_t fullRepeats = static_cast<uint16_t>(validCol / elementsPerRepeat);
     uint32_t remainder = validCol % elementsPerRepeat;
 
-    __VEC_SCOPE__
-    {
-        RegTensor<T> vreg;
-        UnalignReg ureg;
+    if constexpr (srcRowStride * sizeof(RegT) % BLOCK_BYTE_SIZE == 0) {
+        uintptr_t maxTailEnd = reinterpret_cast<uintptr_t>(
+                                   srcAddr + static_cast<uint32_t>(validRow - 1) * srcRowStride +
+                                   static_cast<uint32_t>(fullRepeats) * elementsPerRepeat) +
+                               CCE_VL;
+        bool needBoundedTail = (remainder > 0) && (maxTailEnd > TInsertUbufSizeBytes());
+        if (!needBoundedTail) {
+            __VEC_SCOPE__
+            {
+                RegTensor<RegT> vreg;
+                UnalignReg ureg;
 
-        for (uint16_t i = 0; i < validRow; ++i) {
-            uint32_t srcRowOff = static_cast<uint32_t>(i) * srcRowStride;
-            __ubuf__ T* pdst = dstAddr + (indexRow + static_cast<uint32_t>(i)) * dstRowStride + indexCol;
-            for (uint16_t j = 0; j < fullRepeats; ++j) {
-                vlds(vreg, srcAddr, srcRowOff + static_cast<uint32_t>(j) * elementsPerRepeat, NORM);
-                vstus(ureg, elementsPerRepeat, vreg, pdst, POST_UPDATE);
+                for (uint16_t i = 0; i < validRow; ++i) {
+                    uint32_t srcRowOff = static_cast<uint32_t>(i) * srcRowStride;
+                    __ubuf__ RegT* pdst = dstAddr + (indexRow + static_cast<uint32_t>(i)) * dstRowStride + indexCol;
+                    for (uint16_t j = 0; j < fullRepeats; ++j) {
+                        vlds(vreg, srcAddr, srcRowOff + static_cast<uint32_t>(j) * elementsPerRepeat, NORM);
+                        vstus(ureg, elementsPerRepeat, vreg, pdst, POST_UPDATE);
+                    }
+                    if (remainder > 0) {
+                        vlds(vreg, srcAddr, srcRowOff + static_cast<uint32_t>(fullRepeats) * elementsPerRepeat, NORM);
+                        vstus(ureg, remainder, vreg, pdst, POST_UPDATE);
+                    }
+                    vstas(ureg, pdst, 0, POST_UPDATE);
+                }
             }
-            if (remainder > 0) {
-                vlds(vreg, srcAddr, srcRowOff + static_cast<uint32_t>(fullRepeats) * elementsPerRepeat, NORM);
-                vstus(ureg, remainder, vreg, pdst, POST_UPDATE);
+        } else {
+            uint32_t remCount = remainder;
+            __VEC_SCOPE__
+            {
+                RegTensor<RegT> vreg;
+                UnalignReg ureg;
+                MaskReg pregRem = CreatePredicate<RegT>(remCount);
+                RegTensor<uint32_t> blkOff = TInsertMakeBlockOffsets<RegT>(remainder);
+
+                for (uint16_t i = 0; i < validRow; ++i) {
+                    uint32_t srcRowOff = static_cast<uint32_t>(i) * srcRowStride;
+                    __ubuf__ RegT* pdst = dstAddr + (indexRow + static_cast<uint32_t>(i)) * dstRowStride + indexCol;
+                    for (uint16_t j = 0; j < fullRepeats; ++j) {
+                        vlds(vreg, srcAddr, srcRowOff + static_cast<uint32_t>(j) * elementsPerRepeat, NORM);
+                        vstus(ureg, elementsPerRepeat, vreg, pdst, POST_UPDATE);
+                    }
+                    TInsertLoadBounded(
+                        vreg, srcAddr, srcRowOff + static_cast<uint32_t>(fullRepeats) * elementsPerRepeat, blkOff,
+                        pregRem);
+                    vstus(ureg, remainder, vreg, pdst, POST_UPDATE);
+                    vstas(ureg, pdst, 0, POST_UPDATE);
+                }
             }
-            vstas(ureg, pdst, 0, POST_UPDATE);
+        }
+    } else {
+        __VEC_SCOPE__
+        {
+            RegTensor<RegT> vreg;
+            UnalignReg ureg;
+            UnalignReg uregSrc;
+
+            for (uint16_t i = 0; i < validRow; ++i) {
+                uint32_t srcRowOff = static_cast<uint32_t>(i) * srcRowStride;
+                __ubuf__ RegT* psrc = srcAddr + srcRowOff;
+                __ubuf__ RegT* pdst = dstAddr + (indexRow + static_cast<uint32_t>(i)) * dstRowStride + indexCol;
+                for (uint16_t j = 0; j < fullRepeats; ++j) {
+                    vldas(uregSrc, psrc + static_cast<uint32_t>(j) * elementsPerRepeat);
+                    vldus(vreg, uregSrc, psrc + static_cast<uint32_t>(j) * elementsPerRepeat);
+                    vstus(ureg, elementsPerRepeat, vreg, pdst, POST_UPDATE);
+                }
+                if (remainder > 0) {
+                    vldas(uregSrc, psrc + static_cast<uint32_t>(fullRepeats) * elementsPerRepeat);
+                    vldus(vreg, uregSrc, psrc + static_cast<uint32_t>(fullRepeats) * elementsPerRepeat);
+                    vstus(ureg, remainder, vreg, pdst, POST_UPDATE);
+                }
+                vstas(ureg, pdst, 0, POST_UPDATE);
+            }
         }
     }
 }
