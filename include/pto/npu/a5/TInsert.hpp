@@ -365,7 +365,7 @@ __tf__ PTO_INTERNAL void TInsertSplitImpl(
     __ubuf__ T* srcAddr = (__ubuf__ T*)__cce_get_tile_ptr(src);
 
     constexpr uint32_t typeSize = sizeof(T);
-    constexpr bool isFp4Type = std::is_same_v<T, float4_e2m1x2_t> || std::is_same_v<T, float4_e1m2x2_t>;
+    constexpr bool isFp4Type = caps::IsFP4<T>();
     constexpr uint32_t c0Size = BLOCK_BYTE_SIZE / typeSize;
     constexpr uint32_t nzRow = FRACTAL_NZ_ROW;
 
@@ -504,7 +504,7 @@ PTO_INTERNAL void ComputeZNBlockParams(
     uint16_t& dstGap, uint32_t& dstOffset, uint16_t indexRow = 0, uint16_t indexCol = 0)
 {
     constexpr uint32_t typeSize = sizeof(T);
-    constexpr bool isFp4Type = std::is_same_v<T, float4_e2m1x2_t> || std::is_same_v<T, float4_e1m2x2_t>;
+    constexpr bool isFp4Type = caps::IsFP4<T>();
     uint32_t irSize = BLOCK_BYTE_SIZE / typeSize;
     uint32_t byteValidRow = isFp4Type ? validRow / 2 : validRow;
     uint32_t byteIndexRow = isFp4Type ? indexRow / 2 : indexRow;

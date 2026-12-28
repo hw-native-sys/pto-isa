@@ -409,12 +409,7 @@ __tf__ PTO_INTERNAL void TExtractVecToMat(
     uint16_t indexCol, uint32_t srcValidRow, uint32_t srcValidCol, uint32_t dstValidRow, uint32_t dstValidCol)
 {
     using T = typename SrcTileData::DType;
-    constexpr bool isFp4Type = std::is_same_v<T, float4_e2m1x2_t> || std::is_same_v<T, float4_e1m2x2_t> ||
-                               std::is_same_v<T, int4b_t>
-#if defined(PTO_NPU_ARCH_A6)
-                               || std::is_same_v<T, hifloat4x2_t>
-#endif
-        ;
+    constexpr bool isFp4Type = caps::IsFP4<typename SrcTileData::DType>();
     constexpr int32_t c0Size = isFp4Type ? B4_C0_SIZE : BLOCK_BYTE_SIZE / sizeof(T);
     constexpr uint32_t logicalColsPerT = isFp4Type ? 2 : 1;
     uint32_t offset = SrcTileData::Rows * c0Size * (indexCol / c0Size) + (indexRow * c0Size + (indexCol % c0Size));

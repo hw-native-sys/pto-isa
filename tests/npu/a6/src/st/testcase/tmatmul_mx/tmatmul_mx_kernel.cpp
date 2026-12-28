@@ -17,7 +17,7 @@ constexpr uint32_t MX_SCALE_GROUP = 32;
 constexpr uint32_t HIF4_SCALE_GROUP = 64;
 constexpr uint64_t L0C_SIZE_BYTES = 256u * 1024u;
 constexpr uint64_t L0A_BUF0 = 0x0u;
-constexpr uint64_t L0A_BUF1 = 0x800u;
+constexpr uint64_t L0A_BUF1 = 0x0u;
 constexpr uint64_t L0B_BUF0 = 0x0u;
 
 template <typename T>
@@ -143,7 +143,8 @@ AICORE inline void MxRunTiledMatmul(
 
 template <typename LeftT, typename RightT, int validM, int validK, int validN>
 AICORE inline void RunMxE2m1Impl(
-    __gm__ bfloat16_t* out, __gm__ LeftT* aData, __gm__ uint8_t* aScale, __gm__ RightT* bData, __gm__ uint8_t* bScale)
+    __gm__ bfloat16_t* out, __gm__ LeftT* aData, __gm__ float8_e8m0_t* aScale, __gm__ RightT* bData,
+    __gm__ float8_e8m0_t* bScale)
 {
     constexpr int M = CeilAlign<int>(validM, 16);
     constexpr int N = CeilAlign<int>(validN, 16);
@@ -155,28 +156,28 @@ AICORE inline void RunMxE2m1Impl(
     using TileMatB = Tile<
         TileType::Mat, RightT, K, N, BLayout::ColMajor, validK, validN, SLayout::RowMajor, TileConfig::fractalABSize>;
     using TileScaleA =
-        Tile<TileType::Mat, uint8_t, M, scaleK, BLayout::RowMajor, validM, scaleK, SLayout::RowMajor, 32>;
+        Tile<TileType::Mat, float8_e8m0_t, M, scaleK, BLayout::RowMajor, validM, scaleK, SLayout::RowMajor, 32>;
     using TileScaleB =
-        Tile<TileType::Mat, uint8_t, scaleK, N, BLayout::ColMajor, scaleK, validN, SLayout::ColMajor, 32>;
+        Tile<TileType::Mat, float8_e8m0_t, scaleK, N, BLayout::ColMajor, scaleK, validN, SLayout::ColMajor, 32>;
     using GlobalDataA = GlobalTensor<
         LeftT, pto::Shape<1, 1, 1, validM, validK>,
         pto::Stride<validM * validK, validM * validK, validM * validK, validK, 1>>;
     using GlobalDataB = GlobalTensor<
         RightT, pto::Shape<1, 1, 1, validK, validN>,
         pto::Stride<validK * validN, validK * validN, validK * validN, validN, 1>>;
-    using MxShapeA = TileShape2D<uint8_t, M, scaleK, Layout::MX_A_ZZ>;
-    using MxStrideA = BaseShape2D<uint8_t, M, scaleK, Layout::MX_A_ZZ>;
-    using GlobalScaleA = GlobalTensor<uint8_t, MxShapeA, MxStrideA, Layout::MX_A_ZZ>;
-    using MxShapeB = TileShape2D<uint8_t, scaleK, N, Layout::MX_B_NN>;
-    using MxStrideB = BaseShape2D<uint8_t, scaleK, N, Layout::MX_B_NN>;
-    using GlobalScaleB = GlobalTensor<uint8_t, MxShapeB, MxStrideB, Layout::MX_B_NN>;
+    using MxShapeA = TileShape2D<float8_e8m0_t, M, scaleK, Layout::MX_A_ZZ>;
+    using MxStrideA = BaseShape2D<float8_e8m0_t, M, scaleK, Layout::MX_A_ZZ>;
+    using GlobalScaleA = GlobalTensor<float8_e8m0_t, MxShapeA, MxStrideA, Layout::MX_A_ZZ>;
+    using MxShapeB = TileShape2D<float8_e8m0_t, scaleK, N, Layout::MX_B_NN>;
+    using MxStrideB = BaseShape2D<float8_e8m0_t, scaleK, N, Layout::MX_B_NN>;
+    using GlobalScaleB = GlobalTensor<float8_e8m0_t, MxShapeB, MxStrideB, Layout::MX_B_NN>;
     using GlobalDataOut = GlobalTensor<
         bfloat16_t, pto::Shape<1, 1, 1, validM, validN>,
         pto::Stride<validM * validN, validM * validN, validM * validN, validN, 1>>;
     using LeftTile = TileLeft<LeftT, M, K, validM, validK>;
     using RightTile = TileRight<RightT, K, N, validK, validN>;
-    using LeftScaleTile = TileLeftScale<uint8_t, M, scaleK, validM, scaleK>;
-    using RightScaleTile = TileRightScale<uint8_t, scaleK, N, scaleK, validN>;
+    using LeftScaleTile = TileLeftScale<float8_e8m0_t, M, scaleK, validM, scaleK>;
+    using RightScaleTile = TileRightScale<float8_e8m0_t, scaleK, N, scaleK, validN>;
     using AccTile = TileAcc<float, M, N, validM, validN>;
 
     GlobalDataA aDataGm(aData);
@@ -192,8 +193,8 @@ AICORE inline void RunMxE2m1Impl(
 
 template <typename LeftT, int validM, int validK, int validN>
 AICORE inline void RunMxHif4BImpl(
-    __gm__ bfloat16_t* out, __gm__ LeftT* aData, __gm__ uint8_t* aScale, __gm__ hifloat4x2_t* bData,
-    __gm__ uint8_t* bScale)
+    __gm__ bfloat16_t* out, __gm__ LeftT* aData, __gm__ hif4_scale* aScale, __gm__ hifloat4x2_t* bData,
+    __gm__ hif4_scale* bScale)
 {
     constexpr int M = CeilAlign<int>(validM, 16);
     constexpr int N = CeilAlign<int>(validN, 16);
@@ -207,7 +208,7 @@ AICORE inline void RunMxHif4BImpl(
         TileType::Mat, hifloat4x2_t, K, N, BLayout::ColMajor, validK, validN, SLayout::RowMajor,
         TileConfig::fractalABSize>;
     using TileScaleA =
-        Tile<TileType::Mat, uint8_t, M, scaleKLeft, BLayout::RowMajor, validM, scaleKLeft, SLayout::RowMajor, 32>;
+        Tile<TileType::Mat, float8_e8m0_t, M, scaleKLeft, BLayout::RowMajor, validM, scaleKLeft, SLayout::RowMajor, 32>;
     using TileScaleB = Tile<
         TileType::Mat, uint8_t, scaleKColsRight, N, BLayout::ColMajor, scaleKColsRight, validN, SLayout::ColMajor, 32>;
     using GlobalDataA = GlobalTensor<
@@ -216,9 +217,9 @@ AICORE inline void RunMxHif4BImpl(
     using GlobalDataB = GlobalTensor<
         hifloat4x2_t, pto::Shape<1, 1, 1, validK, validN>,
         pto::Stride<validK * validN, validK * validN, validK * validN, validN, 1>>;
-    using MxShapeA = TileShape2D<uint8_t, M, scaleKLeft, Layout::MX_A_ZZ>;
-    using MxStrideA = BaseShape2D<uint8_t, M, scaleKLeft, Layout::MX_A_ZZ>;
-    using GlobalScaleA = GlobalTensor<uint8_t, MxShapeA, MxStrideA, Layout::MX_A_ZZ>;
+    using MxShapeA = TileShape2D<float8_e8m0_t, M, scaleKLeft, Layout::MX_A_ZZ>;
+    using MxStrideA = BaseShape2D<float8_e8m0_t, M, scaleKLeft, Layout::MX_A_ZZ>;
+    using GlobalScaleA = GlobalTensor<float8_e8m0_t, MxShapeA, MxStrideA, Layout::MX_A_ZZ>;
     using MxShapeB = TileShape2D<uint8_t, scaleKColsRight, N, Layout::HIF4_B_NN>;
     using MxStrideB = BaseShape2D<uint8_t, scaleKColsRight, N, Layout::HIF4_B_NN>;
     using GlobalScaleB = GlobalTensor<uint8_t, MxShapeB, MxStrideB, Layout::HIF4_B_NN>;
@@ -227,14 +228,14 @@ AICORE inline void RunMxHif4BImpl(
         pto::Stride<validM * validN, validM * validN, validM * validN, validN, 1>>;
     using LeftTile = TileLeft<LeftT, M, K, validM, validK>;
     using RightTile = TileRight<hifloat4x2_t, K, N, validK, validN>;
-    using LeftScaleTile = TileLeftScale<uint8_t, M, scaleKLeft, validM, scaleKLeft>;
+    using LeftScaleTile = TileLeftScale<float8_e8m0_t, M, scaleKLeft, validM, scaleKLeft>;
     using RightScaleTile = TileRightScale<uint8_t, scaleKColsRight, N, scaleKColsRight, validN>;
     using AccTile = TileAcc<float, M, N, validM, validN>;
     GlobalDataOut outGm(out);
     GlobalDataA aDataGm(aData);
     GlobalDataB bDataGm(bData);
-    GlobalScaleB bScaleGm(bScale);
-    GlobalScaleA aScaleGm(aScale);
+    GlobalScaleB bScaleGm(reinterpret_cast<typename GlobalScaleB::DType*>(bScale));
+    GlobalScaleA aScaleGm(reinterpret_cast<typename GlobalScaleA::DType*>(aScale));
     MxRunMatmul<
         TileMatA, TileMatB, TileScaleA, TileScaleB, LeftTile, RightTile, LeftScaleTile, RightScaleTile, AccTile,
         GlobalDataA, GlobalDataB, GlobalScaleA, GlobalScaleB, GlobalDataOut>(
@@ -308,15 +309,16 @@ AICORE inline void RunMxHif4ABImpl(
 
 template <typename LeftT, typename RightT, int validM, int validK, int validN>
 __global__ AICORE void RunMxE2m1Matmul(
-    __gm__ bfloat16_t* out, __gm__ LeftT* aData, __gm__ uint8_t* aScale, __gm__ RightT* bData, __gm__ uint8_t* bScale)
+    __gm__ bfloat16_t* out, __gm__ LeftT* aData, __gm__ float8_e8m0_t* aScale, __gm__ RightT* bData,
+    __gm__ float8_e8m0_t* bScale)
 {
     RunMxE2m1Impl<LeftT, RightT, validM, validK, validN>(out, aData, aScale, bData, bScale);
 }
 
 template <typename LeftT, int validM, int validK, int validN>
 __global__ AICORE void RunMxHif4BMatmul(
-    __gm__ bfloat16_t* out, __gm__ LeftT* aData, __gm__ uint8_t* aScale, __gm__ hifloat4x2_t* bData,
-    __gm__ uint8_t* bScale)
+    __gm__ bfloat16_t* out, __gm__ LeftT* aData, __gm__ hif4_scale* aScale, __gm__ hifloat4x2_t* bData,
+    __gm__ hif4_scale* bScale)
 {
     RunMxHif4BImpl<LeftT, validM, validK, validN>(out, aData, aScale, bData, bScale);
 }
@@ -342,24 +344,25 @@ template <int caseId>
 void Launch(uint8_t* out, uint8_t* aData, uint8_t* aScale, uint8_t* bData, uint8_t* bScale, void* stream);
 } // namespace TmatmulMxA6
 
-#define LAUNCH_E2M1(ID, A_T, B_T, M, K, N)                                                                         \
-    template <>                                                                                                    \
-    void TmatmulMxA6::Launch<ID>(                                                                                  \
-        uint8_t * out, uint8_t * aData, uint8_t * aScale, uint8_t * bData, uint8_t * bScale, void* stream)         \
-    {                                                                                                              \
-        RunMxE2m1Matmul<A_T, B_T, M, K, N><<<1, nullptr, stream>>>(                                                \
-            reinterpret_cast<bfloat16_t*>(out), reinterpret_cast<A_T*>(aData), reinterpret_cast<uint8_t*>(aScale), \
-            reinterpret_cast<B_T*>(bData), reinterpret_cast<uint8_t*>(bScale));                                    \
+#define LAUNCH_E2M1(ID, A_T, B_T, M, K, N)                                                                 \
+    template <>                                                                                            \
+    void TmatmulMxA6::Launch<ID>(                                                                          \
+        uint8_t * out, uint8_t * aData, uint8_t * aScale, uint8_t * bData, uint8_t * bScale, void* stream) \
+    {                                                                                                      \
+        RunMxE2m1Matmul<A_T, B_T, M, K, N><<<1, 0, stream>>>(                                              \
+            reinterpret_cast<bfloat16_t*>(out), reinterpret_cast<A_T*>(aData),                             \
+            reinterpret_cast<float8_e8m0_t*>(aScale), reinterpret_cast<B_T*>(bData),                       \
+            reinterpret_cast<float8_e8m0_t*>(bScale));                                                     \
     }
 
-#define LAUNCH_HIF4B(ID, A_T, M, K, N)                                                                             \
-    template <>                                                                                                    \
-    void TmatmulMxA6::Launch<ID>(                                                                                  \
-        uint8_t * out, uint8_t * aData, uint8_t * aScale, uint8_t * bData, uint8_t * bScale, void* stream)         \
-    {                                                                                                              \
-        RunMxHif4BMatmul<A_T, M, K, N><<<1, nullptr, stream>>>(                                                    \
-            reinterpret_cast<bfloat16_t*>(out), reinterpret_cast<A_T*>(aData), reinterpret_cast<uint8_t*>(aScale), \
-            reinterpret_cast<hifloat4x2_t*>(bData), reinterpret_cast<uint8_t*>(bScale));                           \
+#define LAUNCH_HIF4B(ID, A_T, M, K, N)                                                                                \
+    template <>                                                                                                       \
+    void TmatmulMxA6::Launch<ID>(                                                                                     \
+        uint8_t * out, uint8_t * aData, uint8_t * aScale, uint8_t * bData, uint8_t * bScale, void* stream)            \
+    {                                                                                                                 \
+        RunMxHif4BMatmul<A_T, M, K, N><<<1, 0, stream>>>(                                                             \
+            reinterpret_cast<bfloat16_t*>(out), reinterpret_cast<A_T*>(aData), reinterpret_cast<hif4_scale*>(aScale), \
+            reinterpret_cast<hifloat4x2_t*>(bData), reinterpret_cast<hif4_scale*>(bScale));                           \
     }
 
 #define LAUNCH_HIF4AB(ID, M, K, N)                                                                         \
@@ -367,7 +370,7 @@ void Launch(uint8_t* out, uint8_t* aData, uint8_t* aScale, uint8_t* bData, uint8
     void TmatmulMxA6::Launch<ID>(                                                                          \
         uint8_t * out, uint8_t * aData, uint8_t * aScale, uint8_t * bData, uint8_t * bScale, void* stream) \
     {                                                                                                      \
-        RunMxHif4ABMatmul<M, K, N><<<1, nullptr, stream>>>(                                                \
+        RunMxHif4ABMatmul<M, K, N><<<1, 0, stream>>>(                                                      \
             reinterpret_cast<bfloat16_t*>(out), reinterpret_cast<hifloat4x2_t*>(aData),                    \
             reinterpret_cast<uint8_t*>(aScale), reinterpret_cast<hifloat4x2_t*>(bData),                    \
             reinterpret_cast<uint8_t*>(bScale));                                                           \
@@ -378,7 +381,7 @@ void Launch(uint8_t* out, uint8_t* aData, uint8_t* aScale, uint8_t* bData, uint8
     void TmatmulMxA6::Launch<ID>(                                                                          \
         uint8_t * out, uint8_t * aData, uint8_t * aScale, uint8_t * bData, uint8_t * bScale, void* stream) \
     {                                                                                                      \
-        RunMxHif4ABMatmulWithND<M, K, N><<<1, nullptr, stream>>>(                                          \
+        RunMxHif4ABMatmulWithND<M, K, N><<<1, 0, stream>>>(                                                \
             reinterpret_cast<bfloat16_t*>(out), reinterpret_cast<hifloat4x2_t*>(aData),                    \
             reinterpret_cast<uint8_t*>(aScale), reinterpret_cast<hifloat4x2_t*>(bData),                    \
             reinterpret_cast<uint8_t*>(bScale));                                                           \

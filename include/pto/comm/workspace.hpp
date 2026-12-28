@@ -197,7 +197,9 @@ inline aclError CreateSdmaWorkspace(
     }
     bool initOk = false;
     try {
-        initOk = manager->Init(workspaceAddr, workspaceSize) && manager->GetWorkspaceAddr() != nullptr;
+        // Leave cleanup to FailWorkspace: Destroy deletes the manager, Retain returns it untouched.
+        initOk =
+            manager->InitRetainingOnFailure(workspaceAddr, workspaceSize) && manager->GetWorkspaceAddr() != nullptr;
     } catch (...) {
         // Init can throw after creating a subset of STARS streams. Route the
         // exception through the same failure policy as a false return so a

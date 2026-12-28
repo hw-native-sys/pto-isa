@@ -127,8 +127,7 @@ PTO_INTERNAL void TExtractToLeft(DstTileData& dst, SrcTileData& src, uint16_t in
         "TExtract: SrcTile Invalid Fractal");
     static_assert(
         DstTileData::SFractal == SLayout::RowMajor && !DstTileData::isRowMajor, "TExtract: DstTile Invalid Fractal");
-    constexpr bool isFp4Type = std::is_same<typename SrcTileData::DType, float4_e2m1x2_t>::value ||
-                               std::is_same<typename SrcTileData::DType, float4_e1m2x2_t>::value;
+    constexpr bool isFp4Type = caps::IsFP4<typename SrcTileData::DType>();
     if constexpr (SrcTileData::Rows == 1 && SrcTileData::isRowMajor) {
         TExtractToAVector<DstTileData, SrcTileData, isFp4Type>(
             dst.data(), src.data(), indexRow, indexCol, dst.GetValidCol());
@@ -158,8 +157,7 @@ PTO_INTERNAL void TExtractToRight(DstTileData& dst, SrcTileData& src, uint16_t i
         "TExtract: SrcTile Invalid Fractal");
     static_assert(
         DstTileData::SFractal == SLayout::ColMajor && DstTileData::isRowMajor, "TExtract: DstTile Invalid Fractal");
-    constexpr bool isFp4Type = std::is_same<typename SrcTileData::DType, float4_e2m1x2_t>::value ||
-                               std::is_same<typename SrcTileData::DType, float4_e1m2x2_t>::value;
+    constexpr bool isFp4Type = caps::IsFP4<typename SrcTileData::DType>();
     if constexpr (DstTileData::SFractal == SrcTileData::SFractal) {
         if constexpr (DstTileData::Compact == CompactMode::Normal) {
             TExtractToBCompact<DstTileData, SrcTileData, isFp4Type>(
@@ -396,7 +394,7 @@ PTO_INTERNAL void TExtractVecToVecNDDispatch(DstTileData& dst, SrcTileData& src,
     // so callers must use packed-unit counts: indexCol/validCol/RowStride must be in T units
     // (not individual fp4 elements), and DMA further requires indexCol to be 32-byte aligned
     // for the aligned-stride fast path.
-    constexpr bool isFp4Type = std::is_same_v<T, float4_e2m1x2_t> || std::is_same_v<T, float4_e1m2x2_t>;
+    constexpr bool isFp4Type = caps::IsFP4<T>();
     if constexpr (isFp4Type) {
         static_assert(
             SrcTileData::RowStride * sizeof(T) % BLOCK_BYTE_SIZE == 0,
@@ -447,7 +445,7 @@ __tf__ PTO_INTERNAL void TExtractVecToVecNZImpl(
     __ubuf__ T* dstAddr = (__ubuf__ T*)__cce_get_tile_ptr(dst);
     __ubuf__ T* srcAddr = (__ubuf__ T*)__cce_get_tile_ptr(src);
     constexpr uint32_t typeSize = sizeof(T);
-    constexpr bool isFp4Type = std::is_same_v<T, float4_e2m1x2_t> || std::is_same_v<T, float4_e1m2x2_t>;
+    constexpr bool isFp4Type = caps::IsFP4<T>();
     constexpr uint32_t c0Size = BLOCK_BYTE_SIZE / typeSize;
     uint32_t byteValidCol = isFp4Type ? CeilDivision(validCol, 2) : validCol;
     uint32_t byteIndexCol = isFp4Type ? indexCol / 2 : indexCol;
@@ -533,7 +531,7 @@ __tf__ PTO_INTERNAL void TExtractNdToNz(
     uint16_t indexCol, uint16_t validRow, uint16_t validCol)
 {
     using WorkT = std::conditional_t<sizeof(T) == 1, uint8_t, std::conditional_t<sizeof(T) == 2, uint16_t, uint32_t>>;
-    constexpr bool isFp4Type = std::is_same_v<T, float4_e2m1x2_t> || std::is_same_v<T, float4_e1m2x2_t>;
+    constexpr bool isFp4Type = caps::IsFP4<T>();
     constexpr uint32_t srcRowStride = SrcTileData::RowStride;
     constexpr uint32_t c0Elems = BLOCK_BYTE_SIZE / sizeof(WorkT);
 
