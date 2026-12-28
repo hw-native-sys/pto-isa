@@ -13,6 +13,7 @@ See LICENSE in the root of the software repository for the full text of the Lice
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cstddef>
 #include <utility>
 
@@ -29,14 +30,12 @@ inline constexpr uint32_t kDefaultFusionParallelChunks = kCcuSchedMsBudget / CCU
 
 inline uint32_t ResolveFusionParallelChunks(uint32_t banksPerLane = CCU_MS_INTERLEAVE)
 {
-    const char* env = std::getenv("PTO_CCU_PARALLEL_CHUNKS");
-    if (env != nullptr && *env != '\0') {
-        const int requested = std::atoi(env);
-        if (requested > 0) {
-            return std::clamp(static_cast<uint32_t>(requested), kMinLoopCount, kMaxParallelChunks);
-        }
+    static std::atomic_flag warned = ATOMIC_FLAG_INIT;
+    const uint32_t requested = detail::ReadPositiveEnv("PTO_CCU_PARALLEL_CHUNKS", warned);
+    if (requested == 0) {
+        return DefaultParallelChunks(banksPerLane);
     }
-    return DefaultParallelChunks(banksPerLane);
+    return std::clamp(requested, kMinLoopCount, kMaxParallelChunks);
 }
 
 inline bool CompactOperandLanesEnabled() { return detail::EnvFlagEnabled("PTO_CCU_COMPACT_OPERAND_LANES"); }
@@ -55,14 +54,8 @@ struct CcuChunkPolicy {
                 ResolveFusionParallelChunks(std::max(1u, usedBanks)), OperandAwareChunkBytes(operandCount, laneBanks)};
         }
         const uint32_t banksPerLane = CompactOperandBanksPerLane(operandCount);
-        const uint32_t byModeBudget = std::max(kMinLoopCount, ActiveCcuMsBudget() / banksPerLane);
-        const uint32_t byEvent = std::max(kMinLoopCount, ActiveCcuEventBudget());
         const uint32_t byPoolBudget = std::max(kMinLoopCount, kMaxMsBufsPerKernel / banksPerLane);
-        const char* env = std::getenv("PTO_CCU_PARALLEL_CHUNKS");
-        const uint32_t requested = (env != nullptr && env[0] != '\0' && std::atoi(env) > 0) ?
-                                       ResolveFusionParallelChunks() :
-                                       std::min(byModeBudget, byEvent);
-        const uint32_t chunks = std::min({requested, byPoolBudget, kMaxParallelChunks});
+        const uint32_t chunks = std::min(ResolveFusionParallelChunks(banksPerLane), byPoolBudget);
         return CcuChunkPolicy{chunks, CompactOperandChunkBytes()};
     }
 };
