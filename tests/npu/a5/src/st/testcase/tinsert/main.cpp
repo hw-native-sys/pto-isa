@@ -11,6 +11,7 @@ See LICENSE in the root of the software repository for the full text of the Lice
 #include "test_common.h"
 #include "acl_env.h"
 #include "acl/acl.h"
+#include <array>
 #include <gtest/gtest.h>
 
 using namespace std;
@@ -579,6 +580,204 @@ TEST_F(TInsertTest, case_fp4_e2m1_split2_odd_validcol) { testTInsertFp4OddValidC
 TEST_F(TInsertTest, case_fp4_e2m1_split4_odd_validcol) { testTInsertFp4OddValidCols<4, 0>(); }
 TEST_F(TInsertTest, case_fp4_e1m2_split2_odd_validcol) { testTInsertFp4OddValidCols<2, 1>(); }
 TEST_F(TInsertTest, case_fp4_e1m2_split4_odd_validcol) { testTInsertFp4OddValidCols<4, 1>(); }
+
+template <int CaseId>
+void launchTInsertNDVecSubview(
+    uint8_t* out, uint8_t* src, uint8_t* dstInit, uint16_t idxRow, uint16_t idxCol, void* stream);
+
+template <int CaseId>
+void launchTInsertNDVecDynamic(
+    uint8_t* out, uint8_t* src, uint8_t* dstInit, uint32_t validRow, uint32_t validCol, uint16_t idxRow,
+    uint16_t idxCol, void* stream);
+
+template <
+    typename ElemT, int CaseId, int SrcRows, int SrcCols, int ValidRows, int ValidCols, int DstRows, int DstCols,
+    int SubRowOff = 0, int SubColOff = 0>
+void verifyNDVecSubview(aclrtStream stream, std::initializer_list<std::pair<uint16_t, uint16_t>> offsets)
+{
+    constexpr size_t srcElems = static_cast<size_t>(SrcRows) * SrcCols;
+    constexpr size_t dstElems = static_cast<size_t>(DstRows) * DstCols;
+    constexpr size_t srcBytes = srcElems * sizeof(ElemT);
+    constexpr size_t dstBytes = dstElems * sizeof(ElemT);
+
+    std::vector<ElemT> hSrc(srcElems);
+    std::vector<ElemT> hDstInit(dstElems);
+    std::vector<ElemT> hOut(dstElems);
+    for (int r = 0; r < SrcRows; ++r) {
+        for (int c = 0; c < SrcCols; ++c) {
+            if constexpr (std::is_same_v<ElemT, float>) {
+                hSrc[r * SrcCols + c] = static_cast<float>(r * SrcCols + c + 1);
+            } else if constexpr (std::is_same_v<ElemT, uint16_t>) {
+                hSrc[r * SrcCols + c] = static_cast<uint16_t>(0x1000u + (r * SrcCols + c));
+            } else {
+                hSrc[r * SrcCols + c] = static_cast<ElemT>(1 + ((r * 37 + c * 13) % 100));
+            }
+        }
+    }
+    for (int r = 0; r < DstRows; ++r) {
+        for (int c = 0; c < DstCols; ++c) {
+            if constexpr (std::is_same_v<ElemT, float>) {
+                hDstInit[r * DstCols + c] = -static_cast<float>(1000 + r * DstCols + c);
+            } else if constexpr (std::is_same_v<ElemT, uint16_t>) {
+                hDstInit[r * DstCols + c] = static_cast<uint16_t>(0xA000u + (r * DstCols + c));
+            } else {
+                hDstInit[r * DstCols + c] = static_cast<ElemT>(110 + ((r * 7 + c * 5) % 15));
+            }
+        }
+    }
+
+    uint8_t *dSrc = nullptr, *dDstInit = nullptr, *dOut = nullptr;
+    aclrtMalloc((void**)&dSrc, srcBytes, ACL_MEM_MALLOC_HUGE_FIRST);
+    aclrtMalloc((void**)&dDstInit, dstBytes, ACL_MEM_MALLOC_HUGE_FIRST);
+    aclrtMalloc((void**)&dOut, dstBytes, ACL_MEM_MALLOC_HUGE_FIRST);
+    aclrtMemcpy(dSrc, srcBytes, hSrc.data(), srcBytes, ACL_MEMCPY_HOST_TO_DEVICE);
+    aclrtMemcpy(dDstInit, dstBytes, hDstInit.data(), dstBytes, ACL_MEMCPY_HOST_TO_DEVICE);
+
+    for (auto [idxRow, idxCol] : offsets) {
+        std::fill(hOut.begin(), hOut.end(), static_cast<ElemT>(0));
+        aclrtMemcpy(dOut, dstBytes, hOut.data(), dstBytes, ACL_MEMCPY_HOST_TO_DEVICE);
+        launchTInsertNDVecSubview<CaseId>(dOut, dSrc, dDstInit, idxRow, idxCol, stream);
+        EXPECT_EQ(aclrtSynchronizeStream(stream), ACL_SUCCESS);
+        aclrtMemcpy(hOut.data(), dstBytes, dOut, dstBytes, ACL_MEMCPY_DEVICE_TO_HOST);
+
+        for (int r = 0; r < DstRows; ++r) {
+            for (int c = 0; c < DstCols; ++c) {
+                const bool inWindow = (r >= idxRow && r < idxRow + ValidRows && c >= idxCol && c < idxCol + ValidCols);
+                const ElemT expected = inWindow ? hSrc[(SubRowOff + r - idxRow) * SrcCols + (SubColOff + c - idxCol)] :
+                                                  hDstInit[r * DstCols + c];
+                ASSERT_EQ(hOut[r * DstCols + c], expected)
+                    << "CaseId=" << CaseId << " idx=(" << idxRow << "," << idxCol << ") pos=(" << r << "," << c << ")";
+            }
+        }
+    }
+
+    aclrtFree(dSrc);
+    aclrtFree(dDstInit);
+    aclrtFree(dOut);
+}
+
+template <int CaseId, int SrcRows, int SrcCols, int DstRows, int DstCols>
+void verifyNDVecDynamic(aclrtStream stream, std::initializer_list<std::array<uint32_t, 4>> specs)
+{
+    constexpr size_t srcElems = static_cast<size_t>(SrcRows) * SrcCols;
+    constexpr size_t dstElems = static_cast<size_t>(DstRows) * DstCols;
+    constexpr size_t srcBytes = srcElems * sizeof(float);
+    constexpr size_t dstBytes = dstElems * sizeof(float);
+
+    std::vector<float> hSrc(srcElems);
+    std::vector<float> hDstInit(dstElems);
+    std::vector<float> hOut(dstElems);
+    for (int r = 0; r < SrcRows; ++r) {
+        for (int c = 0; c < SrcCols; ++c) {
+            hSrc[r * SrcCols + c] = static_cast<float>(r * SrcCols + c + 1);
+        }
+    }
+    for (int r = 0; r < DstRows; ++r) {
+        for (int c = 0; c < DstCols; ++c) {
+            hDstInit[r * DstCols + c] = -static_cast<float>(1000 + r * DstCols + c);
+        }
+    }
+
+    uint8_t *dSrc = nullptr, *dDstInit = nullptr, *dOut = nullptr;
+    aclrtMalloc((void**)&dSrc, srcBytes, ACL_MEM_MALLOC_HUGE_FIRST);
+    aclrtMalloc((void**)&dDstInit, dstBytes, ACL_MEM_MALLOC_HUGE_FIRST);
+    aclrtMalloc((void**)&dOut, dstBytes, ACL_MEM_MALLOC_HUGE_FIRST);
+    aclrtMemcpy(dSrc, srcBytes, hSrc.data(), srcBytes, ACL_MEMCPY_HOST_TO_DEVICE);
+    aclrtMemcpy(dDstInit, dstBytes, hDstInit.data(), dstBytes, ACL_MEMCPY_HOST_TO_DEVICE);
+
+    for (auto spec : specs) {
+        const uint32_t vr = spec[0];
+        const uint32_t vc = spec[1];
+        const uint16_t ir = static_cast<uint16_t>(spec[2]);
+        const uint16_t ic = static_cast<uint16_t>(spec[3]);
+        std::fill(hOut.begin(), hOut.end(), 0.0f);
+        aclrtMemcpy(dOut, dstBytes, hOut.data(), dstBytes, ACL_MEMCPY_HOST_TO_DEVICE);
+        launchTInsertNDVecDynamic<CaseId>(dOut, dSrc, dDstInit, vr, vc, ir, ic, stream);
+        EXPECT_EQ(aclrtSynchronizeStream(stream), ACL_SUCCESS);
+        aclrtMemcpy(hOut.data(), dstBytes, dOut, dstBytes, ACL_MEMCPY_DEVICE_TO_HOST);
+
+        for (int r = 0; r < DstRows; ++r) {
+            for (int c = 0; c < DstCols; ++c) {
+                const bool inWindow =
+                    (vr > 0 && vc > 0 && r >= ir && r < static_cast<int>(ir + vr) && c >= ic &&
+                     c < static_cast<int>(ic + vc));
+                const float expected = inWindow ? hSrc[(r - ir) * SrcCols + (c - ic)] : hDstInit[r * DstCols + c];
+                ASSERT_EQ(hOut[r * DstCols + c], expected)
+                    << "CaseId=" << CaseId << " valid=(" << vr << "," << vc << ") idx=(" << ir << "," << ic << ") pos=("
+                    << r << "," << c << ")";
+            }
+        }
+    }
+
+    aclrtFree(dSrc);
+    aclrtFree(dDstInit);
+    aclrtFree(dOut);
+}
+
+TEST_F(TInsertTest, case_nd_vec_subview_fp32_8x8)
+{
+    aclrtStream stream;
+    aclrtCreateStream(&stream);
+    verifyNDVecSubview<float, 1, 32, 32, 8, 8, 16, 16>(stream, {{0, 0}, {4, 8}, {5, 3}});
+    verifyNDVecSubview<float, 2, 32, 32, 8, 8, 16, 16, 24, 24>(stream, {{0, 0}, {5, 3}});
+    aclrtDestroyStream(stream);
+}
+
+TEST_F(TInsertTest, case_nd_vec_subview_fp32_8x5)
+{
+    aclrtStream stream;
+    aclrtCreateStream(&stream);
+    verifyNDVecSubview<float, 3, 32, 32, 8, 5, 16, 16>(stream, {{0, 0}, {4, 8}, {8, 11}});
+    verifyNDVecSubview<float, 4, 32, 32, 8, 5, 16, 16, 24, 24>(stream, {{0, 0}, {8, 11}});
+    aclrtDestroyStream(stream);
+}
+
+TEST_F(TInsertTest, case_nd_vec_subview_fp32_boundary_and_scalar)
+{
+    aclrtStream stream;
+    aclrtCreateStream(&stream);
+    verifyNDVecSubview<float, 5, 32, 32, 16, 16, 16, 16>(stream, {{0, 0}});
+    verifyNDVecSubview<float, 6, 32, 32, 1, 1, 16, 16>(stream, {{0, 0}, {5, 7}, {15, 15}});
+    aclrtDestroyStream(stream);
+}
+
+TEST_F(TInsertTest, case_nd_vec_subview_dtypes_and_multirepeat)
+{
+    aclrtStream stream;
+    aclrtCreateStream(&stream);
+    verifyNDVecSubview<uint16_t, 7, 32, 32, 8, 8, 16, 16>(stream, {{0, 0}, {4, 3}});
+    verifyNDVecSubview<uint16_t, 8, 32, 32, 8, 16, 16, 16>(stream, {{4, 0}});
+    verifyNDVecSubview<uint16_t, 9, 32, 32, 8, 5, 16, 16>(stream, {{0, 0}, {3, 5}});
+    verifyNDVecSubview<uint16_t, 10, 32, 32, 1, 1, 16, 16>(stream, {{15, 15}});
+    verifyNDVecSubview<int8_t, 11, 64, 64, 8, 32, 32, 32>(stream, {{4, 0}});
+    verifyNDVecSubview<int8_t, 12, 64, 64, 8, 5, 32, 32>(stream, {{0, 0}, {3, 7}});
+    verifyNDVecSubview<int8_t, 13, 64, 64, 1, 1, 32, 32>(stream, {{31, 31}});
+    verifyNDVecSubview<uint8_t, 14, 64, 64, 8, 5, 32, 32>(stream, {{0, 0}, {3, 7}});
+    verifyNDVecSubview<uint16_t, 15, 16, 256, 4, 136, 8, 160>(stream, {{2, 0}, {2, 5}});
+    verifyNDVecSubview<uint8_t, 16, 16, 64, 8, 32, 16, 32>(stream, {{4, 0}});
+    aclrtDestroyStream(stream);
+}
+
+TEST_F(TInsertTest, case_nd_vec_dynamic_and_zero)
+{
+    aclrtStream stream;
+    aclrtCreateStream(&stream);
+    verifyNDVecDynamic<1, 16, 16, 16, 16>(
+        stream, {{8, 8, 0, 0},
+                 {8, 5, 0, 0},
+                 {8, 5, 4, 8},
+                 {8, 5, 8, 11},
+                 {1, 1, 0, 0},
+                 {1, 1, 15, 15},
+                 {0, 8, 0, 0},
+                 {8, 0, 0, 0},
+                 {0, 0, 0, 0},
+                 {8, 0, 3, 5}});
+    verifyNDVecDynamic<2, 32, 16, 16, 16>(stream, {{8, 8, 0, 0}, {8, 5, 4, 8}, {8, 5, 8, 11}, {8, 0, 0, 0}});
+    verifyNDVecDynamic<3, 16, 32, 16, 16>(
+        stream, {{8, 5, 0, 0}, {8, 5, 4, 8}, {8, 5, 8, 11}, {1, 5, 15, 11}, {0, 5, 0, 0}});
+    aclrtDestroyStream(stream);
+}
 
 int main(int argc, char** argv)
 {

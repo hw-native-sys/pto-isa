@@ -144,24 +144,34 @@ PTO_INTERNAL void TInsertVecToVecNDDispatch(DstTileData& dst, SrcTileData& src, 
             idxCol, DstTileData::Cols);
         TInsertVecToVecNDScalar<T, DstTileData, SrcTileData>(dst.data(), src.data(), idxRow, idxCol);
     } else {
+        uint16_t validRow = static_cast<uint16_t>(src.GetValidRow());
+        uint16_t validCol = static_cast<uint16_t>(src.GetValidCol());
+        if constexpr (SrcTileData::ValidCol == DYNAMIC) {
+            PTO_ASSERT(
+                (static_cast<uint32_t>(validCol) * sizeof(T)) % sizeof(uint16_t) == 0,
+                "TINSERT ND Vec->Vec : SrcTile validCol bytes must be at least 2-byte aligned. validCol=%u.", validCol);
+        }
         PTO_ASSERT(
             idxCol * sizeof(T) % BLOCK_BYTE_SIZE == 0,
             "TINSERT ND Vec->Vec : indexCol bytes must be 32-byte aligned (A3 limitation). indexCol=%u, "
             "alignment=%lu.",
             idxCol, static_cast<unsigned long>(BLOCK_BYTE_SIZE));
         PTO_ASSERT(
-            idxRow + SrcTileData::ValidRow <= DstTileData::Rows,
+            idxRow + validRow <= DstTileData::Rows,
             "TINSERT ND Vec->Vec : indexRow + srcValidRow exceeds destination rows! indexRow=%u, srcValidRow=%u, "
             "dstRows=%u.",
-            idxRow, SrcTileData::ValidRow, DstTileData::Rows);
+            idxRow, validRow, DstTileData::Rows);
         PTO_ASSERT(
-            idxCol + SrcTileData::ValidCol <= DstTileData::Cols,
+            idxCol + validCol <= DstTileData::Cols,
             "TINSERT ND Vec->Vec : indexCol + srcValidCol exceeds destination cols! indexCol=%u, srcValidCol=%u, "
             "dstCols=%u.",
-            idxCol, SrcTileData::ValidCol, DstTileData::Cols);
-        uint16_t validRow = static_cast<uint16_t>(src.GetValidRow());
-        uint16_t validCol = static_cast<uint16_t>(src.GetValidCol());
-        if constexpr ((SrcTileData::ValidCol * sizeof(T)) % BLOCK_BYTE_SIZE == 0) {
+            idxCol, validCol, DstTileData::Cols);
+        if constexpr (SrcTileData::ValidRow == DYNAMIC || SrcTileData::ValidCol == DYNAMIC) {
+            if (validRow == 0 || validCol == 0) {
+                return;
+            }
+        }
+        if constexpr (SrcTileData::ValidCol > 0 && (SrcTileData::ValidCol * sizeof(T)) % BLOCK_BYTE_SIZE == 0) {
             TInsertVecToVecNDAligned<T, DstTileData, SrcTileData>(
                 dst.data(), src.data(), validRow, validCol, idxRow, idxCol);
         } else {
@@ -176,7 +186,9 @@ PTO_INTERNAL void TINSERT_IMPL(DstTileData& dst, SrcTileData& src, uint16_t inde
 {
     if constexpr (DstTileData::Loc == TileType::Vec && SrcTileData::Loc == TileType::Vec) {
         CheckTInsertVecToVecCommon<DstTileData, SrcTileData>();
-        if constexpr (DstTileData::isRowMajor && SrcTileData::isRowMajor) {
+        if constexpr (
+            DstTileData::isRowMajor && SrcTileData::isRowMajor && DstTileData::SFractal == SLayout::NoneBox &&
+            SrcTileData::SFractal == SLayout::NoneBox) {
             TInsertVecToVecNDDispatch<DstTileData, SrcTileData>(dst, src, indexRow, indexCol);
         } else if constexpr (
             !DstTileData::isRowMajor && !SrcTileData::isRowMajor && DstTileData::SFractal == SLayout::RowMajor &&
@@ -184,11 +196,8 @@ PTO_INTERNAL void TINSERT_IMPL(DstTileData& dst, SrcTileData& src, uint16_t inde
             TInsertVecToVecNZDispatch<DstTileData, SrcTileData>(dst, src, indexRow, indexCol);
         } else {
             static_assert(
-                DstTileData::isRowMajor == SrcTileData::isRowMajor,
+                !std::is_same_v<DstTileData, DstTileData>,
                 "TINSERT Vec->Vec : Source and destination layout must match (both ND or both NZ).");
-            static_assert(
-                DstTileData::SFractal == SrcTileData::SFractal,
-                "TINSERT Vec->Vec : Source and destination SFractal must match.");
         }
     } else {
         CheckTMovAccToMat<DstTileData, SrcTileData, typename DstTileData::DType, typename SrcTileData::DType, true>();

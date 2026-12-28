@@ -30,27 +30,53 @@ __tf__ AICORE void TInsertVecToVecNDUnaligned(
     constexpr uint32_t dstRowStride = DstTileData::RowStride;
     constexpr uint32_t srcRowStride = SrcTileData::RowStride;
     constexpr uint32_t elementsPerRepeat = CCE_VL / sizeof(T);
-    constexpr uint32_t kValidCol = SrcTileData::ValidCol;
-    constexpr uint16_t kFullRepeats = static_cast<uint16_t>(kValidCol / elementsPerRepeat);
-    constexpr uint32_t kRemainder = kValidCol % elementsPerRepeat;
 
-    __VEC_SCOPE__
-    {
-        RegTensor<T> vreg;
-        UnalignReg ureg;
+    if constexpr (SrcTileData::ValidCol > 0) {
+        constexpr uint32_t kValidCol = static_cast<uint32_t>(SrcTileData::ValidCol);
+        constexpr uint16_t kFullRepeats = static_cast<uint16_t>(kValidCol / elementsPerRepeat);
+        constexpr uint32_t kRemainder = kValidCol % elementsPerRepeat;
 
-        for (uint16_t i = 0; i < validRow; ++i) {
-            uint32_t srcRowOff = static_cast<uint32_t>(i) * srcRowStride;
-            __ubuf__ T* pdst = dstAddr + (indexRow + static_cast<uint32_t>(i)) * dstRowStride + indexCol;
-            for (uint16_t j = 0; j < kFullRepeats; ++j) {
-                vlds(vreg, srcAddr, srcRowOff + static_cast<uint32_t>(j) * elementsPerRepeat, NORM);
-                vstus(ureg, elementsPerRepeat, vreg, pdst, POST_UPDATE);
+        __VEC_SCOPE__
+        {
+            RegTensor<T> vreg;
+            UnalignReg ureg;
+
+            for (uint16_t i = 0; i < validRow; ++i) {
+                uint32_t srcRowOff = static_cast<uint32_t>(i) * srcRowStride;
+                __ubuf__ T* pdst = dstAddr + (indexRow + static_cast<uint32_t>(i)) * dstRowStride + indexCol;
+                for (uint16_t j = 0; j < kFullRepeats; ++j) {
+                    vlds(vreg, srcAddr, srcRowOff + static_cast<uint32_t>(j) * elementsPerRepeat, NORM);
+                    vstus(ureg, elementsPerRepeat, vreg, pdst, POST_UPDATE);
+                }
+                if constexpr (kRemainder > 0) {
+                    vlds(vreg, srcAddr, srcRowOff + static_cast<uint32_t>(kFullRepeats) * elementsPerRepeat, NORM);
+                    vstus(ureg, kRemainder, vreg, pdst, POST_UPDATE);
+                }
+                vstas(ureg, pdst, 0, POST_UPDATE);
             }
-            if constexpr (kRemainder > 0) {
-                vlds(vreg, srcAddr, srcRowOff + static_cast<uint32_t>(kFullRepeats) * elementsPerRepeat, NORM);
-                vstus(ureg, kRemainder, vreg, pdst, POST_UPDATE);
+        }
+    } else {
+        uint16_t fullRepeats = static_cast<uint16_t>(validCol / elementsPerRepeat);
+        uint32_t remainder = validCol % elementsPerRepeat;
+
+        __VEC_SCOPE__
+        {
+            RegTensor<T> vreg;
+            UnalignReg ureg;
+
+            for (uint16_t i = 0; i < validRow; ++i) {
+                uint32_t srcRowOff = static_cast<uint32_t>(i) * srcRowStride;
+                __ubuf__ T* pdst = dstAddr + (indexRow + static_cast<uint32_t>(i)) * dstRowStride + indexCol;
+                for (uint16_t j = 0; j < fullRepeats; ++j) {
+                    vlds(vreg, srcAddr, srcRowOff + static_cast<uint32_t>(j) * elementsPerRepeat, NORM);
+                    vstus(ureg, elementsPerRepeat, vreg, pdst, POST_UPDATE);
+                }
+                if (remainder > 0) {
+                    vlds(vreg, srcAddr, srcRowOff + static_cast<uint32_t>(fullRepeats) * elementsPerRepeat, NORM);
+                    vstus(ureg, remainder, vreg, pdst, POST_UPDATE);
+                }
+                vstas(ureg, pdst, 0, POST_UPDATE);
             }
-            vstas(ureg, pdst, 0, POST_UPDATE);
         }
     }
 }
@@ -209,16 +235,30 @@ PTO_INTERNAL void TInsertVecToVecNDDispatch(DstTileData& dst, SrcTileData& src, 
         PTO_ASSERT(idxCol < DstTileData::Cols, "TINSERT ND Vec->Vec : indexCol exceeds dstCols!");
         TInsertVecToVecNDScalar<T, DstTileData, SrcTileData>(dst.data(), src.data(), idxRow, idxCol);
     } else {
-        PTO_ASSERT(
-            idxRow + SrcTileData::ValidRow <= DstTileData::Rows,
-            "TINSERT ND Vec->Vec : indexRow + srcValidRow exceeds destination rows!");
-        PTO_ASSERT(
-            idxCol + SrcTileData::ValidCol <= DstTileData::Cols,
-            "TINSERT ND Vec->Vec : indexCol + srcValidCol exceeds destination cols!");
         uint16_t validRow = static_cast<uint16_t>(src.GetValidRow());
         uint16_t validCol = static_cast<uint16_t>(src.GetValidCol());
-        if constexpr ((SrcTileData::ValidCol * sizeof(T)) % BLOCK_BYTE_SIZE == 0) {
+        PTO_ASSERT(
+            idxRow + validRow <= DstTileData::Rows,
+            "TINSERT ND Vec->Vec : indexRow + srcValidRow exceeds destination rows!");
+        PTO_ASSERT(
+            idxCol + validCol <= DstTileData::Cols,
+            "TINSERT ND Vec->Vec : indexCol + srcValidCol exceeds destination cols!");
+        if constexpr (SrcTileData::ValidRow == DYNAMIC || SrcTileData::ValidCol == DYNAMIC) {
+            if (validRow == 0 || validCol == 0) {
+                return;
+            }
+        }
+        if constexpr (SrcTileData::ValidCol > 0 && (SrcTileData::ValidCol * sizeof(T)) % BLOCK_BYTE_SIZE == 0) {
             if (idxCol * sizeof(T) % BLOCK_BYTE_SIZE == 0) {
+                TInsertVecToVecNDAligned<T, DstTileData, SrcTileData>(
+                    dst.data(), src.data(), validRow, validCol, idxRow, idxCol);
+            } else {
+                TInsertVecToVecNDUnaligned<T, DstTileData, SrcTileData>(
+                    dst.data(), src.data(), validRow, validCol, idxRow, idxCol);
+            }
+        } else if constexpr (SrcTileData::ValidCol == DYNAMIC) {
+            if (idxCol * sizeof(T) % BLOCK_BYTE_SIZE == 0 &&
+                static_cast<uint32_t>(validCol) * sizeof(T) % BLOCK_BYTE_SIZE == 0) {
                 TInsertVecToVecNDAligned<T, DstTileData, SrcTileData>(
                     dst.data(), src.data(), validRow, validCol, idxRow, idxCol);
             } else {
