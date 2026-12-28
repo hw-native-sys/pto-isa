@@ -264,6 +264,8 @@ PTO_INTERNAL void GetLogFExtStepOne(
     vabs(absReg, baseReg, mask);
     vcmps_lt(cmpMask, absReg, LOG2_LOWEST_VALUE, mask);
     vmuls(tmpAReg, absReg, LOG2_LOWEST_VALUE_MULS, mask);
+    // Apply the factor of 2^23 before extracting the exponent and mantissa.
+    vsel(absReg, tmpAReg, absReg, cmpMask);
     vsel(logHighReg, params.fractionReg, params.zeroReg, cmpMask);
 
     tmpFloatReg = params.subReg;
@@ -326,9 +328,18 @@ PTO_INTERNAL void GetExpCore(
     vneg(tmPLOReg, tmPHIReg, mask);
     vmula(tmPLOReg, logHighReg, expReg, mask);
     vmula(tmPLOReg, logLowReg, expReg, mask);
-    vexp(tmpRReg, tmPHIReg, mask, MODE_ZEROING);
-    vmula(tmpRReg, tmPLOReg, tmpRReg, mask);
     MaskReg cmpMask1, cmpMask2;
+    // For tiny results vexp can flush to zero. Split exp(hi) into two normal
+    // factors and apply the low-part correction before the final multiply.
+    constexpr float splitThreshold = -87.0f;
+    vcmps_lt(cmpMask1, tmPHIReg, splitThreshold, mask);
+    vmuls(tmpFloatReg, tmPHIReg, 0.5f, cmpMask1, MODE_ZEROING);
+    vsel(tmpFloatReg, tmpFloatReg, tmPHIReg, cmpMask1);
+    vexp(tmpFloatReg2, tmpFloatReg, mask, MODE_ZEROING);
+    tmpRReg = tmpFloatReg2;
+    vmula(tmpRReg, tmPLOReg, tmpFloatReg2, mask);
+    vmul(tmpFloatReg, tmpRReg, tmpFloatReg2, cmpMask1, MODE_ZEROING);
+    vsel(tmpRReg, tmpFloatReg, tmpRReg, cmpMask1);
     vcmps_ge(cmpMask1, tmPHIReg, 0.0f, mask);
     vdup((RegTensor<int32_t>&)tmpFloatReg, INF, cmpMask1, MODE_ZEROING);
     vcmps_ge(cmpMask2, tmPHIReg, EXP_MIN_F, mask);

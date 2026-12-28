@@ -15,19 +15,24 @@ import numpy as np
 
 np.random.seed(19)
 
+
 def gen_golden_data(param):
     dtype = param.dtype
     row, col = param.row, param.col
     valid_row, valid_col = param.valid_row, param.valid_col
 
     if dtype in (np.int8, np.uint8, np.int16, np.uint16, np.int32, np.uint32):
-        dtype_info = np.iinfo(dtype)
         base_arr = np.random.randint(1, 10, size=[row, col]).astype(dtype)
         exp_arr = np.random.randint(0, 5, size=1).astype(dtype)
     else:
-        dtype_info = np.finfo(dtype)
         base_arr = np.random.uniform(0.1, 5.0, size=[row, col]).astype(dtype)
         exp_arr = np.random.uniform(0, 3.0, size=1).astype(dtype)
+
+    if param.name == "TPOWSTest.case_float_hp_subnormal":
+        # Exercise subnormal bases and their normal neighbours with finite outputs.
+        boundary = np.array([1, 2, 3, 0x400000, 0x7FFFFE, 0x7FFFFF, 0x800000, 0x800001], dtype=np.uint32)
+        base_arr[:8, :8] = boundary.view(np.float32)
+        exp_arr[0] = -0.5
 
     golden = np.zeros((row, col), dtype=dtype)
     golden[0:valid_row, 0:valid_col] = np.power(base_arr[0:valid_row, 0:valid_col], exp_arr[0])
@@ -65,6 +70,7 @@ if __name__ == "__main__":
         TPOWSParams("TPOWSTest.case6", np.uint32, 64, 64, 63, 63),
         TPOWSParams("TPOWSTest.case7", np.uint8, 64, 64, 63, 63),
         TPOWSParams("TPOWSTest.case8", np.float32, 64, 64, 63, 63),
+        TPOWSParams("TPOWSTest.case_float_hp_subnormal", np.float32, 64, 64, 63, 63),
         TPOWSParams("TPOWSTest.case9", np.float16, 64, 64, 63, 63),
         TPOWSParams("TPOWSTest.case10", np.float32, 16, 256, 15, 231),
         TPOWSParams("TPOWSTest.case11", np.float16, 16, 512, 16, 400),
