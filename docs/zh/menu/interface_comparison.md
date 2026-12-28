@@ -163,7 +163,7 @@ C++ 的重载族在 IR 侧常用可选操作数表达：
 
 ## 6. 结果传递与同步
 
-- C++ 接口统一返回 `RecordEvent`，结果写入出参 `dst`；通过 `WaitEvents&&...`
+- C++ 接口统一返回 `RecordEvent`，结果写入出参 `dst`；通过 `WaitEvents&...`
   可变尾参建立与先前操作的依赖关系。
 - IR 计算与搬运类操作均为 DPS，无 SSA 返回值；产生句柄或做查询的操作返回
   SSA 值（如 `pto.alloc_tile`、`pto.load`、`pto.tpop_from_*`、`pto.get_block_idx`）。

@@ -24,8 +24,8 @@
 
 - Acc → Mat插入（含可选的relu、标量量化或向量量化）
 - Acc → Vec插入（含可选的 `AccToVecMode`、relu、标量量化或向量量化） *(Ascend 950PR/Ascend 950DT)*
-- Vec → Mat插入（ND和NZ布局） *(Ascend 950PR/Ascend 950DT)*
-- Vec → Vec插入（ND和NZ布局） *(Ascend 950PR/Ascend 950DT)*
+- Vec → Mat插入（ND、NZ和ZN布局） *(Ascend 950PR/Ascend 950DT)*
+- Vec → Vec插入（ND和NZ布局）
 - NZ split 插入（`SPLIT2`、`SPLIT4`），CPU 模拟器也提供此接口
 
 ## 数学语义
@@ -99,8 +99,8 @@ PTO_INST RecordEvent TINSERT(DstTileData &dst, SrcTileData &src,
                              uint16_t indexRow, uint16_t indexCol,
                              WaitEvents &... events);
 
-#if defined(PTO_NPU_ARCH_A5) || defined(PTO_NPU_ARCH_KIRIN9030) || defined(PTO_NPU_ARCH_KIRINX90) || \
-    defined(PTO_NPU_ARCH_KIRIN9050) || defined(__CPU_SIM)
+#if defined(PTO_NPU_ARCH_A5) || defined(PTO_NPU_ARCH_A6) || defined(PTO_NPU_ARCH_KIRIN9030) || \
+    defined(PTO_NPU_ARCH_KIRINX90) || defined(PTO_NPU_ARCH_KIRIN9050) || defined(__CPU_SIM)
 template <TInsertMode mode, typename DstTileData, typename SrcTileData,
           typename... WaitEvents>
 PTO_INST RecordEvent TINSERT(DstTileData &dst, SrcTileData &src,
@@ -169,24 +169,34 @@ Ascend 950PR/Ascend 950DT 和 CPU 模拟器），适用范围与配对规则见�
 - `mode` 取值为 `AccToVecMode::{SingleModeVec0, SingleModeVec1, DualModeSplitM, DualModeSplitN}`。
   向量量化 `fp + mode` 重载仅在存在对应后端实现的目标上暴露
   （A5、kirin9030、kirinX90 和 CPU 模拟器）。
-- 运行时边界：`indexRow + src.ValidRow <= dst.Rows` 且 `indexCol + src.ValidCol <= dst.Cols`。
+- 运行时边界：`indexRow + src.ValidRow <= dst.Rows` 且 `indexCol + src.ValidCol <= dst.Cols`（在包含边界检查的路径中通过 `PTO_ASSERT` 检查，仅在定义 `_DEBUG` 时生效；A2/A3 Acc → Mat 检查物理维度 `SrcTileData::Rows`/`Cols`）。
 
 ### Atlas A2/A3 训练系列产品/Atlas A2/A3 推理系列产品实现检查
 
-- 支持的tile类型对：仅 `TileType::Acc → TileType::Mat`。
-- 源布局必须为 `(BFractal: ColMajor, SFractal: RowMajor)`。
-- 目标布局必须为 `(BFractal: ColMajor, SFractal: RowMajor)`，且 `SFractalSize == 512`。
-- `Dst.Cols * sizeof(DstDType)` 必须是 `32` 字节的倍数且非零。
-- **普通 / relu**（非量化）支持的dtype对：
-    - `float` Acc → `half`、`bfloat16_t`
-- **标量量化** 支持的dtype对：
-    - `float` Acc → `int8_t`
-    - `int32_t` Acc → `int8_t`、`uint8_t`、`half`、`int16_t`
-- **向量量化**（`TINSERT` 含 `FpTileData`；历史 `TINSERT_FP` 别名）支持的dtype对：
-    - `float` Acc → `int8_t`
-    - `int32_t` Acc → `int8_t`、`uint8_t`、`half`、`int16_t`
-- 规范向量量化重载要求提供 `FpTileData` Scaling 操作数（`TileType::Scaling`）；
-  `TINSERT_FP(...)` 保持历史源码兼容，并由所选后端实现继续检查合法性。
+- 支持的tile类型对：`TileType::Acc → TileType::Mat` 和 `TileType::Vec → TileType::Vec`。
+
+- **Acc → Mat**（`TileType::Acc → TileType::Mat`）：
+    - 源布局必须为 `(BFractal: ColMajor, SFractal: RowMajor)`。
+    - 目标布局必须为 `(BFractal: ColMajor, SFractal: RowMajor)`，且 `SFractalSize == 512`。
+    - `Dst.Cols * sizeof(DstDType)` 必须是 `32` 字节的倍数且非零。
+    - 运行时 `PTO_ASSERT` 检查物理边界 `indexRow + SrcTileData::Rows <= DstTileData::Rows` 与 `indexCol + SrcTileData::Cols <= DstTileData::Cols`。
+    - **普通 / relu**（非量化）支持的dtype对：
+        - `float` Acc → `half`、`bfloat16_t`
+    - **标量量化** 支持的dtype对：
+        - `float` Acc → `int8_t`
+        - `int32_t` Acc → `int8_t`、`uint8_t`、`half`、`int16_t`
+    - **向量量化**（`TINSERT` 含 `FpTileData`；历史 `TINSERT_FP` 别名）支持的dtype对：
+        - `float` Acc → `int8_t`
+        - `int32_t` Acc → `int8_t`、`uint8_t`、`half`、`int16_t`
+    - 规范向量量化重载要求提供 `FpTileData` Scaling 操作数（`TileType::Scaling`）；
+      `TINSERT_FP(...)` 保持历史源码兼容，并由所选后端实现继续检查合法性。
+
+- **Vec → Vec**（`TileType::Vec → TileType::Vec`，仅普通重载）：
+    - `DstTileData::DType` 必须等于 `SrcTileData::DType`；支持的元素类型：`int8_t`、`uint8_t`、`int16_t`、`uint16_t`、`half`、`bfloat16_t`、`float`、`int32_t`、`uint32_t`。
+    - 源和目标布局必须匹配：同为 ND（`isRowMajor, SFractal: NoneBox`）或同为 NZ（`!isRowMajor, SFractal: RowMajor`）。
+    - 编译期边界以静态 `ValidRow`/`ValidCol`（`> 0` 时）或物理 `Rows`/`Cols`（`DYNAMIC` 时）与 `DstTileData::Rows`/`Cols` 比较，支持从物理尺寸更大的源 Tile 插入合法静态子视图；动态有效行或列数为 0 时在边界检查后直接返回。
+    - ND路径：源和目标的 `RowStride * sizeof(T)` 须 32 字节对齐；非 `1×1` 传输要求 `validCol * sizeof(T)` 按 2 字节对齐且 `indexCol * sizeof(T)` 按 32 字节对齐。按条件分发至 32 字节对齐的 `copy_ubuf_to_ubuf`、`copy_ubuf_to_ubuf` 加 16 位 `vcopy` 尾块处理，或 `1×1` 标量拷贝。
+    - NZ路径：非 `1×1` 传输要求 `Rows`/`indexRow` 按 16 对齐、`Cols`/`indexCol` 按 `c0` 对齐且 `validCol * sizeof(T)` 按 2 字节对齐；静态 `1×1` 走标量拷贝。
 
 ### Ascend 950PR/Ascend 950DT实现检查
 
@@ -199,7 +209,7 @@ Ascend 950PR/Ascend 950DT 和 CPU 模拟器），适用范围与配对规则见�
         - `float` Acc → `half`、`bfloat16_t`、`float`
         - `int32_t` Acc → `int32_t`
     - **标量量化** 目标类型：
-        - `float` Acc → `int8_t`、`uint8_t`、`hifloat8_t`、`half`、`bfloat16_t`、`float8_e4m3_t`
+        - `float` Acc → `int8_t`、`uint8_t`、`hifloat8_t`、`half`、`bfloat16_t`、`float8_e4m3_t`、`float`
         - `int32_t` Acc → `int8_t`、`uint8_t`、`half`、`bfloat16_t`
     - **向量量化**（`TINSERT` 含 `FpTileData`；历史 `TINSERT_FP` 别名）目标类型：与标量量化相同。
 
@@ -209,35 +219,39 @@ Ascend 950PR/Ascend 950DT 和 CPU 模拟器），适用范围与配对规则见�
         - `float` Acc → `half`、`bfloat16_t`、`float`
         - `int32_t` Acc → `int32_t`
     - **标量量化** 目标类型：
-        - `float` Acc → `int8_t`、`uint8_t`、`hifloat8_t`、`half`、`bfloat16_t`、`float8_e4m3_t`
+        - `float` Acc → `int8_t`、`uint8_t`、`hifloat8_t`、`half`、`bfloat16_t`、`float8_e4m3_t`、`float`
         - `int32_t` Acc → `int8_t`、`uint8_t`、`half`、`bfloat16_t`
     - **向量量化**（`TINSERT` 含 `FpTileData`；历史 `TINSERT_FP` 别名）目标类型：与标量量化相同。
     - 目标布局必须为以下之一：NZ-to-NZ（`!isRowMajor, SFractal: RowMajor`）、NZ-to-ND（`isRowMajor, SFractal: NoneBox`）或NZ-to-DN（`!isRowMajor, SFractal: NoneBox`）。
     - `AccToVecMode` 选择 `SingleModeVec0`、`SingleModeVec1`、`DualModeSplitM` 或 `DualModeSplitN`。
-    - 双目标模式（`DualModeSplitM`、`DualModeSplitN`）要求 `QuantMode_t::NoQuant` 且不支持NZ-to-DN路径。
+    - 双目标模式（`DualModeSplitM`、`DualModeSplitN`）要求 `QuantMode_t::NoQuant` 且 `ReluPreMode::NoRelu`，不支持 NZ-to-DN 路径，并在 A6/A6R2 上编译期拒绝。
     - 对于32位目标类型（`float`/`int32_t`），使用 `DualModeSplitN` 时切分前的 `ValidCol` 必须是 `32` 的整数倍。
-    - 目标stride必须非零且 `dstStride * sizeof(dstType)` 必须是 `32` 字节的倍数。
+    - `Acc → ConvTile`（`TileType::Vec`、5D `NCHW`/`NCDHW`、`CompactMode::Null`、`SingleModeVec0`/`SingleModeVec1`）走 NZ-to-DN 路径，并检查 `dstStride` 非零且 `dstStride * sizeof(dstType)` 为 `32` 字节的倍数。
 
 - **Vec → Vec**（`TileType::Vec → TileType::Vec`）：
     - `DstTileData::DType` 必须等于 `SrcTileData::DType`。
     - 支持的元素类型：`half`、`bfloat16_t`、`float`、`int32_t`、`int8_t`、`hifloat8_t`、`float8_e4m3_t`、`float8_e5m2_t`、`float8_e8m0_t`、`float4_e2m1x2_t`、`float4_e1m2x2_t`。
-    - 源和目标布局必须匹配（均ND或均NZ）。
-    - ND路径：源有效区域必须在目标边界内。分发选择 `copy_ubuf_to_ubuf`（对齐）、`vlds`/`vsts`（stride对齐、未对齐validCol）、`vlds`/`vstus`（未对齐stride或indexCol）或标量拷贝（1×1元素）。
-    - NZ路径：源列数不得超目标列数。使用 `ComputeNZBlockParams` 进行分形块 `copy_ubuf_to_ubuf`。
+    - 源和目标布局必须匹配：同为 ND（`isRowMajor, SFractal: NoneBox`）或同为 NZ（`!isRowMajor, SFractal: RowMajor`）。
+    - 编译期边界以静态 `ValidRow`/`ValidCol`（`> 0` 时）或物理 `Rows`/`Cols`（`DYNAMIC` 时）与 `DstTileData::Rows`/`Cols` 比较（ND 检查行列，NZ 检查列），支持从物理尺寸更大的源 Tile 插入合法静态子视图并保留父 Tile 的 `RowStride`；动态有效行或列数为 0 时在边界检查后直接返回。
+    - ND路径：分发选择 `copy_ubuf_to_ubuf`（stride、`indexCol` 与 `validCol` 均 32 字节对齐）、`vlds`/`vsts`（stride 与 `indexCol` 32 字节对齐、未对齐 `validCol`）、`vlds`/`vstus`/`vstas`（`srcRowStride` 32 字节对齐、未对齐 `dstRowStride` 或 `indexCol`）、`vldas`/`vldus`/`vstus`/`vstas`（未对齐 `srcRowStride`）或标量拷贝（非 FP4 的 `1×1` 元素）。接近 UB 末尾的向量尾块加载会回退至有界 `vgatherb` 以避免 UB 越界。
+    - ND FP4（`float4_e2m1x2_t`、`float4_e1m2x2_t`）：按逻辑元素计数（每字节 2 个元素）；`SrcRowStride`、`DstRowStride`、`validCol` 与 `indexCol` 须按 64 元素（32 字节）对齐；仅走 DMA 路径（不进入 `1×1` 标量路径）。
+    - NZ路径：使用 `ComputeNZBlockParams`（FP4 使用 `CeilDivision(validCol, 2)` 和 `indexCol / 2`）进行分形块 `copy_ubuf_to_ubuf`。
 
 - **Vec → Mat**（`TileType::Vec → TileType::Mat`，UB → L1）：
     - `DstTileData::DType` 必须等于 `SrcTileData::DType`。
     - 支持的元素类型：`half`、`bfloat16_t`、`float`、`int32_t`、`int8_t`、`hifloat8_t`、`float8_e4m3_t`、`float8_e5m2_t`、`float8_e8m0_t`、`float4_e2m1x2_t`、`float4_e1m2x2_t`。
-    - ND路径：源必须为 `isRowMajor`；使用 `copy_ubuf_to_cbuf`。每行数据字节数必须与 `BLOCK_BYTE_SIZE`（32字节）对齐。
-    - NZ路径：源必须为 `(!isRowMajor, SFractal: RowMajor)`；使用 `ComputeNZBlockParams` 进行分形块 `copy_ubuf_to_cbuf`。
+    - DN 源布局（`!isRowMajor, SFractal: NoneBox`）在编译期拒绝。
+    - ND路径：源必须为 `isRowMajor`（且 `SFractal != ColMajor`）；使用 `copy_ubuf_to_cbuf`。按行 burst 要求每行至少 `BLOCK_BYTE_SIZE`（32 字节；精确行步长需 32 字节对齐，更窄行回退为单次 `CeilDivision(totalBytes, 32)` burst）。
+    - NZ路径：源必须为 `(!isRowMajor, SFractal: RowMajor)`；使用 `ComputeNZBlockParams` 进行分形块 `copy_ubuf_to_cbuf`。对于 `float4_e2m1x2_t`、`float4_e1m2x2_t`，字节寻址使用 `CeilDivision(validCol, 2)` 和 `indexCol / 2`。
+    - ZN路径：源和目标都必须为 `(isRowMajor, SFractal: ColMajor)`；使用 `ComputeZNBlockParams` 进行分形块 `copy_ubuf_to_cbuf`。ZN 是 NZ 的转置对偶：行是分形维度，列是自由维度。`indexRow` 和 `validRow` 必须按分形行宽（`BLOCK_BYTE_SIZE / sizeof(T)`）对齐；`indexCol` 和 `validCol` 不受此对齐要求限制。对于 `float4_e2m1x2_t`、`float4_e1m2x2_t`，`validRow` 和 `indexRow` 在字节寻址时减半。
 
 - **NZ Split**（`TInsertMode::SPLIT2` / `TInsertMode::SPLIT4`，以下为 A5 行为，CPU 也模拟此搬运方式）：
     - 目标必须为 `TileType::Mat`；源必须为 `TileType::Vec`。
     - `DstTileData::DType` 必须等于 `SrcTileData::DType`。
     - 源必须为NZ格式：`(!isRowMajor, SFractal: RowMajor)`。
     - 支持的元素类型：`half`、`bfloat16_t`、`float`、`int32_t`、`int8_t`、`hifloat8_t`、`float8_e4m3_t`、`float8_e5m2_t`、`float8_e8m0_t`、`float4_e2m1x2_t`、`float4_e1m2x2_t`。
-    - `validRow` 对齐到 `FRACTAL_NZ_ROW`（16）用于burst计算。
-    - 将 `copy_ubuf_to_cbuf` 的总burst拆分为2或4个子传输，前 `SplitCount - 1` 段各处理 `totalBurstNum / SplitCount` 个列块，最后一段处理剩余列块。
+    - `validRow` 对齐到 `FRACTAL_NZ_ROW`（16）用于burst计算；动态有效行或列数为 0 时直接返回。
+    - 将 `copy_ubuf_to_cbuf` 的总burst拆分为2或4个子传输，前 `SplitCount - 1` 段各处理 `totalBurstNum / SplitCount` 个列块（当 `totalBurstNum < SplitCount` 时跳过零块分段），最后一段处理剩余列块。
     - 实际复制覆盖完整的 32 字节列块和 `ceil16(validRow)` 行，包含逻辑有效窗口之外的行尾、列尾。
       源和目标都必须为这些补齐区域提供存储空间。
     - 源列块的行步长：`CompactMode::Null` 取 `SrcTileData::Rows`，`RowPlusOne` 取

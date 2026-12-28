@@ -164,6 +164,12 @@ correctness testing and does not model a specific on-chip address.
 
 ## Supported behavior and backend differences
 
+- CPU_SIM implements both the single-destination and two-destination ND-to-2×NZ `TEXTRACT` overloads
+  (`TEXTRACT_ND2XNZ_IMPL`). The two-destination form enforces the ND source / NZ destination layout contract,
+  matching dtypes, `c0`-aligned destination columns, 32-byte-aligned source row stride, and `PTO_CPU_ASSERT`
+  window bounds, copying each valid window element-wise (including `CompactMode::RowPlusOne` panel pitches)
+  without NPU dtype restrictions or A2A3 `CompactMode::RowPlusOne` rejection. See
+  [TEXTRACT](../isa/TEXTRACT.md) for the backend constraints.
 - `TINSERT` in `SPLIT2`/`SPLIT4` mode models A5 Vec-to-Mat transfers with complete column blocks,
   aligned row tails, and Compact block pitches. Source and destination storage must cover the physical
   transfer beyond the valid window. See [TINSERT](../isa/TINSERT.md#constraints) for type and layout constraints.

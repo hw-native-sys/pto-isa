@@ -33,12 +33,18 @@ $$ \mathrm{dst}_{r_0 + i,\; c_0 + j} = \mathrm{src}_{i,j} $$
 Declared in `include/pto/common/pto_instr.hpp` and `include/pto/common/constants.hpp`:
 
 ```cpp
-template <typename TileData, typename GlobalData, AtomicType atomicType = AtomicType::AtomicNone,
-          typename... WaitEvents>
+template <typename TileData, typename GlobalData, typename... WaitEvents>
+PTO_INST RecordEvent TSTORE(GlobalData& dst, TileData& src, WaitEvents&... events);
+
+template <typename TileData, typename GlobalData, AtomicType atomicType, typename... WaitEvents>
 PTO_INST RecordEvent TSTORE(GlobalData& dst, TileData& src, WaitEvents&... events);
 
 template <typename TileData, typename GlobalData, AtomicType atomicType = AtomicType::AtomicNone,
-          typename... WaitEvents>
+          ReluPreMode reluPreMode, typename... WaitEvents>
+PTO_INST RecordEvent TSTORE(GlobalData& dst, TileData& src, WaitEvents&... events);
+
+template <typename TileData, typename GlobalData, AtomicType atomicType = AtomicType::AtomicNone,
+          ReluPreMode reluPreMode = ReluPreMode::NoRelu, typename... WaitEvents>
 PTO_INST RecordEvent TSTORE(GlobalData& dst, TileData& src, uint64_t preQuantScalar, WaitEvents&... events);
 
 template <typename TileData, typename GlobalData, typename FpTileData, AtomicType atomicType = AtomicType::AtomicNone,
@@ -82,7 +88,7 @@ Optional first template `TStoreL2Hint l2Control` (default `NormalFirstVictim`):
 ```cpp
 TSTORE(dst, src);
 TSTORE<TStoreL2Hint::NotAllocClean>(dst, src);
-TSTORE<TStoreL2Hint::NotAllocClean, AtomicType::AtomicAdd>(dst, src);
+TSTORE<TStoreL2Hint::NotAllocClean, TileData, GlobalData, AtomicType::AtomicAdd>(dst, src);
 ```
 
 Put `TStoreL2Hint` first when combining with `AtomicType` / `STPhase` / `ReluPreMode`. Do not insert a defaulted hint before `TileData` on the legacy overload set.

@@ -41,8 +41,16 @@ PTO_INST RecordEvent TEXTRACT(DstTileData &dst, SrcTileData &src, uint16_t index
 template <typename DstTileData, typename SrcTileData, ReluPreMode reluMode, typename... WaitEvents>
 PTO_INST RecordEvent TEXTRACT(DstTileData &dst, SrcTileData &src, uint16_t indexRow, uint16_t indexCol, WaitEvents &... events);
 
+template <typename DstTileData, typename SrcTileData, AccToVecMode mode,
+          ReluPreMode reluMode = ReluPreMode::NoRelu, typename... WaitEvents>
+PTO_INST RecordEvent TEXTRACT(DstTileData &dst, SrcTileData &src, uint16_t indexRow, uint16_t indexCol, WaitEvents &... events);
+
 template <typename DstTileData, typename SrcTileData, ReluPreMode reluMode = ReluPreMode::NoRelu,
           typename... WaitEvents>
+PTO_INST RecordEvent TEXTRACT(DstTileData &dst, SrcTileData &src, uint64_t preQuantScalar, uint16_t indexRow, uint16_t indexCol, WaitEvents &... events);
+
+template <typename DstTileData, typename SrcTileData, AccToVecMode mode,
+          ReluPreMode reluMode = ReluPreMode::NoRelu, typename... WaitEvents>
 PTO_INST RecordEvent TEXTRACT(DstTileData &dst, SrcTileData &src, uint64_t preQuantScalar, uint16_t indexRow, uint16_t indexCol, WaitEvents &... events);
 
 template <typename DstTileData, typename SrcTileData, typename FpTileData, ReluPreMode reluMode = ReluPreMode::NoRelu,
@@ -126,26 +134,33 @@ For Mat-to-Left/Right layout extraction:
 - Source layout must satisfy one of the checked A2A3 extraction layouts:
     - `(SFractal == ColMajor && isRowMajor)`, or
     - `(SFractal == RowMajor && !isRowMajor)`.
-- In GEMV scenarios targeting `TileType::Left`, the checked source layout also allows `(SrcTileData::Rows == 1 && SrcTileData::isRowMajor)`.
+- In GEMV scenarios targeting `TileType::Left`, the checked source layout also allows `(SrcTileData::Rows == 1 && SrcTileData::isRowMajor)` (with 512-byte alignment on `SrcCols`, `DstCols`, and `indexCol`).
 - Destination must be `TileType::Left` or `TileType::Right` with a target-supported fractal configuration.
+- `ConvTile → Right` (`FRACTAL_Z` / `FRACTAL_Z_3D` → ZN) supports `int8_t`, `half`, `bfloat16_t`, `float` with matching source/destination element width (non-transposed).
+
+For `TileType::Acc → TileType::Mat` extraction:
+
+- Source must be NZ (`!isRowMajor, SFractal: RowMajor`); destination must be NZ512 (`!isRowMajor, SFractal: RowMajor, SFractalSize == 512`) with non-zero `DstCols * sizeof(DstDType)` aligned to 32 bytes.
+- **Plain / ReLU** (non-quant): `float` Acc → `half`, `bfloat16_t` only (`float → float` and `int32_t → int32_t` are rejected at compile time).
+- **Scalar-quant / Vector-quant** (`preQuantScalar` / `fp` with `TileType::Scaling`): `float` Acc → `int8_t`; `int32_t` Acc → `int8_t`, `uint8_t`, `half`, `int16_t`. Supports `STPhase`.
 
 ### A5 implementation checks
 
-- Supported element types: `int8_t`, `hifloat8_t`, `float8_e5m2_t`, `float8_e4m3_t`, `half`, `bfloat16_t`, `float`, `float4_e2m1x2_t`, `float4_e1m2x2_t`, `float8_e8m0_t`.
-- Ordinary Acc-to-Mat extraction additionally accepts `int32_t -> int32_t`.
+- Supported element types for `Mat → Left/Right` and `Vec → Mat`: `int8_t`, `uint8_t`, `int16_t`, `uint16_t`, `int32_t`, `uint32_t`, `hifloat8_t`, `float8_e5m2_t`, `float8_e4m3_t`, `half`, `bfloat16_t`, `float`, `float4_e2m1x2_t`, `float4_e1m2x2_t`. `Mat → ScaleLeft/ScaleRight` supports `float8_e8m0_t` only.
 - Source layout must satisfy one of the checked A5 extraction layouts:
     - for `Left` / `Right`: `(SFractal == ColMajor && isRowMajor)` or `(SFractal == RowMajor && !isRowMajor)`
     - for `ScaleLeft`: `(SFractal == RowMajor && isRowMajor)`
     - for `ScaleRight`: `(SFractal == ColMajor && !isRowMajor)`
 - In GEMV scenarios targeting `Left`, the checked source layout also allows `(SrcTileData::Rows == 1 && SrcTileData::isRowMajor)`.
-- Destination supports `TileType::Mat -> TileType::Left/Right/Scale`, `TileType::Acc -> TileType::Mat` (ReLU and quantized forms depend on dtype and layout; see the Acc-to-Mat NZ restrictions below), `TileType::Acc -> TileType::Vec`, and specific `TileType::Vec -> TileType::Mat` extraction paths.
-- The canonical vector-quantized `TEXTRACT(..., fp, ...)` form additionally requires an `FpTileData`
-  scaling operand. `TEXTRACT_FP(...)` remains available as a source-compatible legacy alias and is
-  checked by the selected backend implementation.
-- The vector-quantized Acc-to-Vec form is exposed only on targets with matching backend support
-  (A5, kirin9030, kirinX90, and CPU simulator). It accepts
-  `mode = AccToVecMode::{SingleModeVec0, SingleModeVec1, DualModeSplitM, DualModeSplitN}`.
-- For `TileType::Acc -> TileType::Vec` with a 32-bit destination type (`float`/`int32_t`), when using `DualModeSplitN` the `ValidCol` (before the split) must be a multiple of `32`.
+- Destination supports `TileType::Mat → TileType::Left/Right/ScaleLeft/ScaleRight`, `TileType::Acc → TileType::Mat` (ReLU and quantized forms depend on dtype and layout; see the Acc-to-Mat NZ restrictions below), `TileType::Acc → TileType::Vec` (regular `Tile` and 5D `ConvTile`), and `TileType::Vec → TileType::Mat`.
+- For `TileType::Acc → TileType::Mat` and `TileType::Acc → TileType::Vec`:
+    - **Non-quant**: `float` Acc → `half`, `bfloat16_t`, `float`; `int32_t` Acc → `int32_t`.
+    - **Scalar-quant / Vector-quant**: `float` Acc → `int8_t`, `uint8_t`, `hifloat8_t`, `half`, `bfloat16_t`, `float8_e4m3_t`, `float`; `int32_t` Acc → `int8_t`, `uint8_t`, `half`, `bfloat16_t`.
+    - The canonical vector-quantized `TEXTRACT(..., fp, ...)` form requires an `FpTileData` scaling operand (`TileType::Scaling`); `TEXTRACT_FP(...)` remains available as a source-compatible legacy alias.
+    - `AccToVecMode` selects `SingleModeVec0`, `SingleModeVec1`, `DualModeSplitM`, or `DualModeSplitN`. Dual-destination modes (`DualModeSplitM`, `DualModeSplitN`) require `QuantMode_t::NoQuant` and `ReluPreMode::NoRelu` (so quantized and `float → half/bfloat16_t` cast paths accept single-destination modes only), and do not support DN destinations. On A6/A6R2, `Acc → Vec` supports `SingleModeVec0` only.
+    - The vector-quantized `fp + AccToVecMode` overload is exposed on A5, A6/A6R2, kirin9030, kirinX90, and CPU simulator.
+    - `Acc → ConvTile` (`TileType::Vec`, 5D `NCHW` / `NCDHW`, `CompactMode::Null`) is reached via the `AccToVecMode` overloads (`SingleModeVec0` / `SingleModeVec1`; `SingleModeVec0` only on A6/A6R2) and requires non-zero `dstStride * sizeof(dstType)` aligned to 32 bytes.
+- For `TileType::Vec → TileType::Mat`: supports matching ND → ND and NZ → NZ layouts across the 14 `Mat` element types above; FP4 uses logical element counts (two elements per byte); ND requires 32-byte alignment on `indexCol`, `dstValidCol`, and row gaps; dynamic zero valid extent returns early.
 
 ### ConvTile extraction on A5 and CPU-SIM
 
@@ -395,13 +410,15 @@ In addition to the `Mat/Acc -> ...` paths above, `TEXTRACT` supports a `TileType
 - `DstTileData::DType` must equal `SrcTileData::DType`.
 - A2A3 element types: `int8_t`, `uint8_t`, `int16_t`, `uint16_t`, `int32_t`, `uint32_t`, `half`, `bfloat16_t`, `float`.
 - A5 element types: `int8_t`, `int32_t`, `half`, `bfloat16_t`, `float`, `hifloat8_t`, `float8_e4m3_t`, `float8_e5m2_t`, `float8_e8m0_t`, `float4_e2m1x2_t`, `float4_e1m2x2_t`. A5 does not support `uint8_t`, `int16_t`, `uint16_t`, `uint32_t` or 64-bit integers on this path.
-- A5 ND fp4 counts packed elements (one byte contains two fp4 values); row strides, static valid-column bytes and column-offset bytes must be 32-byte aligned.
-- ND path: source/destination row strides must be 32-byte aligned; `Dst` rows/cols must not exceed `Src`.
+- A5 ND fp4 counts packed elements (one byte contains two fp4 values); row strides, static valid-column bytes and column-offset bytes must be 32-byte aligned. A5 NZ fp4 counts logical elements (`CeilDivision(validCol, 2)`, `indexCol / 2`).
+- ND path: `Dst` rows/cols must not exceed `Src`. A2A3 requires 32-byte-aligned source/destination row strides, 2-byte-aligned non-`1×1` `ValidCol` bytes, and 32-byte-aligned `indexCol` bytes (NZ requires 16-aligned `Rows`/`indexRow`, `c0`-aligned `Cols`/`indexCol`, and 2-byte-aligned non-`1×1` `ValidCol` bytes). On A5 non-fp4 ND, unaligned row strides or `indexCol` fall back to the `vldas`/`vldus`/`vsts` path.
 - A5 ND Vec-to-Vec checks `indexRow + dst.GetValidRow() <= SrcTileData::Rows` and `indexCol + dst.GetValidCol() <= SrcTileData::Cols` first. After those checks, a zero destination valid row or column count returns without reading the source or writing the destination. This applies to aligned and unaligned column offsets; it does not extend dtype support to int64.
 
 ### ND → 2×NZ extraction path
 
 The two-destination `TEXTRACT` overload extracts two independent ND sub-windows from a single ND source and writes each as a separate NZ destination in one call. It is implemented entirely with vector-frontend intrinsics (no MTE copy).
+
+This overload is implemented on A2A3, A5/A6, and CPU_SIM (not implemented on Kirin backends). See [CPU_SIM](../coding/cpu_sim.md) for CPU simulation behavior.
 
 - Source must be a `TileType::Vec` ND tile (`BLayout::RowMajor`, `SLayout::NoneBox`); both destinations must be `TileType::Vec` NZ tiles (`BLayout::ColMajor`, `SLayout::RowMajor`).
 - `DstTileData::DType` must equal `SrcTileData::DType`.
@@ -431,7 +448,7 @@ at 16-bit granularity (its smallest element width; there is no 8-bit
 `vcopy`). 2-/4-byte types and `int8` with an even `validCol` map directly
 through `vcopy`. `int8` with an **odd** `validCol` (odd byte count) uses a
 fully vector widen path — `vconv_s82f16` (int8→half) into a scratch, the
-ND→NZ reshape in `half`, then `vconv_f162s8` (half→int8) into the NZ
+ND→NZ reshape in `half`, then `vconv_f162s8z` (half→int8) into the NZ
 destination (all `int8` values round-trip losslessly through `half`).
 
 | Arch | Mode | Implementation |
@@ -441,7 +458,7 @@ destination (all `int8` values round-trip losslessly through `half`).
 | A5 (SIMD) | `c0`-unaligned `indexCol` | `vldas` + `vldus` + `vsts` |
 | A2A3 (vec-core) | unaligned source base not 32-byte aligned (`indexCol*sizeof(T) % 32 != 0`) | scalar copy |
 | A2A3 (vec-core) | aligned base, 2-/4-byte or even-`validCol` `int8` | `vcopy` with 16-bit reinterpretation |
-| A2A3 (vec-core) | aligned base, odd-`validCol` `int8` | `vconv_s82f16` + `vconv_f162s8` widen path |
+| A2A3 (vec-core) | aligned base, odd-`validCol` `int8` | `vconv_s82f16` + `vconv_f162s8z` widen path |
 
 ## Examples
 
@@ -490,6 +507,7 @@ void example_unit_flag() {
   TileLeft<half, 32, 32> a;
   TileRight<half, 32, 32> b;
   TileAcc<float, 32, 32> c;
+  // A2A3 non-quant float Acc -> Mat requires half or bfloat16_t destination; A5 also supports float.
   Tile<TileType::Mat, float, 32, 32, BLayout::ColMajor, 32, 32, SLayout::RowMajor> l1;
   TASSIGN(a, 0x0);
   TASSIGN(b, 0x0);
