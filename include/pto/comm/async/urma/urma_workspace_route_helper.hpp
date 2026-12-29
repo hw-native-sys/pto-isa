@@ -20,12 +20,15 @@ See LICENSE in the root of the software repository for the full text of the Lice
 #include <cstring>
 #include <vector>
 
+#include "securec.h"
+
 #include "hccl/hccl.h"
 #include "hccl/hccl_types.h"
 #include "hccl/hccl_res.h"
 #include "hccl/hccl_rank_graph.h"
 
 #include "pto/comm/async/urma/urma_hccl_defs.hpp"
+#include "pto/comm/async/urma/urma_types.hpp"
 #include "pto/comm/logger/host_log.hpp"
 
 namespace pto {
@@ -54,6 +57,18 @@ struct PeerRouteChoice {
 
 inline constexpr CommProtocol kCommProtocolUbcCtp = static_cast<CommProtocol>(4);
 inline constexpr CommProtocol kCommProtocolUbcTp = static_cast<CommProtocol>(5);
+
+inline const uint8_t* ConvertIpv4ToEid(uint32_t networkAddress, uint8_t (&ipv4Eid)[kUrmaEidBytes])
+{
+    if (memset_s(ipv4Eid, sizeof(ipv4Eid), 0, sizeof(ipv4Eid)) != 0) {
+        return nullptr;
+    }
+    // Match Hcomm: a zero prefix followed by the IPv4 word in its original byte order.
+    const size_t addressOffset = sizeof(ipv4Eid) - sizeof(networkAddress);
+    const int copyResult =
+        memcpy_s(ipv4Eid + addressOffset, sizeof(ipv4Eid) - addressOffset, &networkAddress, sizeof(networkAddress));
+    return copyResult == 0 ? ipv4Eid : nullptr;
+}
 
 inline bool IsSameLocalEndpoint(const EndpointDesc& a, const EndpointDesc& b)
 {

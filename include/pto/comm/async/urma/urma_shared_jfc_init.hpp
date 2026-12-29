@@ -237,7 +237,8 @@ inline bool UrmaSharedJfcResources::AgreeEndpoints(bool configurationOk)
         endpointOk = endpointOk && initData.endpoints[peer].ok == 1U;
     }
     for (const auto& link : initData.links) {
-        const auto* remoteEid = GetEidAddress(link.remoteEp.commAddr);
+        uint8_t convertedRemoteEid[kUrmaEidBytes]{};
+        const auto* remoteEid = GetEidAddress(link.remoteEp.commAddr, convertedRemoteEid);
         endpointOk = endpointOk && link.peer < parameters.ranks && remoteEid != nullptr &&
                      std::memcmp(remoteEid, initData.endpoints[link.peer].endpoint.eid.raw, kUrmaEidBytes) == 0;
     }
@@ -332,10 +333,12 @@ inline bool UrmaSharedJfcResources::ValidateSelectedRoutes(const uint8_t* localE
         return false;
     }
     for (const auto& link : initData.links) {
-        const auto* linkLocalEid = GetEidAddress(link.localEp.commAddr);
+        uint8_t convertedLocalEid[kUrmaEidBytes]{};
+        const auto* linkLocalEid = GetEidAddress(link.localEp.commAddr, convertedLocalEid);
+        uint8_t convertedRemoteEid[kUrmaEidBytes]{};
         if (link.peer >= parameters.ranks || link.peer == parameters.rank ||
             link.proto != detail::kCommProtocolUbcCtp || linkLocalEid == nullptr ||
-            GetEidAddress(link.remoteEp.commAddr) == nullptr ||
+            GetEidAddress(link.remoteEp.commAddr, convertedRemoteEid) == nullptr ||
             std::memcmp(localEid, linkLocalEid, kUrmaEidBytes) != 0 ||
             (link.localEp.loc.locType == ENDPOINT_LOC_TYPE_DEVICE &&
              link.localEp.loc.device.devPhyId != physicalDevice)) {
@@ -359,7 +362,8 @@ inline bool UrmaSharedJfcResources::SelectEndpoint(EndpointWire& selected)
     if (initData.links.empty()) {
         return false;
     }
-    const uint8_t* localEid = GetEidAddress(initData.links.front().localEp.commAddr);
+    uint8_t convertedLocalEid[kUrmaEidBytes]{};
+    const uint8_t* localEid = GetEidAddress(initData.links.front().localEp.commAddr, convertedLocalEid);
     if (!ValidateSelectedRoutes(localEid)) {
         return false;
     }

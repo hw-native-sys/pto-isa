@@ -225,13 +225,16 @@ private:
         }
         return true;
     }
-    static const uint8_t* GetEidAddress(const CommAddr& address)
+    static const uint8_t* GetEidAddress(const CommAddr& address, uint8_t (&ipv4Eid)[kUrmaEidBytes])
     {
         if (address.type == COMM_ADDR_TYPE_EID) {
             return address.eid;
         }
         if (address.type == COMM_ADDR_TYPE_IP_V6) {
             return reinterpret_cast<const uint8_t*>(&address.addr6);
+        }
+        if (address.type == COMM_ADDR_TYPE_IP_V4) {
+            return detail::ConvertIpv4ToEid(address.addr.s_addr, ipv4Eid);
         }
         return nullptr;
     }
