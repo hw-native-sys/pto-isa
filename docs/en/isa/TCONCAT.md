@@ -81,6 +81,7 @@ PTO_INST RecordEvent TCONCAT(DstTile &dst, Src0Tile &src0, Src1Tile &src1, DstId
 ### A2/A3 indexed-form implementation behavior
 
 - Full vector repeats and the remaining masked tail are copied separately.
+- Full-repeat `vcopy` transfers exceeding the hardware `REPEAT_MAX` (255) limit are automatically split into chunks of at most 255 repeats.
 - When a source count is smaller than one vector repeat, the row is copied entirely by the masked-tail path.
 - A full-repeat `vcopy` is issued only when its repeat count is greater than zero; a zero full-repeat count is skipped.
 

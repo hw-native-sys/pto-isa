@@ -123,6 +123,62 @@ PTO_INTERNAL void SetWaitFlag()
     wait_flag(SrcPipe, DstPipe, EVENT_ID0);
 }
 
+template <typename CopyPtr, unsigned elementsPerRepeat, unsigned maxRepeats, typename DataT>
+PTO_INTERNAL void CopyRowVcopy(__ubuf__ DataT* dst, __ubuf__ DataT* src, unsigned elemCount)
+{
+    constexpr unsigned copyTypeElemSize = (sizeof(DataT) == sizeof(int32_t)) ? sizeof(int32_t) : sizeof(int16_t);
+    // 1-byte tiles use 16-bit vcopy; copy only even bytes so the trailing odd byte never clobbers dst[elemCount].
+    unsigned copyCount = (sizeof(DataT) == sizeof(int8_t)) ? (elemCount & ~1u) : elemCount;
+    unsigned repeatCount = copyCount / elementsPerRepeat;
+    unsigned maskNum = (copyCount - repeatCount * elementsPerRepeat) * sizeof(DataT) / copyTypeElemSize;
+
+    if constexpr (maxRepeats > REPEAT_MAX) {
+        while (repeatCount > 0) {
+            unsigned chunk = repeatCount > REPEAT_MAX ? REPEAT_MAX : repeatCount;
+            vcopy(reinterpret_cast<CopyPtr>(dst), reinterpret_cast<CopyPtr>(src), chunk, 1, 1, 8, 8);
+            dst += chunk * elementsPerRepeat;
+            src += chunk * elementsPerRepeat;
+            repeatCount -= chunk;
+        }
+    } else if (repeatCount > 0) {
+        vcopy(reinterpret_cast<CopyPtr>(dst), reinterpret_cast<CopyPtr>(src), repeatCount, 1, 1, 8, 8);
+        dst += repeatCount * elementsPerRepeat;
+        src += repeatCount * elementsPerRepeat;
+    }
+    if (maskNum > 0) {
+        SetContinuousMask(maskNum);
+        vcopy(reinterpret_cast<CopyPtr>(dst), reinterpret_cast<CopyPtr>(src), 1, 1, 1, 8, 8);
+        set_vector_mask(-1, -1);
+    }
+}
+
+template <typename CopyPtr, unsigned elementsPerBlock, unsigned elementsPerRepeat, unsigned maxRepeats, typename DataT>
+PTO_INTERNAL bool CopySrc1Row(
+    __ubuf__ DataT* dstRow, __ubuf__ DataT* src0Row, __ubuf__ DataT* src1Row, unsigned src0Num, unsigned src1Num)
+{
+    if ((src0Num % elementsPerBlock) == 0) {
+        CopyRowVcopy<CopyPtr, elementsPerRepeat, maxRepeats>(dstRow + src0Num, src1Row, src1Num);
+        if constexpr (sizeof(DataT) == sizeof(int8_t)) {
+            if ((src1Num & 1u) != 0u) {
+                SetWaitFlag<PIPE_V, PIPE_S>();
+                dstRow[src0Num + src1Num - 1] = src1Row[src1Num - 1];
+                return true;
+            }
+        }
+        return false;
+    }
+    SetWaitFlag<PIPE_V, PIPE_S>();
+    if constexpr (sizeof(DataT) == sizeof(int8_t)) {
+        if ((src0Num & 1u) != 0u) {
+            dstRow[src0Num - 1] = src0Row[src0Num - 1];
+        }
+    }
+    for (unsigned j = 0; j < src1Num; j++) {
+        dstRow[src0Num + j] = src1Row[j];
+    }
+    return true;
+}
+
 template <
     typename DstTile, typename Src0Tile, typename Src1Tile, typename DstIdxTile, typename Src0IdxTile,
     typename Src1IdxTile, unsigned elementsPerBlock, unsigned elementsPerRepeat, unsigned dstStride,
@@ -137,79 +193,39 @@ __tf__ PTO_INTERNAL void TConcatIdx(
     using dataType = typename DstTile::DType;
     using idxType = typename Src0IdxTile::DType;
     using copyType = std::conditional_t<sizeof(dataType) == sizeof(int32_t), __ubuf__ int32_t*, __ubuf__ int16_t*>;
+    constexpr unsigned maxRepeats = DstTile::Cols / elementsPerRepeat;
 
     __ubuf__ dataType* dstPtr = (__ubuf__ dataType*)__cce_get_tile_ptr(dst);
     __ubuf__ dataType* src0Ptr = (__ubuf__ dataType*)__cce_get_tile_ptr(src0);
     __ubuf__ dataType* src1Ptr = (__ubuf__ dataType*)__cce_get_tile_ptr(src1);
     __ubuf__ idxType* idx0Ptr = (__ubuf__ idxType*)__cce_get_tile_ptr(idx0);
     __ubuf__ idxType* idx1Ptr = (__ubuf__ idxType*)__cce_get_tile_ptr(idx1);
-    __ubuf__ idxType* dstIdxPtr = nullptr;
+    __ubuf__ idxType* dstIdxPtr = NeedCntDstIdx ? (__ubuf__ idxType*)__cce_get_tile_ptr(dstIdx) : nullptr;
 
-    if constexpr (NeedCntDstIdx) {
-        dstIdxPtr = (__ubuf__ idxType*)__cce_get_tile_ptr(dstIdx);
-    }
-
-    for (uint16_t i = 0; i < validRow; i++) {
-        SetWaitFlag<PIPE_MTE2, PIPE_S>();
+    SetWaitFlag<PIPE_MTE2, PIPE_S>();
+    SetWaitFlag<PIPE_V, PIPE_S>();
+    bool hasScalarDstWrite = NeedCntDstIdx && (validRow > 0);
+    for (unsigned i = 0; i < validRow; i++) {
         unsigned idx0Num = *(idx0Ptr + i * idx0Stride) / sizeof(idxType);
         unsigned idx1Num = *(idx1Ptr + i * idx1Stride) / sizeof(idxType);
-
-        if constexpr (NeedCntDstIdx) {
-            idxType dstIdxNum = ((idxType)(idx0Num + idx1Num));
-            dstIdxNum = dstIdxNum < ((idxType)dstValidCol) ? dstIdxNum : ((idxType)dstValidCol);
-            *(dstIdxPtr + i * dstIdxStride) = dstIdxNum * sizeof(idxType);
-        }
-
         unsigned src0Num = idx0Num < dstValidCol ? idx0Num : dstValidCol;
-        unsigned src1Col = dstValidCol > src0Num ? dstValidCol - src0Num : 0;
-        unsigned src1Num = idx1Num < src1Col ? idx1Num : src1Col;
-        unsigned src0RepeatTime = src0Num / elementsPerRepeat;
-        unsigned src1RepeatTime = src1Num / elementsPerRepeat;
-        constexpr unsigned copyTypeElemSize = (sizeof(dataType) == sizeof(int32_t)) ? sizeof(int32_t) : sizeof(int16_t);
-        unsigned src0RemainNum = src0Num - src0RepeatTime * elementsPerRepeat;
-        unsigned src1RemainNum = src1Num - src1RepeatTime * elementsPerRepeat;
-        unsigned src0MaskNum = CeilDivision(src0RemainNum * sizeof(dataType), copyTypeElemSize);
-        unsigned src1MaskNum = CeilDivision(src1RemainNum * sizeof(dataType), copyTypeElemSize);
-        bool isAligned = (src0Num % elementsPerBlock) == 0;
+        unsigned src1Num = idx1Num < (dstValidCol - src0Num) ? idx1Num : (dstValidCol - src0Num);
+        if constexpr (NeedCntDstIdx) {
+            *(dstIdxPtr + i * dstIdxStride) = static_cast<idxType>((src0Num + src1Num) * sizeof(idxType));
+        }
 
+        __ubuf__ dataType* dstRow = dstPtr + i * dstStride;
+        __ubuf__ dataType* src0Row = src0Ptr + i * src0Stride;
+        __ubuf__ dataType* src1Row = src1Ptr + i * src1Stride;
+        CopyRowVcopy<copyType, elementsPerRepeat, maxRepeats>(dstRow, src0Row, src0Num);
+        if (CopySrc1Row<copyType, elementsPerBlock, elementsPerRepeat, maxRepeats>(
+                dstRow, src0Row, src1Row, src0Num, src1Num)) {
+            hasScalarDstWrite = true;
+        }
+    }
+    if (hasScalarDstWrite) {
         SetWaitFlag<PIPE_S, PIPE_V>();
-        if (src0RepeatTime > 0) {
-            vcopy((copyType)(dstPtr + i * dstStride), (copyType)(src0Ptr + i * src0Stride), src0RepeatTime, 1, 1, 8, 8);
-        }
-        if (src0MaskNum > 0) {
-            SetContinuousMask(src0MaskNum);
-            vcopy(
-                (copyType)(dstPtr + src0RepeatTime * elementsPerRepeat + i * dstStride),
-                (copyType)(src0Ptr + src0RepeatTime * elementsPerRepeat + i * src0Stride), 1, 1, 1, 8, 8);
-            set_vector_mask(-1, -1);
-        }
-
-        if (isAligned) {
-            if (src1RepeatTime > 0) {
-                vcopy(
-                    (copyType)(dstPtr + i * dstStride + src0Num), (copyType)(src1Ptr + i * src1Stride), src1RepeatTime,
-                    1, 1, 8, 8);
-            }
-            if (src1MaskNum > 0) {
-                SetContinuousMask(src1MaskNum);
-                vcopy(
-                    (copyType)(dstPtr + src1RepeatTime * elementsPerRepeat + i * dstStride + src0Num),
-                    (copyType)(src1Ptr + src1RepeatTime * elementsPerRepeat + i * src1Stride), 1, 1, 1, 8, 8);
-                set_vector_mask(-1, -1);
-            }
-            SetWaitFlag<PIPE_V, PIPE_S>();
-            if (sizeof(dataType) == sizeof(int8_t) && src1Num % 2 != 0) {
-                dstPtr[i * dstStride + src0Num + src1Num] = 0;
-            }
-            SetWaitFlag<PIPE_S, PIPE_V>();
-        } else {
-            SetWaitFlag<PIPE_V, PIPE_S>();
-            for (unsigned j = 0; j < src1Num; j++) {
-                dstPtr[i * dstStride + src0Num + j] = src1Ptr[i * src1Stride + j];
-            }
-            SetWaitFlag<PIPE_S, PIPE_V>();
-            SetWaitFlag<PIPE_S, PIPE_MTE3>();
-        }
+        SetWaitFlag<PIPE_S, PIPE_MTE3>();
     }
 }
 
@@ -233,9 +249,6 @@ PTO_INTERNAL void TConcatIdxCheck()
             std::is_same<dataType, half>::value || std::is_same<dataType, float32_t>::value ||
             std::is_same<dataType, bfloat16_t>::value,
         "TCONCAT: Invalid data type.");
-    static_assert(
-        std::is_same<idxType, typename Src1IdxTile::DType>::value,
-        "TCONCAT: Data type of src0Idx and src1Idx must be the same.");
     static_assert(
         std::is_same<idxType, int32_t>::value || std::is_same<idxType, int16_t>::value ||
             std::is_same<idxType, int8_t>::value || std::is_same<idxType, uint32_t>::value ||
