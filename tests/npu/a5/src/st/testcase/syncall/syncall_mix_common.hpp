@@ -183,12 +183,12 @@ CheckMixFlags(__gm__ int32_t* flags, int32_t totalParticipants, uint64_t ubAddr,
 }
 
 // One MIX barrier iteration, soft (shared GM atomic counter) or hard (FFTS).
-template <int32_t TotalParticipants, bool UseSoft>
+template <int32_t UsedCores, bool UseSoft>
 PTO_INTERNAL void MixBarrier(__gm__ int32_t* syncWorkspace)
 {
     if constexpr (UseSoft) {
         GlobalTensor<int32_t, pto::Shape<>, pto::Stride<>> gmWs(syncWorkspace);
-        SYNCALL<SyncAllMode::Soft, SyncCoreType::Mix>(gmWs, TotalParticipants);
+        SYNCALL<SyncAllMode::Soft, SyncCoreType::Mix>(gmWs, UsedCores);
     } else {
         (void)syncWorkspace;
         SYNCALL<SyncCoreType::Mix>();
@@ -210,13 +210,16 @@ PTO_INTERNAL void RunMixSyncAllBody(__gm__ int32_t* out, __gm__ int32_t* flags, 
     MixBarrier<TotalParticipants, UseSoft>(syncWorkspace);
     const int32_t allFirstVisible = CheckMixFlags(flags, TotalParticipants, kMixReadUbAddr, 1);
 
-    MixBarrier<TotalParticipants, UseSoft>(syncWorkspace);
+    // Keep the first explicit count as a control, then exercise two automatic epochs.
+    MixBarrier<0, UseSoft>(syncWorkspace);
     StoreMixParticipantLine<Paired>(flags + idx * kInt32PerCacheLine, (idx + 1) * 2, aicFlagSlot, kMixFlagUbAddr);
-    MixBarrier<TotalParticipants, UseSoft>(syncWorkspace);
+    MixBarrier<0, UseSoft>(syncWorkspace);
     const int32_t allSecondVisible = CheckMixFlags(flags, TotalParticipants, kMixReadUbAddr, 2);
 
-    StoreMixParticipantLine<Paired>(
-        out + idx * kInt32PerCacheLine, allFirstVisible & allSecondVisible, aicOutSlot, kMixOutUbAddr);
+    // Report the inferred count even when scheduling masks an early release.
+    const int32_t inferredCount = UseSoft ? SYNCALL_GET_MIX_PARTICIPANT_COUNT() : 1;
+    const int32_t result = (allFirstVisible && allSecondVisible) ? inferredCount : 0;
+    StoreMixParticipantLine<Paired>(out + idx * kInt32PerCacheLine, result, aicOutSlot, kMixOutUbAddr);
 }
 
 #endif

@@ -366,7 +366,7 @@ TEST_F(SYNCALLTest, case_soft_mix_1_2_all_blocks)
         std::vector<int32_t> golden(blockCount);
         std::vector<int32_t> devFinal(blockCount);
         for (size_t i = 0; i < blockCount; ++i) {
-            golden[i] = 1;
+            golden[i] = blockCount;
             devFinal[i] = outHost[i * int32PerCacheLine];
         }
         EXPECT_TRUE(ResultCmp<int32_t>(golden, devFinal, 0.0f));
@@ -423,7 +423,7 @@ TEST_F(SYNCALLTest, case_soft_mix_1_1_all_blocks)
     std::vector<int32_t> golden(blockCount);
     std::vector<int32_t> devFinal(blockCount);
     for (size_t i = 0; i < blockCount; ++i) {
-        golden[i] = 1;
+        golden[i] = blockCount;
         devFinal[i] = outHost[i * int32PerCacheLine];
     }
 

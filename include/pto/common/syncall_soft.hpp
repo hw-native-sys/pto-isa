@@ -66,13 +66,13 @@ PTO_INTERNAL int32_t SYNCALL_SOFT_ARRIVE(__gm__ int32_t* counter)
 }
 #endif
 
-// __MIX_CORE_AIV_RATIO__ wins when the build declares it: it states the ratio the
-// launch actually uses, which get_subblockdim() cannot report on the cube side.
+// An explicit ratio takes precedence for separately launched kernels. In an A5
+// auto-split MIX launch, both cube and vector can read the paired AIV count.
 PTO_INTERNAL int32_t SYNCALL_GET_MIX_AIV_RATIO()
 {
 #if defined(__MIX_CORE_AIV_RATIO__)
     return static_cast<int32_t>(__MIX_CORE_AIV_RATIO__);
-#elif defined(PTO_COMPILE_VEC)
+#elif defined(PTO_COMPILE_VEC) || (defined(PTO_NPU_ARCH_A5) && defined(PTO_COMPILE_CUBE))
     return static_cast<int32_t>(get_subblockdim());
 #else
     return 1;
