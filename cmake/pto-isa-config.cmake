@@ -8,7 +8,9 @@
 #
 # Usage:
 #   find_package(pto-isa REQUIRED)
-#   set(PTO_AUTO_CCU ON)  # optional: enable automatic __ccu__ fusion preprocessing
+#   set(PTO_AUTO_CCU ON)  # optional: lower explicit __ccu__ functions
+#   set_property(TARGET my_aiv PROPERTY PTO_CCU_INSTRUCTION_FUSION ON)
+# The instruction-level pipeline generates <source>.ccu.hpp and <source>.aiv.cpp.
 
 if(EXISTS "${CMAKE_CURRENT_LIST_DIR}/../../../include/pto/pto-inst.hpp")
     get_filename_component(_pto_isa_include_dir "${CMAKE_CURRENT_LIST_DIR}/../../../include" ABSOLUTE)

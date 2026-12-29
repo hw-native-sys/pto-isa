@@ -304,6 +304,7 @@ tbroadcast_ccu
 tgather_ccu
 # CCU fusion and benchmarks
 tccu_fusion
+tccu_partition
 tccu_p2p_bench
 )
 

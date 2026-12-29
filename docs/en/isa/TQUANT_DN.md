@@ -42,7 +42,7 @@ PTO_INST RecordEvent TQUANT(TileDataOut &dst, TileDataSrc &src, TileDataExp *exp
 |-----------|-------------|
 | `grp_axis` | **0** = DN (groups on axis 0 / rows); **1** = ND (groups on axis 1 / columns, default) |
 | `mx_alg` | Combined destination-format + scale-algorithm tag (`MxQuantAlg` enum) |
-| `interleave` | DN only: write E8M0 as adjacent row-group pairs in flattened `[ceil(M/64), 2*N]` form |
+| `interleave` | DN only: write E8M0 as adjacent row-group pairs in flattened `[ceil(M/64), align32(2*N)]` tile form (valid shape `[ceil(ValidM/64), 2*ValidN]`) |
 | `dst` | Output FP8/FP4 tile (RowMajor, same shape as `src`) |
 | `src` | Input fp32/bf16/fp16 tile (RowMajor `M×N`) |
 | `exp` | Output E8M0 exponent tile: shape `M̂×N` for DN, `M×Γ` for ND |
@@ -97,7 +97,7 @@ When `interleave=true`, the E8M0 bytes are written in the non-tail-axis
 
 ```text
 E_OUT[p, c, 0] = E_DN[2p, c]
-E_OUT[p, c, 1] = E_DN[2p + 1, c]  // zero when the final group is absent
+E_OUT[p, c, 1] = E_DN[2p + 1, c]
 
 E_FLAT[p, 2c]     = E_OUT[p, c, 0]
 E_FLAT[p, 2c + 1] = E_OUT[p, c, 1]
@@ -108,7 +108,7 @@ row1_col1, ...`. The default is `false`, preserving the original RowMajor
 `M_hat x N` exponent output. The interleaved Tile shape and valid shape are:
 
 ```text
-TileShape  = [ceil(TileM / 64), 2 * TileN]
+TileShape  = [ceil(TileM / 64), align32(2 * TileN)]
 ValidShape = [ceil(ValidM / 64), 2 * ValidN]
 ```
 

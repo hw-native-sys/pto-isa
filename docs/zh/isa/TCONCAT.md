@@ -81,6 +81,7 @@ PTO_INST RecordEvent TCONCAT(DstTile &dst, Src0Tile &src0, Src1Tile &src1, DstId
 ### Atlas A2/A3索引形式实现行为
 
 - 完整向量repeat与剩余的掩码尾段分别拷贝。
+- 当完整向量repeat次数超过硬件上限 `REPEAT_MAX`（255）时，实现自动按每段不超过 255 次 repeat 拆分执行 `vcopy`。
 - 当源数据量不足一次向量repeat时，该行全部通过掩码尾段路径拷贝。
 - 仅当repeat次数大于0时才执行完整repeat的`vcopy`；完整repeat次数为0时跳过该拷贝。
 

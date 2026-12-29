@@ -12,10 +12,16 @@ DN 量化后，FP8 数据通过标准 `TMOV(ND→NZ)` 转换为 NZ 格式，E8M0
 
 ## C++内建接口
 
-主接口为 `<grp_axis, mx_alg>` 模板形式：
+现有的 `<grp_axis, mx_alg>` 接口保持不变，维持非交错输出行为；新增带 `bool interleave` 模板参数的重载用于开启交错输出：
 
 ```cpp
 template <int grp_axis, auto mx_alg, typename TileDataOut = void, typename TileDataSrc = void,
+          typename TileDataExp = void, typename TileDataMax = void, typename TileDataScaling = void,
+          typename... WaitEvents>
+PTO_INST RecordEvent TQUANT(TileDataOut &dst, TileDataSrc &src, TileDataExp *exp, TileDataMax *max,
+                            TileDataScaling *scaling, WaitEvents &... events);
+
+template <int grp_axis, auto mx_alg, bool interleave, typename TileDataOut = void, typename TileDataSrc = void,
           typename TileDataExp = void, typename TileDataMax = void, typename TileDataScaling = void,
           typename... WaitEvents>
 PTO_INST RecordEvent TQUANT(TileDataOut &dst, TileDataSrc &src, TileDataExp *exp, TileDataMax *max,
@@ -28,6 +34,7 @@ PTO_INST RecordEvent TQUANT(TileDataOut &dst, TileDataSrc &src, TileDataExp *exp
 |-----------|-------------|
 | `grp_axis` | **0** = DN（axis 0 / 行方向分组）；**1** = ND（axis 1 / 列方向分组，默认） |
 | `mx_alg` | 组合的目标格式 + 缩放算法标签（`MxQuantAlg` 枚举） |
+| `interleave` | 仅 DN 支持：将 E8M0 指数按相邻行组配对写入展平后的 `[ceil(M/64), align32(2*N)]` Tile 布局（有效形状 `[ceil(ValidM/64), 2*ValidN]`） |
 | `dst` | 输出的 FP8/FP4 Tile（RowMajor，形状与 `src` 相同） |
 | `src` | 输入的 fp32/bf16/fp16 Tile（RowMajor `M×N`） |
 | `exp` | 输出的 E8M0 指数 Tile：DN 时形状为 `M̂×N`，ND 时为 `M×Γ` |
@@ -45,6 +52,17 @@ enum class MxQuantAlg {
 };
 ```
 
+对于 DN（`grp_axis=0`），MXFP8 支持 `fp16`、`bf16` 和 `fp32` 输入，MXFP4 支持 `fp16` 和 `bf16` 输入。普通 E8M0 布局与可选的交错布局均受支持：
+
+| 量化格式 | 缩放算法 | 输入类型 | `interleave` |
+|----------|----------|----------|--------------|
+| MXFP8 E4M3 | OCP | fp16 / bf16 / fp32 | `false`（默认）/ `true` |
+| MXFP8 E4M3 | NV | fp16 / bf16 / fp32 | `false`（默认）/ `true` |
+| MXFP4 E2M1 | OCP | fp16 / bf16 | `false`（默认）/ `true` |
+| MXFP4 E2M1 | NV | fp16 / bf16 | `false`（默认）/ `true` |
+
+省略 `bool` 模板参数等价于 `interleave=false`，现有调用方保持原有指数布局不变。
+
 > **向后兼容性：** 旧版 `TQUANT<QuantType::MXFP8, ...>` 接口保持不变。`<grp_axis, mx_alg>` 形式为首选接口，无需移除任何旧接口。
 
 ## DN 输出形状
@@ -58,6 +76,29 @@ enum class MxQuantAlg {
 | Max / Scaling | `M×Γ` | `M̂×N` |
 
 **数据 Tile 在 ND 和 DN 之间完全相同**（相同的 `(r,c)` 地址）；仅指数/max/scaling Tile 形状不同。因此数据的 `TMOV(ND→NZ)` 可以不变复用。只有指数需要新的转换：**DN→ZZ**。
+
+当 `interleave=true` 时，E8M0 字节按 `aclnnDynamicMxQuant` 非尾轴顺序写出，PTO 将其最后两个逻辑轴展平：
+
+```text
+E_OUT[p, c, 0] = E_DN[2p, c]
+E_OUT[p, c, 1] = E_DN[2p + 1, c]
+
+E_FLAT[p, 2c]     = E_OUT[p, c, 0]
+E_FLAT[p, 2c + 1] = E_OUT[p, c, 1]
+```
+
+因此物理字节顺序为 `row0_col0, row1_col0, row0_col1, row1_col1, ...`。默认值为 `false`，保留原有 RowMajor `M̂×N` 指数输出。交错模式下的静态 Tile 形状与有效形状为：
+
+```text
+TileShape  = [ceil(TileM / 64), align32(2 * TileN)]
+ValidShape = [ceil(ValidM / 64), 2 * ValidN]
+```
+
+PyPTO 可通过零拷贝 reshape 恢复公开的 `[..., ceil(M/64), N, 2]` 形状。该标志仅改变指数输出；量化数据、max 与倒数 scaling 均保持原有布局。
+
+静态 Tile 行数与有效行数均须按 64 对齐（即每对相邻行组完整成对；外层 `aclnnDynamicMxQuant` 张量约定中尾组缺失补零不适用于单 Tile `TQUANT` 内核）。DN 分块时每个 Tile 也必须从 64 行对齐的源偏移开始，以避免将行组对拆分到不同 Tile 中。交错模式对 Tile 列数和有效列数不引入额外的 DN-interleave 对齐约束。上述约束仅在 `interleave=true` 时生效。
+
+`TMOV<0>(DN→ZZ)` 仍消费原有非交错的 `M̂×N` 布局；使用 `interleave=true` 时，不得未经反交错直接将指数 Tile 传入现有的 DN→ZZ 转换。
 
 ## Cube 消费约定
 

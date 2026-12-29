@@ -136,9 +136,9 @@ PTO_INTERNAL void SolveExceptionScenarios(
     vsel(dstReg, src0Reg, dstReg, src0Is0CmpReg);
 }
 
-// Post-SolveScale fixups shared by the register and staged kernels:
-// dividend sign restore, subnormal rescale, exceptions, rem sign correction.
-template <bool isFmod>
+// Post-SolveScale fixups: sign restore, subnormal rescale, exceptions, and
+// remainder sign adjustment (ScalarSign >0 / <0 specialize scalar TREMS).
+template <bool isFmod, int ScalarSign = 0>
 PTO_INTERNAL void TFmodRemHPPost(
     RegTensor<float>& dstReg, RegTensor<float>& src0Reg, RegTensor<float>& src1Reg, RegTensor<float>& nanReg,
     MaskReg& mask)
@@ -148,7 +148,7 @@ PTO_INTERNAL void TFmodRemHPPost(
     RegTensor<float> srcReg;
     RegTensor<float> src0SignBitReg, src0SignBitTmpReg;
     RegTensor<float> tmpReg;
-    MaskReg subNormalMask, signDiffMask;
+    MaskReg subNormalMask;
 
     GetSignBit(src0SignBitReg, src0Reg, mask);
     vmuls(src0SignBitTmpReg, src0SignBitReg, -2.0f, mask, MODE_ZEROING);
@@ -163,8 +163,18 @@ PTO_INTERNAL void TFmodRemHPPost(
     SolveExceptionScenarios(dstReg, src0Reg, src1Reg, nanReg, mask);
 
     if constexpr (!isFmod) {
-        vmul(tmpReg, src1Reg, dstReg, mask, MODE_ZEROING);
-        vcmps_lt(signDiffMask, tmpReg, 0.0f, mask);
+        // Direct sign check avoids rem * div underflowing to -0.0f; skips +-0.0f.
+        MaskReg signDiffMask;
+        if constexpr (ScalarSign > 0) {
+            vcmps_lt(signDiffMask, dstReg, 0.0f, mask);
+        } else if constexpr (ScalarSign < 0) {
+            vcmps_gt(signDiffMask, dstReg, 0.0f, mask);
+        } else {
+            MaskReg nonZeroMask;
+            vcmps_ne(nonZeroMask, dstReg, 0.0f, mask);
+            vxor((RegTensor<int32_t>&)tmpReg, (RegTensor<int32_t>&)dstReg, (RegTensor<int32_t>&)src1Reg, mask);
+            vcmps_lt(signDiffMask, (RegTensor<int32_t>&)tmpReg, 0, nonZeroMask);
+        }
         vadd(tmpReg, dstReg, src1Reg, signDiffMask, MODE_ZEROING);
         vsel(dstReg, tmpReg, dstReg, signDiffMask);
     }

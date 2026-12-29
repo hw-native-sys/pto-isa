@@ -124,6 +124,11 @@ def gen_golden_data_trem(case_name, param):
         else:
             input1 = np.random.uniform(low=value_min, high=value_max, size=(h_valid, w_valid)).astype(dtype)
             input2 = np.random.uniform(low=value_min, high=value_max, size=(h_valid, w_valid)).astype(dtype)
+        if dtype == np.float32 and (case_name == "TREMTest.case10" or param.use_edge_cases):
+            # Include subnormal and normal*normal pairs where rem * div underflows to -0.0f.
+            tiny = np.nextafter(np.float32(0), np.float32(1))
+            input1.flat[-10:] = [-tiny, tiny, -tiny, tiny, -1e-26, 1e-26, -0.5, 0.5, -0.0, 0.0]
+            input2.flat[-10:] = [0.25, -0.25, -0.25, 0.25, 1e-20, -1e-20, 0.25, -0.25, 0.25, -0.25]
         golden = input1 % input2
 
     if "inplace" in case_name and (w_valid < tile_col or h_valid < tile_row):

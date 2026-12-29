@@ -60,8 +60,14 @@ struct CcuChunkPolicy {
     }
 };
 
+// Shared by all local missions of a partitioned launch, once per launch.
+inline constexpr uint64_t kPartitionPending = 0;
+inline constexpr uint64_t kPartitionRun = 1;
+inline constexpr uint64_t kPartitionCancel = 2;
+
 struct CcuWorkItemPolicy {
     uint32_t descriptorStride{kCcuProgramRowStride<0>};
+    bool partitioned{false};
     uint32_t msEdges{0};
     uint32_t fixedRootStages{0};
     uint32_t stageOffsetCount{0};

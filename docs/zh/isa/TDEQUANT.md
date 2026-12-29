@@ -37,7 +37,7 @@
 $$ \mathrm{dst}_{i,j} = \bigl(\mathrm{src}_{i,j} - \mathrm{offset}_{i}\bigr) \cdot \mathrm{scale}_{i} $$
 
 - `src`：量化后的整数码（`S8` 或 `S16`）。
-- `scale`、`offset`：每行的 FP32 反量化参数（按行索引 `i` 选取参数组，沿列方向广播到整行）；`scale` 的有效列数 `paraCols = max(1, scale.GetValidCol())`，参数列下标 `paraCol = min(j, paraCols - 1)` 仅用于在参数 Tile 多列时钳位读取列下标（典型用法每行 1 个标量，`paraCols = 1`），参数组本身由行 `i` 决定。
+- `scale`、`offset`：每行一个 FP32 反量化参数，有效形状必须为 `M × 1`；每行的单个参数沿列方向广播到所有输出列。
 - 与 `TQUANT` 整数仿射量化互逆：`TQUANT` 中 $q = \mathrm{round}(x / \mathrm{scale}) + \mathrm{offset}$，故 $x = (q - \mathrm{offset}) \cdot \mathrm{scale}$。
 
 ### 微缩（MX / NV）块反量化
@@ -109,7 +109,7 @@ PTO_INST RecordEvent TDEQUANT(TileDataDst &dst, TileDataSrc &src, TileDataExp &e
 | `scale` | `float32_t` | $M \times 1$（每行） | ColMajor / 行广播 | 沿列广播（`BRC_B32`） |
 | `offset` | `float32_t` | $M \times 1$（每行） | ColMajor / 行广播 | 沿列广播（`BRC_B32`） |
 
-> `scale`/`offset` 的有效行数必须等于 `dst` 的有效行数；典型用法为每行 1 个标量（形状 $M \times 1$）。
+> `scale`/`offset` 的有效形状必须为 $M \times 1$（有效行数等于 `dst` 有效行数，有效列数等于 `1`）。
 
 ### 微缩块反量化（`MXFP8` / `MXFP4_E2M1`，A5 UB = 256 KB）
 
@@ -169,7 +169,7 @@ TDEQUANT（整数仿射）属于 TEPL（Tile Elementwise Pipeline）复合变换
 |------|---------|------|
 | `dst`、`src` 必须行主序 | 所有目标 | 按行 / 按组顺序布局 |
 | `dst` 与 `src` 逻辑有效形状相同（$M \times N$） | 仿射与类型化 MX | 逐元素一一对应（`uint8_t` 打包 FP4 使用 `M × ceil(N/2)`） |
-| `scale`、`offset` 有效行数 == `dst` 有效行数 | 整数仿射 | 每行一组参数 |
+| `scale`、`offset` 有效形状为 $M \times 1$ | 整数仿射 | 每行一个标量参数 |
 | `dst`/`scale`/`offset` dtype 必须一致且为 `FP32` | 整数仿射 | 仿射反量化输出精度 |
 | `scratch` 容量 >= `8 * G_total` B（MXFP8）、`4 * G_total` B（MXFP4→FP32）、`2 * G_total` B（MXFP4→BF16） | MX（A5 与 CPU） | 防止越界覆写 UB 后续区域；由静态/运行时断言强制校验 |
 | 打包 FP4 的 `validCols` 须为偶数 | MXFP4_E2M1 | 每字节打包 2 个 FP4 值 |

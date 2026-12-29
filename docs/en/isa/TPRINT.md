@@ -37,7 +37,7 @@ Declared in `include/pto/common/pto_instr.hpp`:
 template <PrintFormat Format = PrintFormat::Width8_Precision4, typename TileData>
 PTO_INST void TPRINT(TileData &src);
 
-// For printing Acc-type Tile and Mat-type Tile (Mat printing only supported for A3, not yet for A5)
+// For printing Acc-type Tile and Mat-type Tile (Mat printing is supported on A2/A3, but not yet on A5)
 template <PrintFormat Format = PrintFormat::Width8_Precision4, typename TileData, typename GlobalData>
 PTO_INTERNAL void TPRINT(TileData &src, GlobalData &tmp);
 ```
@@ -54,7 +54,8 @@ enum class PrintFormat : uint8_t
 ```
 
 ### Supported Types for T
-- **Tile**: TileType must be `Vec`, `Acc`, `Mat (A3 only)`, and have a supported element type.
+
+- **Tile**: TileType must be `Vec`, `Acc`, `Mat (A2/A3 only)`, and have a supported element type.
 - **GlobalTensor**: Must use layout `ND`, `DN`, or `NZ`, and have a supported element type.
 
 ## Constraints
@@ -69,6 +70,7 @@ enum class PrintFormat : uint8_t
 - **Echo information**: When `TileType` is `Mat`, the layout will be printed according to `Layout::ND`; other layouts may result in misaligned information.
 
 ## Behavior
+
 - **Mandatory Compilation Flag**:
 
   On A2/A3/A5 devices, `TPRINT` uses `cce::printf` to emit output via the device-to-host debug channel. **You must enable the CCE option `-D_DEBUG --cce-enable-print`**.

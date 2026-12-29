@@ -33,8 +33,12 @@ def gen_golden_data_tsel(param):
 
     output = np.zeros(row * col).astype(dtype)
 
-    input0 = np.random.rand(row * col).astype(dtype)
-    input1 = np.random.rand(row * col).astype(dtype)
+    if np.issubdtype(dtype, np.integer):
+        input0 = np.random.randint(0, 64, size=row * col, dtype=dtype)
+        input1 = np.random.randint(64, 128, size=row * col, dtype=dtype)
+    else:
+        input0 = np.random.rand(row * col).astype(dtype)
+        input1 = np.random.rand(row * col).astype(dtype)
     mask_size = row * maskCol
     mask = np.random.randint(0, 255, size=mask_size, dtype=np.uint8)
     golden = np.zeros(row * col).astype(dtype)

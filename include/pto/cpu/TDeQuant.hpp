@@ -10,7 +10,6 @@ See LICENSE in the root of the software repository for the full text of the Lice
 #ifndef TDEQUANT_CPU_HPP
 #define TDEQUANT_CPU_HPP
 
-#include <algorithm>
 #include <cstring>
 #include <pto/common/pto_tile.hpp>
 #include "pto/cpu/tile_offsets.hpp"
@@ -22,15 +21,20 @@ PTO_INTERNAL void TDEQUANT_IMPL(TileDataDst& dst, TileDataSrc& src, TileDataPara
     static_assert(
         !TileDataDst::kRowPlusOneNZ && !TileDataSrc::kRowPlusOneNZ && !TileDataPara::kRowPlusOneNZ,
         "RowPlusOne mode for TDEQUANT Op is not supported in CPU-SIM currently.");
+    if constexpr (TileDataPara::ValidCol != DYNAMIC) {
+        static_assert(TileDataPara::ValidCol == 1, "Fix: TDEQUANT parameter tile valid column count must be 1.");
+    }
     const unsigned rows = dst.GetValidRow();
     const unsigned cols = dst.GetValidCol();
-    const unsigned paraCols = std::max(1u, static_cast<unsigned>(scale.GetValidCol()));
+    PTO_CPU_ASSERT(
+        scale.GetValidRow() == rows && offset.GetValidRow() == rows && scale.GetValidCol() == 1 &&
+            offset.GetValidCol() == 1,
+        "TDEQUANT scale and offset must have one valid value per row.");
 
     for (unsigned r = 0; r < rows; ++r) {
         for (unsigned c = 0; c < cols; ++c) {
-            const unsigned paraCol = std::min(c, paraCols - 1);
-            const auto scaleVal = scale.data()[GetTileElementOffset<TileDataPara>(r, paraCol)];
-            const auto offsetVal = offset.data()[GetTileElementOffset<TileDataPara>(r, paraCol)];
+            const auto scaleVal = scale.data()[GetTileElementOffset<TileDataPara>(r, 0)];
+            const auto offsetVal = offset.data()[GetTileElementOffset<TileDataPara>(r, 0)];
             const auto srcVal = src.data()[GetTileElementOffset<TileDataSrc>(r, c)];
             dst.data()[GetTileElementOffset<TileDataDst>(r, c)] = static_cast<typename TileDataDst::DType>(
                 (static_cast<typename TileDataDst::DType>(srcVal) -

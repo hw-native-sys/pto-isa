@@ -38,7 +38,7 @@ Conceptually, for each element `(i, j)` in the valid region:
 $$ \mathrm{dst}_{i,j} = \bigl(\mathrm{src}_{i,j} - \mathrm{offset}_{i}\bigr) \cdot \mathrm{scale}_{i} $$
 
 - `src`: the quantized integer code (`S8` or `S16`).
-- `scale`, `offset`: per-row FP32 dequantization parameters (parameter group selected by row index `i`, broadcast along the column axis to the entire row); `scale` valid-column count is `paraCols = max(1, scale.GetValidCol())` with parameter column index `paraCol = min(j, paraCols - 1)` used only to clamp the read column within the parameter tile when it has multiple columns (typical usage is one scalar per row, `paraCols = 1`); the parameter group itself is determined by row `i`.
+- `scale`, `offset`: per-row FP32 dequantization parameters. Their valid shape MUST be `M x 1`; the single parameter in each row is broadcast across all output columns.
 - Inverse of `TQUANT` integer affine quantization: `TQUANT` has $q = \mathrm{round}(x / \mathrm{scale}) + \mathrm{offset}$, hence $x = (q - \mathrm{offset}) \cdot \mathrm{scale}$.
 
 ### Microscaling (MX / NV) Dequantization
@@ -109,7 +109,7 @@ For a source/destination valid tile shape of $M \times N$:
 | `scale` | `float32_t` | $M \times 1$ (per row) | ColMajor / row broadcast | Broadcast across columns (`BRC_B32`) |
 | `offset` | `float32_t` | $M \times 1$ (per row) | ColMajor / row broadcast | Broadcast across columns (`BRC_B32`) |
 
-> `scale`/`offset` valid rows must equal `dst` valid rows; typical usage is one scalar per row (shape $M \times 1$).
+> `scale`/`offset` valid shape must be $M \times 1$ (valid rows equal to `dst` valid rows, valid columns equal to `1`).
 
 ### Microscaling (`MXFP8` / `MXFP4_E2M1`, A5 UB = 256 KB)
 
@@ -169,7 +169,7 @@ TDEQUANT (affine integer) is a TEPL (Tile Elementwise Pipeline) complex-transfor
 |------------|------------|--------|
 | `dst` and `src` must be RowMajor | all targets | per-row / per-group sequential layout |
 | `dst` and `src` share logical valid shape ($M \times N$) | affine & typed MX | one-to-one element mapping (`uint8_t` packed FP4 uses `M × ceil(N/2)`) |
-| `scale` and `offset` valid rows == `dst` valid rows | affine integer | one parameter group per row |
+| `scale` and `offset` valid shape is $M \times 1$ | affine integer | one scalar parameter per row |
 | `dst`/`scale`/`offset` dtypes must match and be `FP32` | affine integer | affine dequantization output precision |
 | `scratch` size >= `8 * G_total` B (MXFP8), `4 * G_total` B (MXFP4→FP32), `2 * G_total` B (MXFP4→BF16) | MX (A5 & CPU) | prevents UB overwrite past scratch; checked by static/runtime assert |
 | `validCols` even for packed FP4 | MXFP4_E2M1 | 2 FP4 values packed per byte |

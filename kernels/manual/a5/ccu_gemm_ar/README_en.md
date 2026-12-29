@@ -22,6 +22,7 @@ kernels/manual/a5/ccu_gemm_ar/
 ├── compute.cpp              # Cube GEMM kernel (snake-scan dispatch + packed output store + atomic groupDone)
 ├── gemm_k_iteration.hpp     # K-loop template (L1 stepK=4 batch TLOAD + L0A/L0B double buffering)
 ├── aiv_kernel.cpp           # AIV submitter kernel & explicit __ccu__ collective definition (2-stage TREDUCE + TBROADCAST)
+├── inline_aiv_kernel.cpp    # Separate AIV kernel with inline CCU collectives
 ├── main.cpp                 # Host driver: MPI/ACL/CCU setup, Mission registration/reuse, benchmark & verify
 ├── comm_mpi.h               # Dynamic MPI loader wrapper (dlopen/dlsym, no link-time MPI dependency)
 ├── gen_data.py              # Input & FP32 golden generator for arbitrary rank counts
@@ -148,7 +149,7 @@ Key execution behaviors of this program:
 
 #### Build-Time Code Generation (`extract_ccu_fusion.py`)
 
-`CMakeLists.txt` enables `set(PTO_AUTO_CCU ON)` and includes `cmake/pto_ccu_fusion.cmake` (external users consuming an installed package use `find_package(pto-isa REQUIRED)`), automatically running `tools/ccu/extract_ccu_fusion.py` on device targets that define `__ccu__` entries after Bisheng preprocessing to emit:
+`CMakeLists.txt` enables `PTO_AUTO_CCU` on the explicit variant's device target and includes `cmake/pto_ccu_fusion.cmake`. External users can load the module with `find_package(pto-isa REQUIRED)`. The build runs `tools/ccu/extract_ccu_fusion.py` on device targets that define `__ccu__` entries after Bisheng preprocessing to emit:
 
 - **Host header `aiv_kernel.hpp`**: declares the compile-time program descriptor `pto_ccu_generated::gemm_ar_aiv`;
 - **Lowered AIV source**: strips the `__ccu__` definition, lowers `AllReduce(in, out)` into descriptor submission, and appends `pto::comm::CcuExecContext` to the AIV kernel launch ABI.
@@ -225,14 +226,61 @@ cd kernels/manual/a5/ccu_gemm_ar
 ./run.sh -n 4 --aic=28 --reuse-group-tiles=128
 ```
 
-### Option 2: Enable CCU Fusion in the Repository-Wide A5 Build
+### Option 2: Select the Inline CCU Kernel with CMake
 
-From the repository root, source CANN and pass `--ccu-fusion` to include `ccu_gemm_ar` and `tccu_fusion` (set `CCU_GTEST_ROOT` to an old-ABI GoogleTest install when building the communication unit tests):
+`inline_aiv_kernel.cpp` defines `gemm_ar_inline_aiv` with a CCU instruction chain inside the group loop.
+
+```cpp
+auto scratch = ccu::ScratchLike(in[0]);
+auto reduced = TREDUCE<CollEngine::CCU>(in, scratch, ReduceOp::Sum);
+const auto event = TBROADCAST<CollEngine::CCU>(out, scratch, reduced);
+```
+
+Set the general option `PTO_CCU_INSTRUCTION_FUSION=ON` at configure time. This example uses the option to select the inline AIV kernel. Both variants share the Cube kernel, input data, and output verification. Source the CANN environment and run these commands from the example directory.
 
 ```bash
-source /usr/local/Ascend/cann-<version>/set_env.sh
-./build.sh --build --a5 --ccu-fusion
+cmake -S . -B build-inline -DPTO_CCU_INSTRUCTION_FUSION=ON
+cmake --build build-inline --target ccu_gemm_ar
+python3 gen_data.py --ranks 2
+./run.sh --run-only --build-dir build-inline -n 2
 ```
+
+### Enable Instruction-Level CCU Fusion on Another Operator
+
+Set the target property on an existing A5 AIV device target. You can also enable `PTO_CCU_INSTRUCTION_FUSION` for an entire CMake directory.
+
+```cmake
+find_package(pto-isa REQUIRED)
+set_property(TARGET my_aiv PROPERTY PTO_CCU_INSTRUCTION_FUSION ON)
+```
+
+List literal device source paths on the inline fusion target. Each file supports one AIV entry. The extractor partitions one straight-line block according to its dependencies. Put explicit `__ccu__` sources in a separate device target. Setting its `PTO_AUTO_CCU` property to `ON` overrides the directory default for inline fusion. The extractor diagnoses configuration generator expressions, preprocessor directives inside the entry and control flow that can skip a mission.
+
+For `my_kernel.cpp`, the build emits `my_kernel.ccu.hpp` and `aiv/inline/my_kernel.aiv.cpp` under `generated/my_aiv/`. The device target compiles the generated AIV source. Link it into the host target and pass `pto_ccu_generated::target_my_aiv::source_my_kernel::<AIV entry name>` to `RegisterCcu`. Bind runtime arguments with `LaunchCcu` and pass `mission.Context()` when launching the AIV entry.
+
+Bind each `TREDUCE`, `TBROADCAST`, `TGATHER`, `TSCATTER`, `TGET_ASYNC` or `TPUT_ASYNC` event with `auto` or `const auto`. Within a mission, each subsequent stage must either depend on the preceding event or read a value uniquely defined by the preceding stage. The extractor builds a dependency graph of CCU stages and intervening AIV statements. It tracks data, events and the order of accesses to shared storage. It prefers edges eligible for MS handoff and rejects merges that would create cycles. The AIV submits missions serially in topological order and keeps its other statements in their original relative order.
+
+```cpp
+auto got = TGET_ASYNC<CollEngine::CCU>(tmp, src, fromPeer);
+auto sent = TPUT_ASYNC<CollEngine::CCU>(dst, tmp, toPeer, got);
+if (!sent.Wait()) { trap(); }
+```
+
+In [relay.cpp](../../../../tests/npu/a5/comm/st/testcase/tccu_partition/relay.cpp), both transfers share one submission and `tmp` remains in local GM. Use named tensors or `ParallelGroup` elements, with names or nonnegative decimal integers for peers and indices. Omit the context in inline calls. On the host, set `maxPayloadBytes` and supply per-rank payload windows and tokens covering the transfers via `LaunchArgs::peerWindows`. P2P-only tensors do not take `buffers` slots. Transfers stay in source order. Waiting and modifying `tmp` between transfers splits the chain into two missions, as in [relay_bias.cpp](../../../../tests/npu/a5/comm/st/testcase/tccu_partition/relay_bias.cpp).
+
+- [interleaved.cpp](../../../../tests/npu/a5/comm/st/testcase/tccu_partition/interleaved.cpp) interleaves two independent chains as `Reduce₁, Reduce₂, Broadcast₁, Broadcast₂`. The extractor forms two missions, `Reduce₁ → Broadcast₁` and `Reduce₂ → Broadcast₂`, with one trigger each. Both broadcasts can consume their private temporaries through MS. The host still binds `[in1, in2, out1, out2, tmp1, tmp2]` in source order. If reordered accesses involve a write and their buffers overlap on any rank, such as `out1` and `in2`, `LaunchCcu` returns `CCU_E_PARA` before enqueueing.
+- In [independent.cpp](../../../../tests/npu/a5/comm/st/testcase/tccu_partition/independent.cpp), an independent `TADD` runs between Reduce and Broadcast. Both collectives share one mission and one entry CKE trigger per work item. Only a private temporary with a single compatible consumer can use MS. A named GM result can remain in one mission with GM writeback.
+- In [materialized.cpp](../../../../tests/npu/a5/comm/st/testcase/tccu_partition/materialized.cpp), AIV modifies the Reduce result through a reference. Generated code submits and waits for the first mission, executes the AIV code, then issues memory barriers before the next submission. The caller waits for the final event. Each mission publishes one descriptor and triggers its own CKE per work item. Waits, unknown effects and accesses that cannot be proven independent also split the chain. Each mission retains its own MS optimizations.
+- Make GM views available before their mission submits. Bind `LaunchArgs::buffers` in order of first GM view use, then reserve temporary slots in declaration order. Provide GM storage for temporaries shared across missions, accessed by AIV or required by a GM fallback. A temporary takes its shape from `ScratchLike` and its root from constraints across missions.
+- Before AIV indexes a temporary group dynamically or passes the entire group, the extractor must be able to prove that all ranks are initialized. For example, a `TREDUCE` rooted at rank 0 writes only `tmp[0]`, so access `tmp[0]` on rank 0. Even an ordinary function can retain an element reference or a derived view. After a call receives the group or an element, later writes to that group go to GM.
+- Before partitioning, a chain can use up to 32 stages and 8 external GM views. Each mission supports up to 8 views including materialized temporary groups. The partitioned path supports up to 4 missions and requires mapped XN to be disabled. Registration checks device resources. The extractor does not repartition based on hardware budgets.
+- The host uploads all mission arguments before launch. CCU waits for AIV doorbells only after all missions on that rank have been enqueued. If an enqueue fails, the host cancels the attempted missions and waits up to 5 seconds per stream. Skip AIV submission, release those resources and register again. Ranks still need to coordinate launch results.
+
+#### Roots, buffer slots and submission order
+
+- In this example each rank owns a different shard. An unannotated group uses the local rank as root, so its `rootIdx` must match that rank. To broadcast the same shard from a fixed root, use the same `rootIdx` and explicit root on every rank, for example `auto e = TBROADCAST<CollEngine::CCU>(ccu::WithRoot<0>(out), in);`. Setting only `rootIdx` to 0 can cause non-root ranks to reject submission while the root waits for its peers. Check all ranks before launch.
+- On the general path, reserve one slot per `ScratchLike` in declaration order after the GM views. For views `in, mid, out` and temporaries `a, b`, bind `[in, mid, out, {}, b]` when only `a` stays in MS. `UsesMsHandoff()` means at least one edge uses MS. If unsure, provide sufficient GM storage for every temporary. The compact two-stage example uses a separate `CcuLaunchArgs` layout.
+- Remove `submitterBlockId` from old calls and rebuild both host and device code. Serialize submissions sharing a context. Once the previous collective completes, another AIV block can submit the next item.
 
 ### Environment Variables
 
@@ -260,10 +308,10 @@ source /usr/local/Ascend/cann-<version>/set_env.sh
 
 Beyond the two-stage `TREDUCE + TBROADCAST` shown here, explicit CCU extraction supports:
 
-1. **1-to-4 Stage Linear Collective Chains**:
-   - Compose `TREDUCE`, `TBROADCAST`, `TGATHER`, and `TSCATTER` in 1–4 linear stages; each stage binds its own `ccu::GetContext()` and consumes the previous stage's event.
+1. **Linear Collective Chains (up to 32 stages, subject to resource limits)**:
+   - Compose `TREDUCE`, `TBROADCAST`, `TGATHER`, and `TSCATTER` in a linear chain. Each stage binds its own `ccu::GetContext()` and consumes the previous stage's event. Stage masks and CCU resources bound the chain length.
    - Function arguments are `ParallelGroup` views of contiguous FP16 GM with equal shard lengths. Pass `group` directly to use the local rank as root, or `ccu::WithRoot<0>(group)` for a fixed root. `TGATHER` outputs and `TSCATTER` inputs are rank-indexed shards resident on the root.
-   - For general multi-view plans, `LaunchArgs::buffers` binds rank bases and capacities in function argument order, followed by any `ScratchLike` temporaries that spill to GM in declaration order.
+   - For general multi-view plans, `LaunchArgs::buffers` binds rank bases and capacities in function argument order, followed by one slot per `ScratchLike` in declaration order. Leave MS-only slots empty without shifting subsequent GM slots.
 2. **Point-to-Point (P2P) Operations and Signals**:
    - Linear `__ccu__` chains can also include synchronous/asynchronous Put/Get, `TPUT_ASYNC_NOTIFY`, `TNOTIFY`, `TWAIT`, and `TTEST` (submitted once per chain by AIV).
    - Bind communicator-wide windows via `LaunchArgs::peerWindows` and pass the target `peer` at the AIV call. Signals support `Set`, `EQ`, and `NE`; `TTEST` can return a final boolean result. Place blocking signal waits after the last collective stage and ensure the signal producer progresses independently. AIV kernels may also bind a separate P2P context directly.

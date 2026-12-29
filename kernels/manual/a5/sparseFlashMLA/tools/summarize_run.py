@@ -131,6 +131,7 @@ def parse_correctness(directory, wrapper_exit):
         )
     if "syntax error" in stderr:
         caveats.append("Wrapper syntax error appears in stderr; preserve it separately from kernel results.")
+    verdicts = re.findall(r"^Implementation correctness:[ \t]*(\S*)", stdout, re.MULTILINE)
     all_checks = all(
         len(records) == 1
         and records[0]["status"] in ("PASS", "APPROX_WITHIN_TOLERANCE")
@@ -141,7 +142,7 @@ def parse_correctness(directory, wrapper_exit):
     return {
         "checks": checks,
         "all_four_checks_pass": all_checks,
-        "implementation_pass": "Implementation correctness: PASS" in stdout,
+        "implementation_pass": verdicts == ["PASS"],
         "model_stopped_successfully": "Model stopped successfully" in stdout,
         "block_end_records": len(re.findall(r"\[block_end\]", stdout)),
         "executable_exit_status": executable_exit,

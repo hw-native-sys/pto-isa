@@ -8,12 +8,7 @@ INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A
 See LICENSE in the root of the software repository for the full text of the License.
 */
 
-using namespace pto;
-using namespace pto::comm;
-
-using ProgramShape = Shape<1, 1, 1, 1, -1>;
-using ProgramStride = pto::Stride<-1, -1, -1, -1, 1>;
-using Gm = GlobalTensor<half, ProgramShape, ProgramStride, Layout::ND>;
+#include "routed_common.hpp"
 
 __global__ __aicore__ void routed_program(
     __gm__ uint64_t* addresses, uint64_t resultVA, int words, uint32_t self, uint32_t mode)
@@ -37,31 +32,7 @@ __global__ __aicore__ void routed_program(
         ParallelGroup<Gm> ingress(views[1], 2, self);
         ParallelGroup<Gm> reduced(views[2], 2, self);
         const auto event = GetReduceNotify(ingress, reduced, views[0][peer], views[3][peer], remote, self, peer);
-        const uint64_t signalVA = addresses[8 + self];
-        const auto* signal = reinterpret_cast<const volatile __gm__ uint64_t*>(signalVA);
-        bool visible = false;
-        for (uint32_t spin = 0; event.valid() && spin < 1000000; ++spin) {
-            dcci(reinterpret_cast<__gm__ void*>(signalVA), cache_line_t::SINGLE_CACHE_LINE);
-            if (*signal == 7) {
-                visible = true;
-                break;
-            }
-        }
-        if (visible) {
-            pipe_barrier(PIPE_ALL);
-            const uint64_t receivedVA = addresses[6 + self];
-            const auto* received = reinterpret_cast<const volatile __gm__ uint16_t*>(receivedVA);
-            for (int offset = 0; offset < words; ++offset) {
-                if (offset % (64 / sizeof(uint16_t)) == 0) {
-                    dcci(
-                        reinterpret_cast<__gm__ void*>(receivedVA + offset * sizeof(uint16_t)),
-                        cache_line_t::SINGLE_CACHE_LINE);
-                }
-                visible &= received[offset] == 0x4200;
-            }
-        }
-        const bool completed = event.Wait();
-        result = completed && visible ? 1 : 0;
+        result = CheckNotification(event, addresses, words, self, 0x4200);
     } else if (mode == 1) {
         CopyRoundTrip(views[0][peer], views[1][self], views[3][peer], peer);
     } else if (mode == 2) {
@@ -82,5 +53,5 @@ extern "C" __attribute__((visibility("default"))) void launch_routed_program(
     routed_program<<<1, nullptr, stream>>>(
         reinterpret_cast<__gm__ uint64_t*>(addressesVA), resultVA, words, self, mode,
         mode == 0 ? ctx : CcuExecContext{}, mode == 1 ? ctx : CcuExecContext{}, mode == 2 ? ctx : CcuExecContext{},
-        mode >= 3 ? ctx : CcuExecContext{});
+        mode == 3 || mode == 4 ? ctx : CcuExecContext{});
 }

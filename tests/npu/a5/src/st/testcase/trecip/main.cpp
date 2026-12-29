@@ -10,6 +10,7 @@ See LICENSE in the root of the software repository for the full text of the Lice
 
 #include "test_common.h"
 #include "acl/acl.h"
+#include <cstring>
 #include <gtest/gtest.h>
 
 using namespace std;
@@ -35,7 +36,8 @@ template <
 void LaunchTRecip(T* out, T* src, void* stream);
 
 template <
-    typename T, int kGRows_, int kGCols_, int kTRows_, int kTCols_, bool isInPlace = false, bool highPrecision = false>
+    typename T, int kGRows_, int kGCols_, int kTRows_, int kTCols_, bool isInPlace = false, bool highPrecision = false,
+    bool exact = false>
 void test_trecip()
 {
     size_t fileSize = kGRows_ * kGCols_ * sizeof(T);
@@ -78,6 +80,13 @@ void test_trecip()
     ReadFile(GetGoldenDir() + "/golden.bin", fileSize, golden.data(), fileSize);
     ReadFile(GetGoldenDir() + "/output.bin", fileSize, devFinal.data(), fileSize);
 
+    if constexpr (exact) {
+        for (size_t i = 0; i < golden.size(); ++i) {
+            EXPECT_EQ(std::memcmp(&golden[i], &devFinal[i], sizeof(T)), 0) << "lane " << i;
+        }
+        return;
+    }
+
     float eps = 0.0f;
     if constexpr (std::is_same_v<T, float>) {
         eps = 0.000001f;
@@ -98,3 +107,8 @@ TEST_F(TRECIPTest, case_float_58x70_66x72_58x70) { test_trecip<float, 58, 70, 66
 TEST_F(TRECIPTest, case_float_1x70_1x72_1x70) { test_trecip<float, 1, 70, 1, 72, false>(); }
 TEST_F(TRECIPTest, case_float_hp_2x16_2x16_2x16) { test_trecip<float, 2, 16, 2, 16, false, true>(); }
 TEST_F(TRECIPTest, case_half_hp_2x32_2x32_2x32) { test_trecip<aclFloat16, 2, 32, 2, 32, false, true>(); }
+
+TEST_F(TRECIPTest, case_float_hp_2x16_2x16_2x16_ieee_boundaries)
+{
+    test_trecip<float, 2, 16, 2, 16, false, true, true>();
+}

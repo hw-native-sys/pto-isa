@@ -69,6 +69,11 @@ def gen_golden_data(param):
             data_type
         )
         divider = np.random.uniform(low=value_min, high=value_max, size=1).astype(data_type)
+    if param.name in ("TREMSTest.case_hp_sign", "TREMSTest.case_hp_sign_neg"):
+        tiny = np.nextafter(np.float32(0), np.float32(1))
+        values = np.array([-tiny, tiny, -2 * tiny, 2 * tiny, -1e-26, 1e-26, -0.5, 0.5, -0.0, 0.0], dtype=data_type)
+        input_arr = np.resize(values, (src_tile_row, src_tile_col))
+        divider[0] = -0.25 if param.name == "TREMSTest.case_hp_sign_neg" else 0.25
     output_arr = np.zeros((dst_tile_row, dst_tile_col), dtype=data_type)
     if param.inplace:
         output_arr[:src_tile_row, :src_tile_col] = input_arr[:src_tile_row, :src_tile_col]
@@ -129,6 +134,8 @@ if __name__ == "__main__":
         TremsParams("TREMSTest.case6", np.float32, 256, 32, 256, 32, 256, 31),
         TremsParams("TREMSTest.caseHP1", np.float32, 64, 64, 64, 64, 64, 64),
         TremsParams("TREMSTest.caseHP2", np.float32, 64, 64, 64, 64, 64, 61),
+        TremsParams("TREMSTest.case_hp_sign", np.float32, 64, 64, 64, 64, 64, 64),
+        TremsParams("TREMSTest.case_hp_sign_neg", np.float32, 64, 64, 64, 64, 64, 64),
         TremsParams("TREMSTest.case_int64_4x16", np.int64, 4, 16, 4, 16, 4, 16),
         TremsParams("TREMSTest.case_uint64_4x16", np.uint64, 4, 16, 4, 16, 4, 16),
         TremsParams("TREMSTest.case_uint64_zero_divisor_4x16", np.uint64, 4, 16, 4, 16, 4, 16, scalar=0),

@@ -23,7 +23,11 @@ See LICENSE in the root of the software repository for the full text of the Lice
 
 #include "acl/acl.h"
 #include "hccl/hccl.h"
+#if defined(PTO_CCU_INSTRUCTION_FUSION)
+#include "inline_aiv_kernel.ccu.hpp"
+#else
 #include "aiv_kernel.hpp"
+#endif
 
 #include "ccu_group_table.hpp"
 #include "comm_mpi.h"
@@ -41,6 +45,16 @@ using ccu_gemm_ar::kMaxRanks;
 using ccu_gemm_ar::kReadyStride;
 using ccu_gemm_ar::ProgressArgs;
 
+#if defined(PTO_CCU_INSTRUCTION_FUSION)
+constexpr auto kGemmCcuKernel = pto_ccu_generated::target_ccu_gemm_ar_aiv::source_inline_aiv_kernel::gemm_ar_inline_aiv;
+constexpr auto kLaunchGemmArAiv = LaunchGemmArInlineAiv;
+constexpr auto kCcuMode = "inline-ccu";
+#else
+constexpr auto kGemmCcuKernel = pto_ccu_generated::gemm_ar_aiv;
+constexpr auto kLaunchGemmArAiv = LaunchGemmArAiv;
+constexpr auto kCcuMode = "explicit-ccu";
+#endif
+
 constexpr int kWarmup = 5;
 constexpr int kComputeOnly = 5;
 constexpr int kMeasure = 10;
@@ -55,7 +69,7 @@ struct RankShare {
 };
 
 using PeerValues = std::array<uint64_t, kMaxRanks>;
-using GemmCcuKernel = decltype(pto_ccu_generated::gemm_ar_aiv);
+using GemmCcuKernel = decltype(kGemmCcuKernel);
 using FusionMission = GemmCcuKernel::Registered::MissionType<0>;
 
 struct GroupPlan {
@@ -316,7 +330,7 @@ bool RunOnce(
     const auto computeDone = BenchClock::now();
 
     if (communicate) {
-        LaunchGemmArAiv(aiv, deviceArgs, mission.Context());
+        kLaunchGemmArAiv(aiv, deviceArgs, mission.Context());
         const bool aivDone = Check(aclrtSynchronizeStreamWithTimeout(aiv, kTimeoutMs), "sync AIV");
         ok = aivDone && Check(mission.Synchronize(kTimeoutMs), "sync CCU") && ok;
     }
@@ -471,7 +485,7 @@ int main(int argc, char** argv)
         for (uint32_t i = 0; i < plan.geometry.numGroups; ++i) {
             std::printf("%s%u", i == 0 ? "" : ",", plan.geometry.tilesInGroup[i]);
         }
-        std::printf(" ranks=%u aic=%u mode=explicit-ccu aiv-parameters\n", ranks, aicBlocks);
+        std::printf(" ranks=%u aic=%u mode=%s aiv-parameters\n", ranks, aicBlocks, kCcuMode);
     }
 
     ProgressArgs args{};
@@ -504,7 +518,7 @@ int main(int argc, char** argv)
     registration.maxRequests = kMaxGroups;
     registration.maxPayloadBytes = maxPayloadBytes;
     registration.useMappedXN = useMappedXN;
-    auto registered = RegisterCcu(*ccuDevice, pto_ccu_generated::gemm_ar_aiv, registration);
+    auto registered = RegisterCcu(*ccuDevice, kGemmCcuKernel, registration);
     if (!AllRanksOk(registered.has_value(), ranks)) {
         CommMpiFinalize();
         return 1;

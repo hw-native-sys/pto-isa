@@ -40,8 +40,16 @@ PTO_INST RecordEvent TEXTRACT(DstTileData &dst, SrcTileData &src, uint16_t index
 template <typename DstTileData, typename SrcTileData, ReluPreMode reluMode, typename... WaitEvents>
 PTO_INST RecordEvent TEXTRACT(DstTileData &dst, SrcTileData &src, uint16_t indexRow, uint16_t indexCol, WaitEvents &... events);
 
+template <typename DstTileData, typename SrcTileData, AccToVecMode mode,
+          ReluPreMode reluMode = ReluPreMode::NoRelu, typename... WaitEvents>
+PTO_INST RecordEvent TEXTRACT(DstTileData &dst, SrcTileData &src, uint16_t indexRow, uint16_t indexCol, WaitEvents &... events);
+
 template <typename DstTileData, typename SrcTileData, ReluPreMode reluMode = ReluPreMode::NoRelu,
           typename... WaitEvents>
+PTO_INST RecordEvent TEXTRACT(DstTileData &dst, SrcTileData &src, uint64_t preQuantScalar, uint16_t indexRow, uint16_t indexCol, WaitEvents &... events);
+
+template <typename DstTileData, typename SrcTileData, AccToVecMode mode,
+          ReluPreMode reluMode = ReluPreMode::NoRelu, typename... WaitEvents>
 PTO_INST RecordEvent TEXTRACT(DstTileData &dst, SrcTileData &src, uint64_t preQuantScalar, uint16_t indexRow, uint16_t indexCol, WaitEvents &... events);
 
 template <typename DstTileData, typename SrcTileData, typename FpTileData, ReluPreMode reluMode = ReluPreMode::NoRelu,
@@ -60,6 +68,11 @@ PTO_INST RecordEvent TEXTRACT_FP(DstTileData &dst, SrcTileData &src, FpTileData 
 template <STPhase Phase, typename DstTileData, typename SrcTileData, typename FpTileData,
           ReluPreMode reluMode = ReluPreMode::NoRelu, typename... WaitEvents>
 PTO_INST RecordEvent TEXTRACT_FP(DstTileData &dst, SrcTileData &src, FpTileData &fp, uint16_t indexRow, uint16_t indexCol, WaitEvents &... events);
+
+template <typename Dst0TileData, typename Dst1TileData, typename SrcTileData, typename... WaitEvents>
+PTO_INST RecordEvent TEXTRACT(Dst0TileData &dst0, Dst1TileData &dst1, SrcTileData &src,
+                              uint16_t indexRow0 = 0, uint16_t indexCol0 = 0,
+                              uint16_t indexRow1 = 0, uint16_t indexCol1 = 0, WaitEvents &... events);
 
 template <STPhase Phase, typename DstTileData, typename SrcTileData,
           ReluPreMode reluMode = ReluPreMode::NoRelu, typename... WaitEvents>
@@ -117,25 +130,33 @@ Ascend 950PR/Ascend 950DT 和 CPU 模拟器），适用范围与配对规则见�
 - 源布局必须满足以下已检查到的Atlas A2/A3 训练系列产品/Atlas A2/A3 推理系列产品提取布局之一：
     - `(SFractal == ColMajor && isRowMajor)`，或
     - `(SFractal == RowMajor && !isRowMajor)`。
-- 在以 `TileType::Left` 为目标的GEMV场景中，已检查到的源布局还允许 `(SrcTileData::Rows == 1 && SrcTileData::isRowMajor)`。
+- 在以 `TileType::Left` 为目标的GEMV场景中，已检查到的源布局还允许 `(SrcTileData::Rows == 1 && SrcTileData::isRowMajor)`（要求 `SrcCols`、`DstCols` 与 `indexCol` 按 512 字节对齐）。
 - 目标必须是 `TileType::Left` 或 `TileType::Right`，并具有目标支持的布局配置。
+- `ConvTile → Right`（`FRACTAL_Z` / `FRACTAL_Z_3D` → ZN）支持 `int8_t`、`half`、`bfloat16_t`、`float`，要求源与目标元素宽度一致（不支持转置）。
+
+对于 `TileType::Acc → TileType::Mat` 提取：
+
+- 源必须为 NZ（`!isRowMajor, SFractal: RowMajor`）；目标必须为 NZ512（`!isRowMajor, SFractal: RowMajor, SFractalSize == 512`），且 `DstCols * sizeof(DstDType)` 为非零 32 字节倍数。
+- **普通 / ReLU**（非量化）：仅支持 `float` Acc → `half`、`bfloat16_t`（`float → float` 和 `int32_t → int32_t` 在编译期拒绝）。
+- **标量量化 / 向量量化**（`preQuantScalar` / 含 `TileType::Scaling` 的 `fp`）：`float` Acc → `int8_t`；`int32_t` Acc → `int8_t`、`uint8_t`、`half`、`int16_t`。支持 `STPhase`。
 
 ### Ascend 950PR/Ascend 950DT实现检查
 
-- 支持的元素类型：`int8_t`、`hifloat8_t`、`float8_e5m2_t`、`float8_e4m3_t`、`half`、`bfloat16_t`、`float`、`float4_e2m1x2_t`、`float4_e1m2x2_t`、`float8_e8m0_t`。
-- 普通 Acc→Mat 提取还支持 `int32_t -> int32_t`。
+- `Mat → Left/Right` 和 `Vec → Mat` 支持的元素类型：`int8_t`、`uint8_t`、`int16_t`、`uint16_t`、`int32_t`、`uint32_t`、`hifloat8_t`、`float8_e5m2_t`、`float8_e4m3_t`、`half`、`bfloat16_t`、`float`、`float4_e2m1x2_t`、`float4_e1m2x2_t`。`Mat → ScaleLeft/ScaleRight` 仅支持 `float8_e8m0_t`。
 - 源布局必须满足以下已检查到的Ascend 950PR/Ascend 950DT提取布局之一：
     - 对于 `Left` / `Right`：`(SFractal == ColMajor && isRowMajor)` 或 `(SFractal == RowMajor && !isRowMajor)`
     - 对于 `ScaleLeft`：`(SFractal == RowMajor && isRowMajor)`
     - 对于 `ScaleRight`：`(SFractal == ColMajor && !isRowMajor)`
 - 在以 `Left` 为目标的GEMV场景中，已检查到的源布局还允许 `(SrcTileData::Rows == 1 && SrcTileData::isRowMajor)`。
-- 目标支持 `TileType::Mat -> TileType::Left/Right/Scale`、`TileType::Acc -> TileType::Mat`（ReLU 和量化形式受 dtype、布局限制，见下方 Acc→Mat NZ 约束）、`TileType::Acc -> TileType::Vec`，以及特定的 `TileType::Vec -> TileType::Mat` 提取路径。
-- 规范向量量化 `TEXTRACT(..., fp, ...)` 形式额外要求提供 `FpTileData` Scaling 操作数。
-  `TEXTRACT_FP(...)` 仍作为源码兼容历史 alias 保留，并由所选后端实现继续检查合法性。
-- 向量量化 Acc-to-Vec 形式仅在存在对应后端实现的目标上暴露
-  （A5、kirin9030、kirinX90 和 CPU 模拟器），接受
-  `mode = AccToVecMode::{SingleModeVec0, SingleModeVec1, DualModeSplitM, DualModeSplitN}`。
-- 对于 `TileType::Acc -> TileType::Vec`，当目标为32位类型（`float`/`int32_t`）且使用 `DualModeSplitN` 时，切分前的 `ValidCol` 必须是 `32` 的整数倍。
+- 目标支持 `TileType::Mat → TileType::Left/Right/ScaleLeft/ScaleRight`、`TileType::Acc → TileType::Mat`（ReLU 和量化形式受 dtype、布局限制，见下方 Acc→Mat NZ 约束）、`TileType::Acc → TileType::Vec`（常规 `Tile` 与 5D `ConvTile`），以及 `TileType::Vec → TileType::Mat`。
+- 对于 `TileType::Acc → TileType::Mat` 与 `TileType::Acc → TileType::Vec`：
+    - **非量化**：`float` Acc → `half`、`bfloat16_t`、`float`；`int32_t` Acc → `int32_t`。
+    - **标量量化 / 向量量化**：`float` Acc → `int8_t`、`uint8_t`、`hifloat8_t`、`half`、`bfloat16_t`、`float8_e4m3_t`、`float`；`int32_t` Acc → `int8_t`、`uint8_t`、`half`、`bfloat16_t`。
+    - 规范向量量化 `TEXTRACT(..., fp, ...)` 形式要求提供 `FpTileData` Scaling 操作数（`TileType::Scaling`）；`TEXTRACT_FP(...)` 仍作为源码兼容历史 alias 保留。
+    - `AccToVecMode` 选择 `SingleModeVec0`、`SingleModeVec1`、`DualModeSplitM` 或 `DualModeSplitN`。双目标模式（`DualModeSplitM`、`DualModeSplitN`）要求 `QuantMode_t::NoQuant` 且 `ReluPreMode::NoRelu`（因此量化路径与 `float → half/bfloat16_t` 转换路径仅支持单目标模式），且不支持 DN 目标；A6/A6R2 上 `Acc → Vec` 仅支持 `SingleModeVec0`。
+    - 向量量化 `fp + AccToVecMode` 重载在 A5、A6/A6R2、kirin9030、kirinX90 和 CPU 模拟器上暴露。
+    - `Acc → ConvTile`（`TileType::Vec`、5D `NCHW`/`NCDHW`、`CompactMode::Null`）通过 `AccToVecMode` 重载进入（支持 `SingleModeVec0`/`SingleModeVec1`，A6/A6R2 仅支持 `SingleModeVec0`），要求 `dstStride * sizeof(dstType)` 为非零 32 字节倍数。
+- 对于 `TileType::Vec → TileType::Mat`：支持上述 14 种 `Mat` 元素类型的同布局 ND → ND 与 NZ → NZ 提取；FP4 按逻辑元素计数（每字节 2 个元素）；ND 要求 `indexCol`、`dstValidCol` 及行间隙按 32 字节对齐；动态零有效维度直接返回。
 
 ### A5 和 CPU 模拟器的 ConvTile 提取路径
 
@@ -351,9 +372,41 @@ A5 主机测试模拟底层搬运指令并执行真实 A5 后端分发入口及 
 - `DstTileData::DType` 必须等于 `SrcTileData::DType`。
 - A2A3 元素类型：`int8_t`、`uint8_t`、`int16_t`、`uint16_t`、`int32_t`、`uint32_t`、`half`、`bfloat16_t`、`float`。
 - A5 元素类型：`int8_t`、`int32_t`、`half`、`bfloat16_t`、`float`、`hifloat8_t`、`float8_e4m3_t`、`float8_e5m2_t`、`float8_e8m0_t`、`float4_e2m1x2_t`、`float4_e1m2x2_t`。A5 不支持此路径的 `uint8_t`、`int16_t`、`uint16_t`、`uint32_t` 或 64 位整数。
-- A5 ND fp4 路径以打包元素（每个 1 字节包含两个 fp4 值）计数；行步长、静态有效列字节数以及列偏移字节数须 32 字节对齐。
-- ND 路径：源/目标行步进须 32 字节对齐；`Dst` 行/列不得超过 `Src`。
+- A5 ND fp4 路径以打包元素（每个 1 字节包含两个 fp4 值）计数；行步长、静态有效列字节数以及列偏移字节数须 32 字节对齐。A5 NZ fp4 路径以逻辑元素计数（`CeilDivision(validCol, 2)`、`indexCol / 2`）。
+- ND 路径：`Dst` 行/列不得超过 `Src`。A2A3 要求源/目标行步长按 32 字节对齐、非 `1×1` 的 `ValidCol` 字节数按 2 字节对齐以及 `indexCol` 字节数按 32 字节对齐（NZ 要求 `Rows`/`indexRow` 按 16 对齐、`Cols`/`indexCol` 按 `c0` 对齐且非 `1×1` 的 `ValidCol` 字节数按 2 字节对齐）。在 A5 非 fp4 ND 路径上，未对齐的行步长或 `indexCol` 会回退至 `vldas`/`vldus`/`vsts` 路径。
 - A5 ND Vec→Vec 路径先检查 `indexRow + dst.GetValidRow() <= SrcTileData::Rows` 和 `indexCol + dst.GetValidCol() <= SrcTileData::Cols`；通过检查后，目标有效行数或列数为 0 时直接返回，不读取源或写入目标。对齐与非对齐列偏移均遵循此规则；这不扩展该路径的类型支持，仍不支持 int64。
+
+### ND → 2×NZ 抽取路径
+
+双目标 `TEXTRACT` 重载在一次调用中从单个 ND 源 Tile 抽取两个独立的 ND 子窗口，并分别写入两个 NZ 目标 Tile。该路径完全通过向量前端内建指令实现（不经过 MTE 搬运）。
+
+此重载由 A2A3、A5/A6 和 CPU_SIM 后端实现（Kirin 后端未实现）。CPU 模拟行为见 [CPU_SIM](../coding/cpu_sim.md)。
+
+- 源 Tile 必须为 `TileType::Vec` ND 布局（`BLayout::RowMajor`，`SLayout::NoneBox`）；两个目标 Tile 均须为 `TileType::Vec` NZ 布局（`BLayout::ColMajor`，`SLayout::RowMajor`）。
+- `DstTileData::DType` 必须等于 `SrcTileData::DType`。
+- 每个窗口由各自的 `(indexRow, indexCol)` 定位，按窗口 `k` 执行运行时越界检查：
+    - `indexRow_k + dst_k.GetValidRow() <= SrcTileData::Rows`
+    - `indexCol_k + dst_k.GetValidCol() <= SrcTileData::Cols`
+- 结构约束（与 Vec → Vec 路径一致）：目标 `Cols` 须按 `c0` 对齐（NZ 分形宽度），源行步长字节数须 32 字节对齐。
+- 支持的元素类型：
+    - A5：`int8_t`、`half`、`bfloat16_t`、`float`、`int32_t`、`hifloat8_t`、`float8_e4m3_t`、`float8_e5m2_t`、`float8_e8m0_t`、`float4_e2m1x2_t`、`float4_e1m2x2_t`。
+    - A2A3：`int8_t`、`half`、`bfloat16_t`、`float`、`int32_t`。
+- 输出紧凑模式：
+    - A5 支持普通 NZ（默认）以及 NZ+1 bank-conflict 优化（`CompactMode::RowPlusOne`）。
+    - A2A3 仅支持普通 NZ。
+- 索引对齐（窗口源基址为 `srcStart = src + indexRow*rowStride + indexCol`）：
+    - A5（SIMD）通过逐元素精确的非对齐加载/存储路径支持非 `c0` 对齐的 `indexCol`（子 `c0` 列起点）；`c0` 对齐窗口走更快的分块路径。
+    - A2A3（vec-core）向量引擎要求操作数基址 32 字节对齐，且 `dav-c220-vec` 无非对齐向量加载（`vlds`/`vsts` 不可用）。因此仅当窗口源基址满足 32 字节对齐（即 `indexCol * sizeof(T)` 为 32 的倍数）时走向量路径；不满足该对齐条件的窗口（以及 `1×1` 窗口）回退到逐元素标量拷贝，无对齐限制。
+- A2A3 向量路径（32 字节对齐源基址）：`vcopy` 以 16-bit 粒度重解释数据（其最小元素宽度，无 8-bit `vcopy`）。2/4 字节类型及偶数 `validCol` 的 `int8` 直接通过 `vcopy` 映射；奇数 `validCol`（奇数字节数）的 `int8` 使用全向量拓宽路径——经 `vconv_s82f16`（int8→half）写入临时缓冲、在 `half` 上完成 ND→NZ 重排，再经 `vconv_f162s8z`（half→int8）写回 NZ 目标（全部 `int8` 取值经 `half` 往返无损）。
+
+| 架构 | 模式 | 实现 |
+|------|------|------|
+| A5 / A2A3 | `1×1` | 标量拷贝 |
+| A5 (SIMD) | `c0` 对齐 `indexCol` | `vlds` + `vsstb` |
+| A5 (SIMD) | 非 `c0` 对齐 `indexCol` | `vldas` + `vldus` + `vsts` |
+| A2A3 (vec-core) | 源基址未 32 字节对齐（`indexCol*sizeof(T) % 32 != 0`） | 标量拷贝 |
+| A2A3 (vec-core) | 对齐基址，2/4 字节类型或偶数 `validCol` 的 `int8` | 16-bit 重解释 `vcopy` |
+| A2A3 (vec-core) | 对齐基址，奇数 `validCol` 的 `int8` | `vconv_s82f16` + `vconv_f162s8z` 拓宽路径 |
 
 ## 示例
 
@@ -402,6 +455,7 @@ void example_unit_flag() {
   TileLeft<half, 32, 32> a;
   TileRight<half, 32, 32> b;
   TileAcc<float, 32, 32> c;
+  // A2A3 非量化 float Acc -> Mat 要求目标为 half 或 bfloat16_t；A5 同时支持 float。
   Tile<TileType::Mat, float, 32, 32, BLayout::ColMajor, 32, 32, SLayout::RowMajor> l1;
   TASSIGN(a, 0x0);
   TASSIGN(b, 0x0);

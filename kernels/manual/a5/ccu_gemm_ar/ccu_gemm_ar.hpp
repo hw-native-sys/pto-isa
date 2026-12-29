@@ -54,5 +54,6 @@ struct ComputeArgs {
 
 extern "C" void LaunchGemmArCube(void* stream, const ccu_gemm_ar::ComputeArgs& args);
 extern "C" void LaunchGemmArAiv(void* stream, uint64_t argsVA, pto::comm::CcuExecContext context);
+extern "C" void LaunchGemmArInlineAiv(void* stream, uint64_t argsVA, pto::comm::CcuExecContext context);
 
 #endif

@@ -187,18 +187,23 @@ public:
 private:
     using RailPort = detail::RailPort;
 
-    static const void* GetSharedJfcEidAddress(const CommAddr& address)
+    static const void* GetSharedJfcEidAddress(const CommAddr& address, uint8_t (&ipv4Eid)[kUrmaEidBytes])
     {
         if (address.type == COMM_ADDR_TYPE_EID) {
             return address.eid;
+        }
+        if (address.type == COMM_ADDR_TYPE_IP_V4) {
+            return detail::ConvertIpv4ToEid(address.addr.s_addr, ipv4Eid);
         }
         return address.type == COMM_ADDR_TYPE_IP_V6 ? &address.addr6 : nullptr;
     }
 
     static bool SameSharedJfcContext(const EndpointDesc& a, const EndpointDesc& b)
     {
-        const void* aEid = GetSharedJfcEidAddress(a.commAddr);
-        const void* bEid = GetSharedJfcEidAddress(b.commAddr);
+        uint8_t convertedEidA[kUrmaEidBytes]{};
+        const void* aEid = GetSharedJfcEidAddress(a.commAddr, convertedEidA);
+        uint8_t convertedEidB[kUrmaEidBytes]{};
+        const void* bEid = GetSharedJfcEidAddress(b.commAddr, convertedEidB);
         const bool aDevice = a.loc.locType == ENDPOINT_LOC_TYPE_DEVICE;
         const bool bDevice = b.loc.locType == ENDPOINT_LOC_TYPE_DEVICE;
         return aEid != nullptr && bEid != nullptr && std::memcmp(aEid, bEid, sizeof(a.commAddr.eid)) == 0 &&
@@ -226,14 +231,16 @@ private:
                 }
                 std::vector<EndpointDesc> candidatePorts(rankCount_);
                 candidatePorts[0] = port;
-                bool compatible = GetSharedJfcEidAddress(port.commAddr) != nullptr;
+                uint8_t convertedPortEid[kUrmaEidBytes]{};
+                bool compatible = GetSharedJfcEidAddress(port.commAddr, convertedPortEid) != nullptr;
                 for (uint32_t peer = 1U; compatible && peer < rankCount_; peer = peer + 1U) {
                     PeerLink paired{};
                     compatible = detail::PickPairedLink(
                         rankCount_, 0U, peer, port, detail::kCommProtocolUbcCtp, pairLinks, paired);
                     if (compatible) {
                         candidatePorts[peer] = paired.remoteEp;
-                        compatible = GetSharedJfcEidAddress(candidatePorts[peer].commAddr) != nullptr;
+                        uint8_t convertedPeerEid[kUrmaEidBytes]{};
+                        compatible = GetSharedJfcEidAddress(candidatePorts[peer].commAddr, convertedPeerEid) != nullptr;
                     }
                 }
                 for (uint32_t peer = 0U; compatible && !contextPorts.empty() && peer < rankCount_; peer = peer + 1U) {

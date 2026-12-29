@@ -151,6 +151,10 @@ CPU_SIM 默认采用架构对应的 UB 容量：A2A3 为 192 KiB，A5 为 256 Ki
 
 ## 已支持行为和后端差异
 
+- CPU_SIM 同时实现单目标与双目标 ND→2×NZ `TEXTRACT` 重载（`TEXTRACT_ND2XNZ_IMPL`）。双目标形式按契约校验
+  ND 源与 NZ 目标布局、元素类型一致、目标列按 `c0` 对齐、源行步长按 32 字节对齐及 `PTO_CPU_ASSERT` 窗口边界，
+  逐元素复制有效窗口（支持 `CompactMode::RowPlusOne` 面板步长），不施加 NPU 的元素类型白名单限制，也不在 A2/A3
+  模式下拒绝 `CompactMode::RowPlusOne`。后端约束见 [TEXTRACT](../isa/TEXTRACT.md)。
 - `TINSERT` 的 `SPLIT2`/`SPLIT4` 模式按 A5 的完整列块、行补齐和 Compact 步长执行 Vec→Mat 搬运，
   源和目标必须为有效窗口之外的实际搬运区域提供存储空间。类型与布局约束见 [TINSERT](../isa/TINSERT.md)。
 - A5 模式下，Vec NZ→NZ `TLOAD` 按 GM 列块数、Tile 有效行数和物理 Stride 搬运；

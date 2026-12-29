@@ -45,7 +45,7 @@
 template <PrintFormat Format = PrintFormat::Width8_Precision4, typename TileData>
 PTO_INST void TPRINT(TileData &src);
 
-// 适用于打印Acc类型Tile和Mat类型Tile(Mat打印仅适用于A3，A5暂不支持)
+// 适用于打印Acc类型Tile和Mat类型Tile(Mat打印支持A2/A3，A5暂不支持)
 template <PrintFormat Format = PrintFormat::Width8_Precision4, typename TileData, typename GlobalData>
 PTO_INTERNAL void TPRINT(TileData &src, GlobalData &tmp);
 ```
@@ -65,7 +65,7 @@ enum class PrintFormat : uint8_t
 
 ### 支持的T类型
 
-- **Tile**：TileType必须是`Vec`、`Acc`、`Mat(仅A3支持)`，并具有支持的元素类型。
+- **Tile**：TileType必须是`Vec`、`Acc`、`Mat(仅A2/A3支持)`，并具有支持的元素类型。
 - **GlobalTensor**：必须使用布局 `ND`、`DN` 或 `NZ`，并具有支持的元素类型。
 
 ## 约束

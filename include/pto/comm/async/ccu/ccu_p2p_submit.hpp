@@ -105,7 +105,8 @@ PTO_INTERNAL CcuEvent CcuP2pEvent(const __gm__ CcuP2pState& state, uint32_t seq)
     return {state.completionVA + (seq - 1) * sizeof(uint64_t), seq | kCcuP2pSequenceTag};
 }
 
-PTO_INTERNAL void WriteCcuP2pRequest(uint64_t requestVA, const CcuP2pRequest& request)
+template <size_t Alignment>
+PTO_INTERNAL void WriteCcuP2pRequest(uint64_t requestVA, const CcuP2pRequestData<Alignment>& request)
 {
     const uint64_t words[] = {
         static_cast<uint64_t>(request.op),

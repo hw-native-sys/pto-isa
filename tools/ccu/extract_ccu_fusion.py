@@ -8,11 +8,25 @@
 # INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
 # See LICENSE in the root of the software repository for the full text of the License.
 # --------------------------------------------------------------------------------
-"""Generate CCU fusion plans and lower explicit AIV call sites."""
+"""Generate CCU fusion plans and lower AIV call sites.
+
+Collect instructions and logical operands in source order, then resolve each
+read against reaching definitions before assigning launch buffer slots.
+An explicit event orders stages even if they share no data. A unique direct
+producer can also order two stages without an explicit event. Only a
+private value with a single compatible consumer may bypass GM.
+
+Inline lowering contracts compatible chains in the combined AIV/CCU dependency
+graph. A stable topological order preserves synchronization, side effects and
+the original launch buffer layout. Control flow that can skip a mission and
+unrepresentable bindings are rejected.
+"""
 
 import argparse
+import heapq
 import os
 import re
+import shlex
 import subprocess
 import sys
 from pathlib import Path
@@ -43,11 +57,17 @@ class ExplicitProgram(NamedTuple):
     name: str
     nodes: List[dict]
     views: list
-    temporary_count: int
+    temporary_names: tuple
     compact: bool
     params: tuple = ()
     result: str = "CcuEvent"
     bounds: tuple = ()
+    parts: tuple = ()
+    global_slots: tuple = ()
+
+    @property
+    def temporary_count(self):
+        return len(self.temporary_names)
 
 
 class ExtractError(RuntimeError):
@@ -80,7 +100,7 @@ def write_depfile(depfile_path, target_output, preprocessed_texts, cwd):
                 deps.add(os.path.realpath(path))
 
     def escape_depfile_path(path):
-        return path.replace("$", "$$").replace(" ", r"\ ")
+        return path.replace("$", "$$").replace("#", r"\#").replace(" ", r"\ ")
 
     body = "".join(f" \\\n  {escape_depfile_path(dep)}" for dep in sorted(deps))
     Path(depfile_path).parent.mkdir(parents=True, exist_ok=True)
@@ -90,6 +110,7 @@ def write_depfile(depfile_path, target_output, preprocessed_texts, cwd):
 def active_source_lines(preprocessed, source_path, cwd):
     target = os.path.realpath(source_path)
     in_source = False
+    found_source = False
     lineno = 1
     active = set()
     for line in preprocessed.splitlines():
@@ -98,11 +119,12 @@ def active_source_lines(preprocessed, source_path, cwd):
             lineno = int(match[1])
             path = _marker_path(match, cwd)
             in_source = bool(path) and os.path.realpath(path) == target
+            found_source = found_source or in_source
             continue
         if in_source and line.strip():
             active.add(lineno)
         lineno += 1
-    return active
+    return active if found_source else None
 
 
 def strip_line_markers(text):
@@ -289,15 +311,23 @@ def _calls_in(body):
             raise ExtractError(f"unsupported CCU instruction {name}")
         close_paren = _match_span(body, p, "(", ")")
         arg_text = body[p + 1 : close_paren]
-        calls.append({"op": CCU_OPS[name], "bind": _binding_name(body, i), "args": _split_args(arg_text), "at": i})
+        if CCU_TEMPLATE.search(arg_text) and _calls_in(arg_text):
+            raise ExtractError("bind nested CCU instructions to separate stage events")
+        calls.append(
+            {
+                "op": CCU_OPS[name],
+                "bind": _binding_name(body, i),
+                "args": _split_args(arg_text),
+                "at": i,
+                "end": close_paren + 1,
+            }
+        )
         i = close_paren + 1
     return calls
 
 
 def _assignments(body):
     """Field copies and brace captures, e.g. state.ready = state.reduce and state.reduce = {event, ...}."""
-    import re
-
     found = []
     i = 0
     paren = 0
@@ -329,13 +359,15 @@ def _assignments(body):
                 if body[right] == "{":
                     close = _match_span(body, right, "{", "}")
                     inner = _split_args(body[right + 1 : close])
-                    if inner and re.fullmatch(r"[A-Za-z_][\w]*", inner[0].strip()):
-                        found.append({"at": i, "dst": lhs, "src": inner[0].strip(), "kind": "brace"})
+                    source = inner[0] if inner and re.fullmatch(_PATH, inner[0]) else ""
+                    found.append({"at": i, "dst": lhs, "src": source})
                     i = close + 1
                     continue
-                match = re.match(_PATH, body[right:])
+                match = re.match(rf"{_PATH}(?=\s*;)", body[right:])
                 if match:
-                    found.append({"at": i, "dst": lhs, "src": match.group(0), "kind": "copy"})
+                    found.append({"at": i, "dst": lhs, "src": match.group(0)})
+                elif not re.match(r"(?:CcuFusionEdge\s*\(\s*)?[\w:]*T[A-Z_]+\s*<", body[right:]):
+                    found.append({"at": i, "dst": lhs, "src": ""})
         i += 1
     return found
 
@@ -390,94 +422,93 @@ def _order_nodes(nodes):
 
 
 def schedule_from_calls(body):
+    """Inspect legacy AIV calls. This mode describes events and never rewrites AIV code."""
+    body = mask_cpp_source(body)
     calls = _calls_in(body)
     if not calls:
         raise ExtractError("function has no TXX<CollEngine::CCU> call")
-    for call in calls:
-        if call["op"] in P2P_OPS:
-            raise ExtractError(f"{call['op']}<CollEngine::CCU> requires a point-to-point mission")
-    items = [("call", call) for call in calls] + [("assign", item) for item in _assignments(body)]
-    items.sort(key=lambda item: item[1]["at"])
-
+    items = sorted(calls + _assignments(body), key=lambda item: item["at"])
     aliases = {}
     nodes = []
-    bind_node = {}
-    copies = []
-    placed = {}
-
-    for kind, item in items:
-        if kind == "assign":
-            source = _lookup(aliases, item["src"])
-            if item["kind"] == "copy":
-                copies.append((item["dst"], item["src"]))
-            if source is not None:
-                _remember(aliases, item["dst"], source)
+    pending = []
+    field_copies = {}
+    for item in items:
+        if "op" not in item:
+            dst, src = item["dst"], item["src"]
+            producer = _lookup(aliases, src)
+            _remember(aliases, dst, producer)
+            if "." in dst:
+                field_copies.setdefault(dst, set()).add(producer if producer is not None else src)
             continue
-        producers = []
-        for arg in item["args"]:
+        if item["op"] in P2P_OPS:
+            raise ExtractError(f"{item['op']}<CollEngine::CCU> requires a point-to-point mission")
+        if len(item["args"]) < 2:
+            raise ExtractError(f"missing operands for {item['op']}")
+        # Preserve the event version at this use. Later reassignments must
+        # never retroactively change it. Only struct fields may be loop-carried.
+        producers = set()
+        unresolved = []
+        for arg in item["args"][2:]:
             source = _lookup(aliases, arg)
             if source is not None:
-                producers.append(source)
-        producers = list(dict.fromkeys(producers))
-        if item["bind"] and item["bind"] in bind_node and not producers:
-            previous = nodes[bind_node[item["bind"]]]
-            if previous["op"] != item["op"]:
-                pass
-            else:
-                placed[id(item)] = bind_node[item["bind"]]
+                producers.add(source)
+            elif arg.endswith(".event"):
+                unresolved.append(arg)
+        bind = item["bind"]
+        if bind and nodes and nodes[-1]["bind"] == bind and not producers:
+            # The legacy inspector accepts identical alternatives of an if/else.
+            previous = nodes[-1]
+            gap = body[previous["end"] : item["at"]]
+            if (previous["op"], previous["args"]) == (item["op"], item["args"]) and re.fullmatch(
+                rf"\s*\)?\s*;\s*\}}\s*else\s*\{{\s*{re.escape(bind)}\s*=\s*(?:CcuFusionEdge\s*\(\s*)?[\w:]*", gap
+            ):
+                _remember(aliases, bind, len(nodes) - 1)
                 continue
-        if len(producers) > 1:
-            raise ExtractError(f"{item['op']} consumes {len(producers)} upstream events")
-        node = {
-            "op": item["op"],
-            "bind": item["bind"],
-            "args": item["args"],
-            "event_in": producers[0] if producers else None,
-        }
-        index = len(nodes)
-        nodes.append(node)
-        placed[id(item)] = index
-        if item["bind"]:
-            if node["event_in"] == index:
-                raise ExtractError(f"{item['op']} consumes its own event")
-            bind_node[item["bind"]] = index
-            _remember(aliases, item["bind"], index)
+        if bind:
+            _remember(aliases, bind, len(nodes))
+        pending.append((producers, unresolved))
+        nodes.append(dict(item))
 
-    changed = True
-    while changed:
-        changed = False
-        for dst, src in copies:
-            source = _lookup(aliases, src)
-            if source is not None and _lookup(aliases, dst) != source:
-                _remember(aliases, dst, source)
-                changed = True
+    def loop_source(path, seen):
+        for field in _event_paths(path):
+            if field in field_copies:
+                choices = field_copies[field]
+                if field in seen or len(choices) != 1:
+                    raise ExtractError(f"ambiguous loop-carried event {field}")
+                source = next(iter(choices))
+                return source if isinstance(source, int) else loop_source(source, seen | {field})
+        return None
 
-    for call in calls:
-        index = placed.get(id(call))
-        if index is None:
-            continue
-        producers = []
-        for arg in call["args"]:
-            source = _lookup(aliases, arg)
-            if source is not None and source != index:
-                producers.append(source)
-        producers = list(dict.fromkeys(producers))
+    for node, (producers, unresolved) in zip(nodes, pending):
+        for path in unresolved:
+            source = loop_source(path, set())
+            if source is not None:
+                producers.add(source)
         if len(producers) > 1:
-            raise ExtractError(f"{call['op']} consumes {len(producers)} upstream events")
-        if producers:
-            nodes[index]["event_in"] = producers[0]
-    return _order_nodes(nodes)
+            raise ExtractError(f"{node['op']} consumes {len(producers)} upstream events")
+        node["event_in"] = next(iter(producers), None)
+        del node["end"], node["at"]
+    nodes = _order_nodes(nodes)
+    accesses = []
+    for node in nodes:
+        src, dst, *_ = EXPLICIT_OPS[node["op"]]
+        operands = ["".join(arg.split()) for arg in node["args"][:2]]
+        source = operands[src] if re.fullmatch(_PATH, operands[src]) else ""
+        outputs = (operands[dst],) if re.fullmatch(_PATH, operands[dst]) else ()
+        events = () if node["event_in"] is None else (node["event_in"],)
+        accesses.append(StageAccess(source, outputs, events))
+    link_def_use(nodes, accesses)
+    return nodes
 
 
 def extract_schedule(preprocessed, function):
-    text = strip_line_markers(preprocessed)
+    text = mask_cpp_source(strip_line_markers(preprocessed))
     bodies = function_bodies(text, function)
     if not bodies:
         raise ExtractError(f"preprocessed kernel has no definition of {function}")
     schedules = [schedule_from_calls(body) for body in bodies]
-    first = [(node["op"], node["event_in"]) for node in schedules[0]]
     for other in schedules[1:]:
-        if [(node["op"], node["event_in"]) for node in other] != first:
+        if other != schedules[0]:
             raise ExtractError(f"-xcce -E produced two different copies of {function}")
     return schedules[0]
 
@@ -510,7 +541,36 @@ def render_stage_types(nodes):
     return ",\n    ".join(stage_types)
 
 
-def render_explicit_programs(programs, caller, has_p2p):
+def registration_namespace(target, source):
+    def component(name):
+        if re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_]*", name) and "__" not in name and not name.startswith("encoded_"):
+            return name
+        return "encoded_" + name.encode("utf-8").hex()
+
+    return f"pto_ccu_generated::target_{component(target)}::source_{component(Path(source).stem)}"
+
+
+def reordered_buffer_pairs(program):
+    """Check runtime aliases only for accesses whose relative order changed."""
+    source = {node["bind"]: i for i, node in enumerate(program.nodes)}
+    order = [source[node["bind"]] for part in program.parts for node in part.nodes]
+    pairs = set()
+    for pos, i in enumerate(order):
+        for j in order[:pos]:
+            if j > i:
+                a, b = program.nodes[i], program.nodes[j]
+                for first, second in ((a["dst"], b["src"]), (a["src"], b["dst"]), (a["dst"], b["dst"])):
+                    pairs.add(tuple(sorted((first, second))))
+    return sorted(pairs)
+
+
+def render_explicit_programs(programs, caller, has_p2p, namespace="pto_ccu_generated"):
+    partitioned = len(programs) == 1 and programs[0].parts
+    header = "ccu_register"
+    if partitioned:
+        parent = programs[0]
+        programs = parent.parts
+        header = "ccu_partition_register"
     declarations = []
     for program in programs:
         function = program.name
@@ -530,8 +590,22 @@ def render_explicit_programs(programs, caller, has_p2p):
                 f"{event}, {data}, HCCL_REDUCE_{node['reduce'].upper()}, {str(node['ms']).lower()}}},"
             )
         body = "\n".join(rows)
+        slots = ""
+        if program.temporary_names and not compact:
+            names = [*views, *program.temporary_names]
+            slots = "    // LaunchArgs::buffers " + ", ".join(f"[{i}] {name}" for i, name in enumerate(names)) + "\n"
+        if partitioned:
+            indices = ", ".join(f"{i}u" for i in program.global_slots)
+            slots = f"    inline static constexpr std::array<uint32_t, {len(program.global_slots)}> kGlobalSlots{{{indices}}};\n"
+            if program is programs[0]:
+                pairs = reordered_buffer_pairs(parent)
+                entries = ", ".join(f"{{{a}u, {b}u}}" for a, b in pairs)
+                slots += (
+                    f"    inline static constexpr std::array<std::array<uint32_t, 2>, {len(pairs)}> "
+                    f"kDisjointSlots{{{{{entries}}}}};\n"
+                )
         declarations.append(f"""struct {cpp_function_name(function)} {{
-    using Fusion = pto::comm::ccu::CcuFusion<
+{slots}    using Fusion = pto::comm::ccu::CcuFusion<
     {stages}>;
     inline static constexpr std::array<pto::comm::ccu::CcuProgramStage, {len(nodes)}> kStages{{{{
 {body}
@@ -545,18 +619,26 @@ def render_explicit_programs(programs, caller, has_p2p):
     missions = [f"pto::comm::ccu::detail::CcuCollectiveMission<{cpp_function_name(p.name)}>" for p in programs]
     if has_p2p:
         missions.append("pto::comm::ccu::detail::CcuP2pMission")
+    if partitioned:
+        names = [*parent.views, *parent.temporary_names]
+        if not parent.compact:
+            body += "\n// LaunchArgs::buffers " + ", ".join(f"[{i}] {name}" for i, name in enumerate(names))
+        types = ", ".join(cpp_function_name(p.name) for p in programs)
+        missions = [
+            f"pto::comm::ccu::detail::CcuPartitionedMission<{str(parent.compact).lower()}, {len(names)}u, {types}>"
+        ]
     mission_types = ",\n    ".join(missions)
     return f"""// Generated by tools/ccu/extract_ccu_fusion.py from Bisheng -E output.
 #pragma once
 
-#include "pto/comm/async/ccu/ccu_register.hpp"
+#include "pto/comm/async/ccu/{header}.hpp"
 
-namespace pto_ccu_generated {{
+namespace {namespace} {{
 {body}
 
 inline constexpr pto::comm::ccu::CcuKernel<
     {mission_types}> {caller}{{}};
-}} // namespace pto_ccu_generated
+}} // namespace {namespace}
 """
 
 
@@ -689,7 +771,26 @@ EXPLICIT_OPS = {
     "Scatter": (1, 0, 2, None),
 }
 IDENTIFIER = r"[A-Za-z_]\w*"
-MAX_EXPLICIT_STAGES = 4
+INLINE_ARITY = {opcode: EXPLICIT_OPS[op][2] for opcode, op in OPS.items()}
+INLINE_ARITY.update(TGET_ASYNC=3, TPUT_ASYNC=3)
+INLINE_CALL = (
+    rf"(?<![\w:.])(?:::)?(?:pto::comm::)?(?P<instruction>{'|'.join(INLINE_ARITY)})\s*<\s*{CCU_ENGINE}\s*>\s*\("
+)
+SCRATCH_BINDING = rf"auto\s+({IDENTIFIER})\s*=\s*ccu::ScratchLike\s*\(\s*({IDENTIFIER})\s*\[\s*0\s*\]\s*\)"
+INLINE_BINDING = re.compile(
+    rf"(?<=[;{{}}])\s*(?P<binding>(?:const\s+)?auto\s+(?P<event>{IDENTIFIER}))\s*=\s*{INLINE_CALL}"
+)
+ALIAS_BINDING = (
+    rf"(?:const\s+)?auto(?:\s+|\s*(?P<reference>&)\s*)(?P<alias>{IDENTIFIER})\s*=\s*(?P<target>{IDENTIFIER})"
+)
+INLINE_LOCAL = re.compile(rf"(?<=[;{{}}])\s*((?P<scratch>{SCRATCH_BINDING})|{ALIAS_BINDING})\s*;")
+LOCAL_EVENT_BINDING = re.compile(
+    rf"(?<![\w:])(?:(?:const|volatile|static|constexpr)\s+|\[\[[^\]]*\]\]\s*)*"
+    rf"(?:auto|(?:::)?(?:pto::comm::)?(?:CcuEvent|CcuExecContext))"
+    rf"(?:\s+|\s*[&*]+\s*)(?P<name>{IDENTIFIER})(?=\s*[;=({{])"
+)
+UNBRACED_BODY = re.compile(rf"(?:\)|\b(?:else|do))(?:\s*{IDENTIFIER}\s*:(?!:))*\s*$")
+MAX_PROGRAM_STAGES = 32  # CcuWorkItemPolicy uses uint32_t stage masks.
 MAX_EXPLICIT_VIEWS = 8
 
 
@@ -710,6 +811,9 @@ def explicit_views(text, declaration):
 RANK_INDEX = r"(?:0|[1-9][0-9]{0,9})"
 
 
+ROOTED_VIEW = rf"ccu::WithRoot\s*<\s*({RANK_INDEX})\s*>\s*\(\s*({IDENTIFIER})\s*\)"
+
+
 def parse_rank_index(text):
     rank = int(text)
     if rank >= 2**31:
@@ -717,140 +821,94 @@ def parse_rank_index(text):
     return rank
 
 
-def explicit_body(function, body, views):
-    contexts = set()
-    used_contexts = set()
-    temporaries = []
-    values = {name: i for i, name in enumerate(views)}
-    last_writer = {}
-    used_views = set()
-    group_roots = {}
-    owners = {}
-    nodes = []
-    previous_event = None
-    statements = [statement.strip() for statement in body[1:-1].split(";") if statement.strip()]
-    for i, statement in enumerate(statements):
-        where = f"{function}, statement {i + 1}"
-        binding = re.fullmatch(rf"auto\s+({IDENTIFIER})\s*=\s*ccu::GetContext\s*\(\s*\)", statement)
-        scratch = re.fullmatch(
-            rf"auto\s+({IDENTIFIER})\s*=\s*ccu::ScratchLike\s*\(\s*({IDENTIFIER})\s*\[\s*0\s*\]\s*\)", statement
-        )
-        if binding or scratch:
-            name = (binding or scratch)[1]
-            if name in contexts or name in values or nodes:
-                raise ExtractError(f"{where}: declare each context and temporary once before the stages")
-            if binding:
-                contexts.add(name)
-            else:
-                if scratch[2] not in views:
-                    raise ExtractError(f"{where}: ScratchLike must refer to a function GM view")
-                values[name] = len(values)
-                temporaries.append(values[name])
+class StageAccess(NamedTuple):
+    """Logical operands before ABI slot remapping. A put-notify defines two values."""
+
+    source: str
+    outputs: tuple
+    events: tuple
+
+
+def access_location(operand, node, *, write):
+    """Return the group and optional rank touched by this access."""
+    name, _, rank = operand.rstrip("]").partition("[")
+    if node.get("root") is not None and node["op"] == ("Reduce" if write else "Broadcast"):
+        rank = str(node["root"])
+    return name, rank
+
+
+def reaching_definitions(writes, rank):
+    """Walk writes backwards to the last covering write, retaining possible indexed aliases."""
+    reaching = []
+    covered = set()
+    for writer, part in reversed(writes):
+        if not part or rank == part:
+            reaching.append(writer)
+            break
+        if part in covered:
             continue
-        match = re.fullmatch(
-            rf"(?:(?:auto\s+({IDENTIFIER})\s*=\s*)|(return\s+))(?:::)?(?:pto::comm::)?"
-            rf"({'|'.join(OPS)})\s*<\s*{CCU_ENGINE}\s*>\s*\((.*)\)",
-            statement,
-            re.S,
-        )
-        if not match or bool(match[2]) != (i == len(statements) - 1):
-            raise ExtractError(f"{where}: use a CCU instruction and return the final stage event")
-        event, _, instruction, arg_text = match.groups()
-        op = OPS[instruction]
-        src_index, dst_index, ctx_index, reduce_index = EXPLICIT_OPS[op]
-        args = _split_args(arg_text)
-        if len(args) != ctx_index + 1 + bool(nodes):
-            raise ExtractError(f"{where}: invalid {instruction} operands or missing previous stage event")
-        if nodes and args[-1] != previous_event:
-            raise ExtractError(f"{where}: {instruction} must consume the immediately preceding event")
-        context = args[ctx_index]
-        if context not in contexts or context in used_contexts:
-            raise ExtractError(f"{where}: {instruction} requires its own local CCU context")
-        used_contexts.add(context)
-        if event is not None and (event in contexts or event in values or any(event == n["bind"] for n in nodes)):
-            raise ExtractError(f"{where}: each stage event needs a distinct name")
-        group = args[0]
-        rooted = re.fullmatch(rf"ccu::WithRoot\s*<\s*({RANK_INDEX})\s*>\s*\(\s*({IDENTIFIER})\s*\)", group)
-        root = None
-        if rooted:
-            root, group = parse_rank_index(rooted[1]), rooted[2]
-        if group not in values:
-            raise ExtractError(f"{where}: expected a rank-indexed view for {instruction}")
-        if group in group_roots and group_roots[group] != root:
-            raise ExtractError(f"{where}: incompatible roots for view {group}")
-        group_roots[group] = root
-        args[0] = group
-        rooted_operand = re.fullmatch(rf"ccu::WithRoot\s*<\s*({RANK_INDEX})\s*>\s*\(\s*({IDENTIFIER})\s*\)", args[1])
-        if rooted_operand:
-            if op in ("Gather", "Scatter") or parse_rank_index(rooted_operand[1]) != root:
-                raise ExtractError(f"{where}: a rooted operand requires the matching fixed root")
-            args[1] = rooted_operand[2]
-        if args[1] not in values:
-            raise ExtractError(f"{where}: expected a function view or ScratchLike operand")
-        src, dst = values[args[src_index]], values[args[dst_index]]
-        if src == dst or (src in temporaries and src not in last_writer):
-            raise ExtractError(f"{where}: operands must be distinct and temporary inputs initialized")
-        for view, root_owned in ((src, op == "Scatter"), (dst, op == "Gather")):
-            owner = ("root", root) if root_owned else ("rank", None)
-            if view in owners and owners[view] != owner:
-                raise ExtractError(
-                    f"{where}: incompatible rank layout for {args[src_index if view == src else dst_index]}"
-                )
-            owners[view] = owner
-        if src in temporaries:
-            producer = nodes[last_writer[src]]
-            producer_root = producer["root"]
-            if (
-                producer["op"] == "Reduce"
-                and producer_root is not None
-                and (op != "Broadcast" or producer_root != root)
-            ):
-                raise ExtractError(f"{where}: the private Reduce result is initialized only on its root")
-        used_views.update((src, dst))
-        reduce_op = "Sum"
-        if reduce_index is not None:
-            reduction = re.fullmatch(r"(?:::)?(?:pto::comm::)?ReduceOp::(Sum|Min|Max)", args[reduce_index])
-            if not reduction:
-                raise ExtractError(f"{where}: TREDUCE requires Sum, Min, or Max")
-            reduce_op = reduction[1]
-        stage = len(nodes)
-        nodes.append(
-            {
-                "op": op,
-                "src": src,
-                "dst": dst,
-                "bind": event,
-                "root": root,
-                "event_in": stage - 1 if stage else None,
-                "data_in": last_writer.get(src),
-                "reduce": reduce_op,
-                "ms": False,
-            }
-        )
-        last_writer[dst] = stage
-        previous_event = event
-    if not 1 <= len(nodes) <= MAX_EXPLICIT_STAGES or previous_event is not None:
-        raise ExtractError(f"{function}: return a chain of 1 to {MAX_EXPLICIT_STAGES} CCU stages")
-    if used_contexts != contexts or used_views != set(values.values()):
-        raise ExtractError(f"{function}: each declared view, temporary, and context must be used")
+        covered.add(part)
+        if rank.isdigit() and part.isdigit():
+            continue
+        # A dynamic subscript may alias a different subscript. A partial
+        # write alone cannot define an entire group.
+        reaching.append(writer)
+    else:
+        reaching.append(None)  # External input or an uninitialized private value.
+    return tuple(reaching)
 
-    for i, (producer, consumer) in enumerate(zip(nodes, nodes[1:])):
-        value = producer["dst"]
-        uses = sum(value == stage[field] for stage in nodes for field in ("src", "dst"))
-        producer["ms"] = (
-            consumer["data_in"] == i and value in temporaries and uses == 2 and producer["root"] == consumer["root"]
-        )
 
-    compact = (
-        len(nodes) == 2
-        and len(views) == 2
-        and len(temporaries) == 1
-        and nodes[0]["ms"]
-        and nodes[0]["src"] == 0
-        and nodes[1]["dst"] == 1
-        and nodes[0]["root"] is None
-    )
-    return ExplicitProgram(function, nodes, views, len(temporaries), compact)
+def link_def_use(nodes, accesses):
+    """Build both directions of the data and event graph before selecting any handoff."""
+    definitions = {}
+    for i, (node, access) in enumerate(zip(nodes, accesses)):
+        name, rank = access_location(access.source, node, write=False)
+        inputs = reaching_definitions(definitions.get(name, ()), rank) if name else ()
+        node["data_defs"] = inputs
+        node["data_in"] = inputs[0] if len(inputs) == 1 else None
+        node["data_uses"] = []
+        node["event_uses"] = []
+        for producer in inputs:
+            if producer is not None:
+                nodes[producer]["data_uses"].append(i)
+        for producer in access.events:
+            nodes[producer]["event_uses"].append(i)
+        for output in access.outputs:
+            name, rank = access_location(output, node, write=True)
+            if rank:
+                definitions.setdefault(name, []).append((i, rank))
+            else:
+                definitions[name] = [(i, "")]
+
+
+def analyze_def_use(function, nodes, accesses, private, *, routed=False, inline=False):
+    link_def_use(nodes, accesses)
+    for i, (node, access) in enumerate(zip(nodes, accesses)):
+        where = f"{function}, stage {i + 1} ({node['op']})"
+        producer = node["data_in"]
+        if access.source in private and producer is None:
+            raise ExtractError(f"{where}: uninitialized temporary {access.source} on the requested root or rank")
+
+        # Explicit programs already describe one linear mission. Inline
+        # stages get their execution predecessors after graph partitioning.
+        if i and not routed and not inline and i - 1 not in access.events and producer != i - 1:
+            raise ExtractError(f"{where}: no event or reaching data definition from the preceding stage")
+        node["event_in"] = i - 1 if i and (routed or i - 1 in access.events or producer == i - 1) else None
+        node["ms"] = False
+        if producer is not None and (inline or producer == i - 1) and access.source in private:
+            previous = nodes[producer]
+            # These are the EmitExporting / MakeMsChunkSink implementations.
+            # Registration still checks the hardware budget and FORCE_GM.
+            previous["ms"] = (
+                previous["op"] == "Reduce"
+                and node["op"] == "Broadcast"
+                and previous["root"] == node["root"]
+                and previous["data_uses"] == [i]
+            )
+
+
+def explicit_body(function, body, views):
+    return parse_program(function, body, dict.fromkeys(views, "group"), "CcuEvent", routed=False)
 
 
 ROUTED_STAGES = {
@@ -914,8 +972,8 @@ def check_routed_operand(operand, kind, parameters, bounds):
     raise ExtractError(f"invalid {kind} operand {operand}")
 
 
-def routed_call(op, operands, suffix, index):
-    work = f"@work@, {index}u, "
+def routed_call(op, operands, suffix, index, work_name):
+    work = f"{work_name}, {index}u, "
     if op == "PutNotify":
         dst, src, signal, value, notify = operands
         return (
@@ -931,14 +989,146 @@ def routed_call(op, operands, suffix, index):
 
 
 def routed_body(function, body, parameters, result):
-    views = [name for name, kind in parameters.items() if kind == "group"]
-    values = {name: i for i, name in enumerate(views)}
-    temporary = set()
-    contexts = set()
-    events = set()
-    last_writer = {}
-    owners = {}
-    roots = {}
+    return parse_program(function, body, parameters, result, routed=True)
+
+
+class ProgramBindings:
+    """Names visible at one program point in the supported straight-line CCU dialect."""
+
+    def __init__(self, parameters, inline):
+        self.inline = inline
+        self.references = {name for name, kind in parameters.items() if kind in ("signal", "tensor")}
+        self.views = [name for name, kind in parameters.items() if kind == "group"]
+        self.scratch = {}
+        self.declared = set(parameters)
+        self.aliases = {}
+        self.contexts = set()
+        self.events = {}
+        self.roots = {}
+        self.owners = {}
+
+    def declare(self, name):
+        if name in self.declared:
+            raise ExtractError(f"duplicate declaration of {name}")
+        self.declared.add(name)
+
+    def local(self, statement, started):
+        ctx = re.fullmatch(rf"auto\s+({IDENTIFIER})\s*=\s*ccu::GetContext\s*\(\s*\)", statement)
+        scratch = re.fullmatch(SCRATCH_BINDING, statement)
+        alias = re.fullmatch(ALIAS_BINDING, statement)
+        if ctx:
+            if self.inline or started:
+                raise ExtractError("declare contexts before explicit stages")
+            self.declare(ctx[1])
+            self.contexts.add(ctx[1])
+        elif scratch:
+            self.declare(scratch[1])
+            self.scratch[scratch[1]] = self.aliases.get(scratch[2], scratch[2])
+        elif alias:
+            name, target = alias["alias"], alias["target"]
+            self.declare(name)
+            target = self.aliases.get(target, target)
+            if target in self.events:
+                self.events[name] = self.events[target]
+            elif alias["reference"] and (target in self.views or target in self.scratch or target in self.references):
+                self.aliases[name] = target
+            else:
+                raise ExtractError(f"cannot prove a view reference or event copy for {name}")
+        else:
+            return False
+        return True
+
+    def routed_operand(self, arg):
+        name, bracket, index = arg.partition("[")
+        name = name.strip()
+        return self.aliases.get(name, name) + bracket + index
+
+    def inline_transfer(self, operands, peer):
+        """Infer only named tensors, ParallelGroup elements and scalar ranks."""
+        params = {}
+
+        def bind(name, kind):
+            if name in self.scratch or name in self.events or name in self.aliases:
+                raise ExtractError(f"invalid inline {kind} operand {name}")
+            if params.setdefault(name, kind) != kind:
+                raise ExtractError(f"inconsistent inline operand {name}")
+
+        for operand in operands:
+            match = re.fullmatch(rf"({IDENTIFIER})(?:\s*\[\s*({IDENTIFIER}|{RANK_INDEX})\s*\])?", operand)
+            if not match:
+                raise ExtractError(f"invalid tensor operand {operand}")
+            name, index = match.groups()
+            bind(name, "group" if index else "tensor")
+            self.references.add(name)
+            if index and not index.isdigit():
+                bind(index, "peer")
+        if re.fullmatch(IDENTIFIER, peer):
+            bind(peer, "peer")
+        return params
+
+    def collective(self, op, args):
+        src, dst, _, reduce_index = EXPLICIT_OPS[op]
+        root_view = re.fullmatch(ROOTED_VIEW, args[0])
+        root = parse_rank_index(root_view[1]) if root_view else None
+        rooted_operand = re.fullmatch(ROOTED_VIEW, args[1])
+        if rooted_operand and (op in ("Gather", "Scatter") or parse_rank_index(rooted_operand[1]) != root):
+            raise ExtractError("rooted collective operand requires the matching fixed root")
+        names = []
+        for arg, rooted in zip(args, (root_view, rooted_operand)):
+            name = rooted[2] if rooted else arg
+            name = self.aliases.get(name, name)
+            if name not in self.views and name not in self.scratch:
+                if not self.inline or not re.fullmatch(IDENTIFIER, name):
+                    raise ExtractError("expected a named GM view or ScratchLike value")
+                self.declare(name)
+                self.views.append(name)
+            names.append(name)
+        if names[src] == names[dst]:
+            raise ExtractError("collective operands must be distinct rank-indexed views")
+        if self.roots.setdefault(names[0], root) != root:
+            raise ExtractError(f"incompatible roots for view {names[0]}")
+        for name, root_owned in ((names[src], op == "Scatter"), (names[dst], op == "Gather")):
+            owner = ("root", root) if root_owned else ("rank", None)
+            if self.owners.setdefault(name, owner) != owner:
+                raise ExtractError(f"incompatible rank layout for view {name}")
+        reduce = "Sum"
+        if reduce_index is not None:
+            reduction = re.fullmatch(r"(?:::)?(?:pto::comm::)?ReduceOp::(Sum|Min|Max)", args[reduce_index])
+            if not reduction:
+                raise ExtractError("TREDUCE requires Sum, Min, or Max")
+            reduce = reduction[1]
+        return names[src], names[dst], root, reduce
+
+
+def assign_slots(function, bindings, nodes, accesses, routed):
+    """Convert names to ABI slots only after all reads have been resolved."""
+    used = set()
+    for node, access in zip(nodes, accesses):
+        if "route" not in node:
+            used.add(access.source)
+            used.update(access.outputs)
+    if not set(bindings.scratch.values()).issubset(bindings.views):
+        raise ExtractError(f"{function}: ScratchLike must name an external ParallelGroup")
+    if (bindings.inline or not routed) and used != set(bindings.views) | set(bindings.scratch):
+        raise ExtractError(f"{function}: each declared view and temporary must be used")
+    views = [name for name in bindings.views if name in used]
+    temporary_names = tuple(name for name in bindings.scratch if name in used)
+    if len(views) > MAX_EXPLICIT_VIEWS or (not routed and not views):
+        raise ExtractError(f"{function}: expected 1 to {MAX_EXPLICIT_VIEWS} collective views")
+    slots = {name: i for i, name in enumerate([*views, *temporary_names])}
+    for node, access in zip(nodes, accesses):
+        if "route" in node:
+            node["src"] = node["dst"] = MAX_EXPLICIT_VIEWS
+        else:
+            node["src"] = slots[access.source]
+            node["dst"] = slots[access.outputs[0]]
+    return views, temporary_names
+
+
+def parse_program(function, body, parameters, result, *, routed, inline=False):
+    bindings = ProgramBindings(parameters, inline)
+    used_contexts = set()
+    accesses = []
     bounds = set()
     nodes = []
     returned = False
@@ -948,105 +1138,76 @@ def routed_body(function, body, parameters, result):
     for statement_index, statement in enumerate(statements):
         where = f"{function}, statement {statement_index + 1}"
         try:
-            ctx = re.fullmatch(rf"auto\s+({IDENTIFIER})\s*=\s*ccu::GetContext\s*\(\s*\)", statement)
-            scratch = re.fullmatch(
-                rf"auto\s+({IDENTIFIER})\s*=\s*ccu::ScratchLike\s*\(\s*({IDENTIFIER})\s*\[\s*0\s*\]\s*\)", statement
-            )
-            if ctx or scratch:
-                name = (ctx or scratch)[1]
-                if nodes or name in parameters or name in values or name in contexts:
-                    raise ExtractError("declare fresh contexts and scratch views before the stages")
-                if ctx:
-                    contexts.add(name)
-                elif scratch[2] in views:
-                    values[name] = len(values)
-                    temporary.add(values[name])
-                else:
-                    raise ExtractError("ScratchLike must name an external ParallelGroup")
+            if bindings.local(statement, bool(nodes)):
                 continue
             match = re.fullmatch(
-                rf"(?:(?:auto\s+({IDENTIFIER})\s*=\s*)|(return\s+))?(?:::)?(?:pto::comm::)?"
+                rf"(?:(?:(?:const\s+)?auto\s+({IDENTIFIER})\s*=\s*)|(return\s+))?(?:::)?(?:pto::comm::)?"
                 rf"({opcodes})\s*<\s*{CCU_ENGINE}\s*>\s*\((.*)\)",
                 statement,
                 re.S,
             )
             if not match:
+                if inline:
+                    raise ExtractError("expected a standalone inline CCU instruction")
                 raise ExtractError("expected a CCU primitive in a straight-line sequence")
             bind, is_return, opcode, text = match.groups()
             args = _split_args(text)
             rooted = None
-            src = dst = MAX_EXPLICIT_VIEWS
-            input_slot = output_slot = None
+            input_slot = ""
+            outputs = ()
             reduce = "Sum"
             route = None
             stage = len(nodes)
             if opcode in ROUTED_STAGES:
+                if not routed or (inline and opcode not in INLINE_ARITY):
+                    raise ExtractError("expected a collective instruction")
                 op, before_ctx, after_ctx, stage_result = ROUTED_STAGES[opcode]
                 ctx_index = len(before_ctx)
-                required = ctx_index + 1 + len(after_ctx)
+                suffix_start = ctx_index if inline else ctx_index + 1
+                required = suffix_start + len(after_ctx)
                 if len(args) < required:
                     raise ExtractError(f"missing {opcode} operands")
-                route_args, suffix = args[:ctx_index], args[ctx_index + 1 : required]
+                route_args = [bindings.routed_operand(arg) for arg in args[:ctx_index]]
+                suffix = args[suffix_start:required]
+                route_params = bindings.inline_transfer(route_args, suffix[0]) if inline else parameters
+                route_bounds = set() if inline else bounds
                 for operand, kind in zip(route_args + suffix, before_ctx + after_ctx):
-                    check_routed_operand(operand, kind, parameters, bounds)
-                route = routed_call(op, route_args, suffix, stage)
+                    check_routed_operand(operand, kind, route_params, route_bounds)
+                # Keep operands symbolic until partitioning assigns local stage indices.
+                route = (route_args, suffix)
                 may_timeout |= op == "SignalWait"
-                payload = {"Put": (1, 0), "Get": (1, 0), "PutNotify": (1, 0)}.get(op)
-                if payload is not None:
-                    input_slot, output_slot = (route_args[i].split("[", 1)[0].strip() for i in payload)
+                if op in ("Put", "Get", "PutNotify"):
+                    dst_operand, input_slot = ("".join(arg.split()) for arg in route_args[:2])
+                    outputs = (dst_operand, route_args[2]) if op == "PutNotify" else (dst_operand,)
                 elif op == "SignalNotify":
-                    output_slot = route_args[0]
+                    outputs = (route_args[0],)
                 else:
                     input_slot = route_args[0]
             else:
                 if may_timeout:
                     raise ExtractError("a bounded signal wait must follow the final collective stage")
                 op = OPS[opcode]
-                src_index, dst_index, ctx_index, reduce_index = EXPLICIT_OPS[op]
-                required = ctx_index + 1
+                ctx_index = EXPLICIT_OPS[op][2]
+                required = ctx_index if inline else ctx_index + 1
                 stage_result = "CcuEvent"
                 if len(args) < required:
                     raise ExtractError(f"missing {opcode} operands")
-                root_view = re.fullmatch(rf"ccu::WithRoot\s*<\s*({RANK_INDEX})\s*>\s*\(\s*({IDENTIFIER})\s*\)", args[0])
-                if root_view:
-                    rooted, args[0] = parse_rank_index(root_view[1]), root_view[2]
-                rooted_operand = re.fullmatch(
-                    rf"ccu::WithRoot\s*<\s*({RANK_INDEX})\s*>\s*\(\s*({IDENTIFIER})\s*\)", args[1]
-                )
-                if rooted_operand:
-                    if op in ("Gather", "Scatter") or parse_rank_index(rooted_operand[1]) != rooted:
-                        raise ExtractError("rooted collective operand requires the matching fixed root")
-                    args[1] = rooted_operand[2]
-                if args[0] not in values or args[1] not in values or args[0] == args[1]:
-                    raise ExtractError("collective operands must be distinct rank-indexed views")
-                src, dst = values[args[src_index]], values[args[dst_index]]
-                input_slot, output_slot = args[src_index], args[dst_index]
-                group = args[0]
-                if group in roots and roots[group] != rooted:
-                    raise ExtractError(f"incompatible roots for view {group}")
-                roots[group] = rooted
-                for slot, root_owned in ((input_slot, op == "Scatter"), (output_slot, op == "Gather")):
-                    owner = ("root", rooted) if root_owned else ("rank", None)
-                    if slot in owners and owners[slot] != owner:
-                        raise ExtractError(f"incompatible rank layout for view {slot}")
-                    owners[slot] = owner
-                if src in temporary:
-                    if input_slot not in last_writer:
-                        raise ExtractError("uninitialized temporary")
-                    previous = nodes[last_writer[input_slot]]
-                    if (
-                        previous["op"] == "Reduce"
-                        and previous["root"] is not None
-                        and (op != "Broadcast" or previous["root"] != rooted)
-                    ):
-                        raise ExtractError("the private Reduce result is initialized only on its root")
-                if reduce_index is not None:
-                    match_reduce = re.fullmatch(r"(?:::)?(?:pto::comm::)?ReduceOp::(Sum|Min|Max)", args[reduce_index])
-                    if not match_reduce:
-                        raise ExtractError("TREDUCE requires Sum, Min, or Max")
-                    reduce = match_reduce[1]
-            if args[ctx_index] not in contexts or any(dependency not in events for dependency in args[required:]):
+                input_slot, output_slot, rooted, reduce = bindings.collective(op, args)
+                outputs = (output_slot,)
+            if (not inline and args[ctx_index] not in bindings.contexts) or any(
+                dependency not in bindings.events for dependency in args[required:]
+            ):
                 raise ExtractError(f"{opcode} requires a local context and earlier event dependencies")
+            if inline or not routed:
+                if not inline:
+                    if args[ctx_index] in used_contexts:
+                        raise ExtractError(f"{opcode} requires its own local CCU context")
+                    used_contexts.add(args[ctx_index])
+                elif not bind:
+                    raise ExtractError("bind inline CCU instructions with [const] auto")
+                if not (bind or is_return) or len(args) > required + 1:
+                    raise ExtractError(f"bind each {opcode} event and return the final stage event")
+            dependencies = tuple(bindings.events[name] for name in args[required:])
             if is_return:
                 if statement_index != len(statements) - 1 or stage_result != result:
                     raise ExtractError(f"{opcode} must match the final result type {result}")
@@ -1054,54 +1215,59 @@ def routed_body(function, body, parameters, result):
             if stage_result == "bool" and not is_return:
                 raise ExtractError("the straight-line compiler exposes a signal TTEST as the final bool result")
             if bind:
-                if stage_result == "void" or bind in parameters or bind in contexts or bind in values or bind in events:
+                if stage_result == "void":
                     raise ExtractError("expected a distinct event binding")
-                events.add(bind)
-            nodes.append(
-                {
-                    "op": op,
-                    "src": src,
-                    "dst": dst,
-                    "root": rooted,
-                    "reduce": reduce,
-                    "ms": False,
-                    "event_in": stage - 1 if stage else None,
-                    "data_in": last_writer.get(input_slot),
-                }
-            )
+                bindings.declare(bind)
+                bindings.events[bind] = stage
+            accesses.append(StageAccess(input_slot, outputs, dependencies))
+            nodes.append({"op": op, "root": rooted, "reduce": reduce, "bind": bind})
             if route is not None:
                 nodes[-1]["route"] = route
-            if output_slot is not None:
-                last_writer[output_slot] = stage
+                if inline:
+                    nodes[-1]["params"] = route_params
+                    nodes[-1]["bounds"] = tuple(sorted(route_bounds))
         except ExtractError as exc:
             raise ExtractError(f"{where}: {exc}") from exc
-    if not 1 <= len(nodes) <= MAX_EXPLICIT_STAGES or (result != "void" and not returned):
-        raise ExtractError(f"{function}: expected 1 to {MAX_EXPLICIT_STAGES} stages and a {result} result")
-    used = {node[side] for node in nodes if "route" not in node for side in ("src", "dst")}
-    views = [name for name in views if values[name] in used]
-    temporary &= used
-    if len(views) > MAX_EXPLICIT_VIEWS:
-        raise ExtractError(f"{function}: too many collective views")
-    slots = {old: index for index, old in enumerate([values[name] for name in views] + sorted(temporary))}
-    temporary = {slots[old] for old in temporary}
-    for node in nodes:
-        if "route" not in node:
-            node["src"] = slots[node["src"]]
-            node["dst"] = slots[node["dst"]]
-    for index, (producer, consumer) in enumerate(zip(nodes, nodes[1:])):
-        value = producer["dst"]
-        uses = sum(value == stage[field] for stage in nodes if "route" not in stage for field in ("src", "dst"))
-        producer["ms"] = (
-            "route" not in producer
-            and "route" not in consumer
-            and value in temporary
-            and consumer["data_in"] == index
-            and uses == 2
-            and producer["root"] == consumer["root"]
+    if not 1 <= len(nodes) <= MAX_PROGRAM_STAGES or (not inline and result != "void" and not returned):
+        raise ExtractError(f"{function}: expected 1 to {MAX_PROGRAM_STAGES} stages and a {result} result")
+    if not routed and used_contexts != bindings.contexts:
+        raise ExtractError(f"{function}: each declared context must be used")
+    analyze_def_use(function, nodes, accesses, bindings.scratch, routed=routed, inline=inline)
+    views, temporary_names = assign_slots(function, bindings, nodes, accesses, routed)
+    if inline and routed:
+        return inline_mission(ExplicitProgram(function, nodes, views, temporary_names, False))
+    if not routed:
+        compact = (
+            len(nodes) == 2
+            and len(views) == 2
+            and len(temporary_names) == 1
+            and nodes[0]["ms"]
+            and nodes[0]["src"] == 0
+            and nodes[1]["dst"] == 1
+            and nodes[0]["root"] is None
         )
+        return ExplicitProgram(function, nodes, views, temporary_names, compact)
     return ExplicitProgram(
-        function, nodes, views, len(temporary), False, tuple(parameters.items()), result, tuple(sorted(bounds))
+        function, nodes, views, temporary_names, False, tuple(parameters.items()), result, tuple(sorted(bounds))
     )
+
+
+def inline_mission(program):
+    """A partition captures only the views, tensors and ranks it uses."""
+    if not any("route" in node for node in program.nodes):
+        return program
+    params = dict.fromkeys(program.views, "group")
+    bounds = set()
+    for node in program.nodes:
+        if "route" not in node:
+            continue
+        for name, kind in node["params"].items():
+            if params.setdefault(name, kind) != kind:
+                raise ExtractError(f"{program.name}: inconsistent inline operand {name}")
+        bounds.update(node["bounds"])
+    if set(params) & ({n["bind"] for n in program.nodes} | set(program.temporary_names)):
+        raise ExtractError(f"{program.name}: inline transfer references an event or private temporary")
+    return program._replace(params=tuple(params.items()), bounds=tuple(sorted(bounds)))
 
 
 def render_routed_submit(program):
@@ -1135,7 +1301,11 @@ def render_routed_submit(program):
             f"static_cast<uint32_t>({index}) < static_cast<uint32_t>({name}.GetSize())"
         )
     checks.extend(f"BindCcuRoutedView({work_name}, {index}u, {name})" for index, name in enumerate(program.views))
-    checks.extend(node["route"].replace("@work@", work_name) for node in program.nodes if "route" in node)
+    checks.extend(
+        routed_call(node["op"], *node["route"], index, work_name)
+        for index, node in enumerate(program.nodes)
+        if "route" in node
+    )
     body = "\n".join(f"    if (!({check})) {{ return {{}}; }}" for check in checks)
     slots = ", ".join(f"{node[field]}u" for node in program.nodes for field in ("src", "dst"))
     template = f"template <{', '.join(template_params)}>\n" if template_params else ""
@@ -1221,6 +1391,645 @@ def function_definitions(scan, declaration):
             body_begin += 1
         if body_begin < len(scan) and scan[body_begin] == "{":
             yield entry["name"], args_begin, args_end, body_begin, _match_span(scan, body_begin, "{", "}")
+
+
+def inline_starts(scan):
+    # Only a context-free first stage opts in. Direct instructions supply a context.
+    for call in re.finditer(INLINE_CALL, scan):
+        close = _match_span(scan, call.end() - 1, "(", ")")
+        if len(_split_args(scan[call.end() : close])) == INLINE_ARITY[call["instruction"]]:
+            yield call.start()
+
+
+def inline_entries(scan):
+    starts = set(inline_starts(scan))
+    if not starts:
+        return
+    for name, _, _, begin, end in function_definitions(scan, AIV_DECLARATION):
+        inside = [pos for pos in starts if begin < pos < end]
+        if inside:
+            yield name, begin, end
+            starts.difference_update(inside)
+    if starts:
+        raise ExtractError(
+            "context-free CCU call outside a recognized __global__ __aicore__ or __global__ AICORE entry"
+        )
+
+
+def inline_stage_calls(function, body):
+    bindings = {stage.start("instruction"): stage for stage in INLINE_BINDING.finditer(body)}
+    calls = {call.start(): call for call in re.finditer(INLINE_CALL, body)}
+    locals_by_position = {match.start("name"): match for match in LOCAL_EVENT_BINDING.finditer(body)}
+    aliases = {m.start("alias"): m["target"] for m in INLINE_LOCAL.finditer(body) if m["alias"]}
+    events_by_block = {}
+    for position, nesting in inline_scopes(body, sorted(calls.keys() | locals_by_position.keys())):
+        blocks = [offset for token, offset in nesting if token == "{"]
+
+        def is_event(name):
+            visible = (events_by_block.get(block, {}) for block in reversed(blocks))
+            return next((events[name] for events in visible if name in events), False)
+
+        if position in locals_by_position:
+            local = locals_by_position[position]
+            # A declaration used as an unbraced substatement ends at its own semicolon.
+            if nesting[-1][0] == "{" and not UNBRACED_BODY.search(body, 0, local.start()):
+                events_by_block.setdefault(blocks[-1], {})[local["name"]] = is_event(aliases.get(position))
+            continue
+        call = calls[position]
+        close = _match_span(body, call.end() - 1, "(", ")")
+        args = _split_args(body[call.end() : close])
+        arity = INLINE_ARITY[call["instruction"]]
+        if len(args) != arity:
+            if len(args) != arity + 1:
+                continue
+            if not is_event(args[-1]):
+                continue
+        stage = bindings.get(call.start("instruction"))
+        if stage is None:
+            raise ExtractError(
+                f"{function}: bind inline CCU instructions with [const] auto in a braced statement block"
+            )
+        events_by_block.setdefault(blocks[-1], {})[stage["event"]] = True
+        yield stage, args, close
+
+
+def inline_scopes(body, positions):
+    nesting = []
+    tokens = iter(re.finditer(r"[{}()\[\]]", body))
+    token = next(tokens, None)
+    for position in positions:
+        while token and token.start() < position:
+            if token[0] in "{([":
+                nesting.append((token[0], token.start()))
+            elif nesting:
+                nesting.pop()
+            token = next(tokens, None)
+        yield position, nesting
+
+
+def inline_stage_block(function, body, stages):
+    block = None
+    for _, nesting in inline_scopes(body, [stage.start("binding") for stage in stages]):
+        if not nesting or nesting[-1][0] != "{" or (block is not None and nesting[-1][1] != block):
+            raise ExtractError(f"{function}: inline CCU stages must execute in the same braced block")
+        block = nesting[-1][1]
+    return block
+
+
+def referenced_intermediates(tail, removed):
+    # Track block-local redeclarations after the chain, using the same brace
+    # offsets as stage discovery. A member or qualified name is never the local.
+    declarations = {
+        match.start("name")
+        for match in re.finditer(
+            rf"(?<=[{{}};])\s*(?:(?:const|constexpr|static|volatile)\s+)*"
+            rf"(?:auto|bool|int|unsigned|u?int\d+_t|size_t|(?:pto::comm::)?Ccu(?:Event|ExecContext))"
+            rf"(?:\s+|\s*[&*]+\s*)(?P<name>{IDENTIFIER})(?=\s*[;=({{])",
+            tail,
+        )
+    }
+    uses = {m.start(): m[0] for m in re.finditer(IDENTIFIER, tail) if m[0] in removed}
+    shadowed = {}
+    for position, nesting in inline_scopes(tail, uses):
+        name = uses[position]
+        if tail[:position].rstrip().endswith((".", "->", "::")):
+            continue
+        if position in declarations and nesting and nesting[-1][0] == "{":
+            shadowed.setdefault(nesting[-1][1], set()).add(name)
+        if not any(name in shadowed.get(offset, ()) for _, offset in nesting):
+            yield name
+
+
+# Only local arithmetic with known effects may be crossed. In particular, a
+# wait-event overload, GM transfer or opaque call is a scheduling barrier.
+TILE_ARITY = {"TABS": 2, "TNEG": 2, "TADD": 3, "TSUB": 3, "TMUL": 3, "TMAX": 3, "TMIN": 3}
+TILE_ARITHMETIC = re.compile(
+    rf"(?:(?:const\s+)?auto\s+({IDENTIFIER})\s*=\s*)?(?:::)?(?:pto::)?({'|'.join(TILE_ARITY)})\s*\(([^()]*)\)"
+)
+SCALAR_TYPE = r"(?:auto|bool|float|double|int|unsigned(?:\s+int)?|(?:std::)?(?:u?int\d+_t|size_t))"
+SCALAR_ASSIGN = re.compile(rf"(?:(?:const\s+)?{SCALAR_TYPE}\s+)?({IDENTIFIER})\s*([+*\-^|&]?=)\s*(.+)", re.S)
+SCALAR_ATOM = rf"(?:{IDENTIFIER}|(?:0[xX][\da-fA-F]+|\d+)[uUlL]*)"
+SCALAR_EXPR = re.compile(rf"{SCALAR_ATOM}(?:\s*(?:[+*\-^|&]|<<|>>)\s*{SCALAR_ATOM})*")
+
+
+class AivAccess(NamedTuple):
+    writes: frozenset
+    reads: frozenset
+
+
+def local_scalars(prefix):
+    """Only trust single builtin declarations in the innermost straight-line scope."""
+    names = set()
+    # Do not reuse a declaration from a completed inner block.
+    start = max(prefix.rfind("{"), prefix.rfind("}")) + 1
+    for statement in prefix[start:].split(";"):
+        match = re.fullmatch(
+            rf"\s*(?:const\s+)?{SCALAR_TYPE}\s+({IDENTIFIER})\s*(?:=\s*({SCALAR_EXPR.pattern}))?\s*", statement
+        )
+        if match and (not re.search(r"\bauto\b", statement) or (match[2] and scalar_reads(match[2]) <= names)):
+            names.add(match[1])
+    return names
+
+
+def scalar_reads(expr):
+    return set(re.findall(rf"\b{IDENTIFIER}", expr))
+
+
+def aiv_access(statement, scalars):
+    tile = TILE_ARITHMETIC.fullmatch(statement)
+    if tile:
+        event, opcode, operands = tile.groups()
+        args = [arg.strip() for arg in operands.split(",")]
+        if len(args) == TILE_ARITY[opcode] and all(re.fullmatch(IDENTIFIER, arg) for arg in args):
+            outputs = [args[0], event] if event else [args[0]]
+            return AivAccess(frozenset(outputs), frozenset(args[1:]))
+    scalar = SCALAR_ASSIGN.fullmatch(statement)
+    if scalar and SCALAR_EXPR.fullmatch(scalar[3]):
+        dst, op, expr = scalar.groups()
+        reads = scalar_reads(expr)
+        if op != "=":
+            reads.add(dst)
+        declaration = scalar.start(1) > 0
+        if declaration:
+            scalars.discard(dst)
+        if reads <= scalars and (declaration or dst in scalars):
+            scalars.add(dst)
+            return AivAccess(frozenset([dst]), frozenset(reads))
+    return None
+
+
+def observe_scratch(where, statement, spelling, stage, writes, nodes):
+    """Resolve AIV uses using the same rank coverage and kill rules as CCU reads."""
+    prior = [(i, r) for i, r in writes if i < stage]
+    for match in re.finditer(rf"\b{re.escape(spelling)}\b(?:\s*\[\s*(0|[1-9]\d*)[uU]?\s*\])?", statement):
+        # A dynamic subscript or an entire group may expose any rank.
+        rank = match[1] or ""
+        reaching = reaching_definitions(prior, rank)
+        if None in reaching:
+            required = f"rank {rank}" if rank else "all ranks"
+            raise ExtractError(f"{where}: uninitialized temporary {spelling}: need prior writes covering {required}")
+        for producer in reaching:
+            nodes[producer]["ms"] = False
+
+    # Even a plain call can retain a pointer or derived view. Keep later
+    # writes to this allocation visible through any such alias.
+    for writer, _ in writes:
+        if writer >= stage:
+            nodes[writer]["ms"] = False
+
+
+def scratch_binding(program, name):
+    """A later mission may be the first one to constrain the group's root."""
+    fallback = None
+    for i, part in enumerate(program.parts):
+        if name not in part.views:
+            continue
+        slot = part.views.index(name)
+        if fallback is None:
+            fallback = (i, slot)
+        for node in part.nodes:
+            rooted = "src" if node["op"] in ("Reduce", "Gather") else "dst"
+            if node[rooted] == slot:
+                return i, slot
+    return fallback
+
+
+class DependencyGraph:
+    """CCU stages use source indices. AIV statements occupy the remaining vertices."""
+
+    def __init__(self, nodes):
+        self.count = len(nodes)
+        self.predecessors = [set() for _ in nodes]
+        self.writers = {}
+        self.readers = {}
+        for index, node in enumerate(nodes):
+            self.predecessors[index].update(d for d in node["data_defs"] if d is not None)
+            for consumer in node["event_uses"]:
+                self.predecessors[consumer].add(index)
+            if "route" in node:
+                # Dynamic peer windows may alias other operands and are not
+                # covered by the host's disjoint-buffer checks. Preserve order
+                # across each transfer without manufacturing a fusion edge.
+                self.predecessors[index].update(range(index))
+                for later in range(index + 1, self.count):
+                    self.predecessors[later].add(index)
+        # The caller waits on the last event for the entire entry.
+        self.predecessors[-1].update(range(self.count - 1))
+
+    def access(self, vertex, reads, writes):
+        """Add RAW, WAR and WAW edges in source order, including AIV accesses."""
+        dependencies = self.predecessors[vertex]
+        for name in reads | writes:
+            if name in self.writers:
+                dependencies.add(self.writers[name])
+        for name in writes:
+            dependencies.update(self.readers.pop(name, ()))
+            self.writers[name] = vertex
+        for name in reads - writes:
+            self.readers.setdefault(name, set()).add(vertex)
+
+    def aiv(self, stage, barrier):
+        vertex = len(self.predecessors)
+        # Source edits never permute AIV statements relative to each other.
+        self.predecessors.append({vertex - 1} if vertex > self.count else set())
+        if barrier:
+            self.predecessors[vertex].update(range(stage))
+            for i in range(stage, self.count):
+                self.predecessors[i].add(vertex)
+        return vertex
+
+    def topological_order(self, chains):
+        """Contract CCU chains, rejecting cycles through another chain or an AIV vertex."""
+        owner = {stage: chain[0] for chain in chains for stage in chain}
+        pending = {}
+        for vertex, edges in enumerate(self.predecessors):
+            target = owner.get(vertex, vertex)
+            deps = pending.setdefault(target, set())
+            deps.update(owner.get(src, src) for src in edges)
+            deps.discard(target)
+        successors = {i: [] for i in pending}
+        for i, deps in pending.items():
+            for src in deps:
+                successors[src].append(i)
+        ready = [i for i, deps in pending.items() if not deps]
+        heapq.heapify(ready)
+        result = []
+        while ready:
+            vertex = heapq.heappop(ready)
+            if vertex < self.count:
+                result.append(vertex)
+            del pending[vertex]
+            for dst in successors[vertex]:
+                pending[dst].remove(vertex)
+                if not pending[dst]:
+                    heapq.heappush(ready, dst)
+        return None if pending else result
+
+    def missions(self, nodes, exposed):
+        # The device executes a linear chain. Join a tail to a head only on
+        # a real data/event edge, never on a WAR, WAW or scheduling fence.
+        candidates = []
+        for i, node in enumerate(nodes):
+            if node["bind"] in exposed:
+                continue
+            uses = set(node["event_uses"])
+            uses.update(j for j in node["data_uses"] if nodes[j]["data_in"] == i)
+            for j in uses:
+                handoff = node["ms"] and nodes[j]["data_in"] == i
+                candidates.append((not handoff, j - i, i, j))
+        chains = {i: (i,) for i in range(self.count)}
+        for _, _, i, j in sorted(candidates):
+            start = next((k for k, chain in chains.items() if chain[-1] == i), None)
+            if start is None or j not in chains:
+                continue
+            trial = chains.copy()
+            trial[start] += trial.pop(j)
+            if self.topological_order(trial.values()) is not None:
+                chains = trial
+        order = self.topological_order(chains.values())
+        if order is None:
+            raise ExtractError("cyclic AIV/CCU dependencies")
+        return [chains[i] for i in order]
+
+
+def schedule_inline_program(function, prefix, program, removed, gaps, aliases):
+    graph = DependencyGraph(program.nodes)
+    observed = set()
+    slots = [*program.views, *program.temporary_names]
+    accesses = []
+    for node in program.nodes:
+        if "route" in node:
+            (dst, src), _ = node["route"]
+            indices = {name for name, kind in node["params"].items() if kind == "peer"}
+            accesses.append(({src.partition("[")[0].strip()} | indices, dst.partition("[")[0].strip()))
+        else:
+            accesses.append(({slots[node["src"]]}, slots[node["dst"]]))
+    reads = set().union(*(sources for sources, _ in accesses))
+    writes = {dst for _, dst in accesses} | {n["bind"] for n in program.nodes} | removed
+    # Track simple aliases in scope on entry, including a view that is itself
+    # a reference. Treat either spelling as the same storage.
+    outer_aliases = [m for m in INLINE_LOCAL.finditer(prefix) if m["alias"]]
+    # A bare name can also stand for a volatile access or an indirect
+    # reference. Do not move a submit across such a load or store.
+    indirect = set(
+        re.findall(
+            rf"\b(?:volatile\s+(?:{SCALAR_TYPE}\s+)?|{SCALAR_TYPE}\s+(?:volatile\s+)|{SCALAR_TYPE}\s*&\s*)"
+            rf"({IDENTIFIER})\b",
+            prefix,
+        )
+    )
+    for names in (reads, writes, indirect):
+        for match in reversed(outer_aliases):
+            if match["alias"] in names:
+                names.add(match["target"])
+        for match in outer_aliases:
+            if match["target"] in names:
+                names.add(match["alias"])
+
+    events = {n["bind"]: i for i, n in enumerate(program.nodes)}
+    definitions = {}
+    for i, (node, (_, dst)) in enumerate(zip(program.nodes, accesses)):
+        name, rank = access_location(dst, node, write=True)
+        definitions.setdefault(name, []).append((i, rank))
+    scalars = local_scalars(prefix)
+    effects = []
+    storage = {m["alias"]: m["target"] for m in outer_aliases}
+    storage.update(aliases)
+
+    def canonical(name):
+        seen = set()
+        while name in storage:
+            if name in seen:
+                raise ExtractError(f"{function}: cyclic alias for {name}")
+            seen.add(name)
+            name = storage[name]
+        return name
+
+    cursor = 0
+    for stage, statement in [*gaps, (len(program.nodes), None)]:
+        while cursor < stage:
+            node = program.nodes[cursor]
+            sources, dst = accesses[cursor]
+            graph.access(cursor, {canonical(name) for name in sources}, {canonical(dst), node["bind"]})
+            cursor += 1
+        if statement is None:
+            break
+        where = f"{function}: AIV statement after CCU stage {stage}"
+        if re.search(r"\b(?:return|break|continue|goto|throw|co_return)\b|[{}]", statement):
+            raise ExtractError(f"{where} may bypass a CCU mission")
+        effect = aiv_access(statement, scalars)
+        names = set(re.findall(IDENTIFIER, statement))
+        conflict = set()
+        if effect is not None:
+            conflict = (effect.writes & (reads | writes)) | (effect.reads & writes)
+        barrier = effect is None or bool(conflict or names & indirect)
+        vertex = graph.aiv(stage, barrier)
+        if effect is not None:
+            graph.access(vertex, {canonical(n) for n in effect.reads}, {canonical(n) for n in effect.writes})
+        if barrier:
+            for spelling in names & (reads | writes):
+                name = spelling
+                while name in aliases:
+                    observed.add(name)
+                    name = aliases[name]
+                observed.add(name)
+                if name in program.temporary_names:
+                    observe_scratch(where, statement, spelling, stage, definitions[name], program.nodes)
+                if name in events:
+                    if events[name] >= stage:
+                        raise ExtractError(f"{where} has a CCU dependency on {name} before its definition")
+                    graph.predecessors[vertex].add(events[name])
+            assignment = SCALAR_ASSIGN.fullmatch(statement)
+            if assignment and assignment[1] in reads | writes:
+                raise ExtractError(f"{where} has a CCU dependency on {assignment[1]} that changes its binding")
+        effects.append((stage, effect, frozenset(names & (reads | writes))))
+    chains = graph.missions(program.nodes, observed)
+    return chains, observed, tuple(effects)
+
+
+def partition_inline_program(program, chains, observed):
+    """Rebase both the data-flow graph and the buffer ABI independently for each mission."""
+    if len(chains) > 4:
+        raise ExtractError(f"{program.name}: more than 4 missions require additional channel notifications")
+    names = [*program.views, *program.temporary_names]
+    parts = []
+    for chain in chains:
+        stages = [program.nodes[i] for i in chain]
+        remap = {src: dst for dst, src in enumerate(chain)}
+        for i, stage in enumerate(stages):
+            stage["event_in"] = chain[i - 1] if i else None
+            # Global use counts and AIV visibility were checked before partitioning.
+            if i + 1 == len(chain) or stages[i + 1]["data_in"] != chain[i]:
+                stage["ms"] = False
+        if len(chains) == 1:
+            return program
+        collectives = [n for n in stages if "route" not in n]
+        used = sorted({n[key] for n in collectives for key in ("src", "dst")})
+        gm_slots = {n["dst"] for n in collectives if not n["ms"]}
+        gm_slots.update(n["src"] for j, n in enumerate(collectives) if not j or not collectives[j - 1]["ms"])
+        views = [i for i in used if i < len(program.views) or (names[i] in observed and i in gm_slots)]
+        if collectives and not views:
+            # A mission between two private boundaries still needs a shape.
+            views = [min(gm_slots)]
+            observed.add(names[views[0]])
+        temps = [i for i in used if i not in views]
+        if len(views) > MAX_EXPLICIT_VIEWS:
+            raise ExtractError(f"{program.name}: each mission needs 1 to {MAX_EXPLICIT_VIEWS} GM views")
+        slots = views + temps
+        nodes = []
+        for stage in stages:
+            node = dict(stage)
+            if "route" not in stage:
+                node.update(src=slots.index(stage["src"]), dst=slots.index(stage["dst"]))
+            for key in ("event_in", "data_in"):
+                node[key] = remap.get(stage[key])
+            node["data_defs"] = tuple(remap.get(d) for d in stage["data_defs"])
+            for key in ("event_uses", "data_uses"):
+                node[key] = [remap[d] for d in stage[key] if d in remap]
+            nodes.append(node)
+        parts.append(
+            ExplicitProgram(
+                f"{program.name}_M{len(parts)}",
+                nodes,
+                [names[i] for i in views],
+                tuple(names[i] for i in temps),
+                False,
+                global_slots=tuple(slots),
+            )
+        )
+    return program._replace(parts=tuple(inline_mission(part) for part in parts))
+
+
+def partition_edits(program, stages, spans, body, observed):
+    replacements = {}
+    edits = []
+    ends = dict(spans)
+    first_use = {}
+    by_event = {s["event"]: s for s in stages}
+    submitted_at = {}
+    start = 0
+    for part in program.parts or (program,):
+        stop = start + len(part.nodes)
+        last = by_event[part.nodes[-1]["bind"]]
+        operands = [name for name, _ in part.params] if part.params else part.views
+        submit = f"{last['binding']} = {part.name}({', '.join(operands)});"
+        if start:
+            submit = "pipe_barrier(PIPE_ALL); dsb(DSB_DDR);\n" + submit
+        if stop < len(stages):
+            # Replace an immediate explicit wait with the checked wait, once.
+            end = ends[last.start("binding")]
+            wait = re.match(rf"\s*{last['event']}\s*\.\s*Wait\s*\(\s*\)\s*;", body[end:])
+            if wait:
+                edits.append((end, end + wait.end(), ""))
+            submit += f"\nif (!{last['event']}.Wait()) trap();"
+        # Barriers pin every CCU on either side. Within each such interval
+        # the original call slots are interchangeable across local arithmetic.
+        position = stages[start].start("binding")
+        submitted_at[last["event"]] = position
+        replacements[position] = submit
+        for view in part.views:
+            first_use.setdefault(view, position)
+        start = stop
+
+    aliases = {}
+    for a, b in spans:
+        replacement = replacements.get(a, "")
+        # Declarations used only by the CCU disappear. Restore AIV-visible
+        # aliases in their original scope and materialize observed scratch.
+        for local in INLINE_LOCAL.finditer("{" + body[a:b]):
+            if local["alias"]:
+                aliases[local["alias"]] = aliases.get(local["target"], local["target"])
+                if local["alias"] in observed:
+                    # The defining submit may move past the original alias.
+                    position = submitted_at.get(aliases[local["alias"]], a)
+                    if position > a:
+                        replacements[position] += "\n" + local[1] + ";"
+                    else:
+                        replacement += local[1] + ";\n"
+            elif local["scratch"]:
+                name, like = re.fullmatch(SCRATCH_BINDING, local["scratch"]).groups()
+                if name not in observed:
+                    continue
+                index, slot = scratch_binding(program, name)
+                storage = f"{program.name}_storage_{name}"
+                like = aliases.get(like, like)
+                declaration = (
+                    f"typename std::remove_reference_t<decltype({like})>::value_type {storage}[pto::comm::ccu::kCcuProgramMaxRanks];\n"
+                    f"auto {name} = pto::comm::ccu::PartitionScratch(ptoCcuContext_{program.name}, {index}u, {slot}u, {like}, {storage});\n"
+                )
+                # A later stage can move to the beginning of this mission.
+                # Keep its newly materialized argument in scope at the submit.
+                if first_use[name] < a:
+                    edits.append((first_use[name], first_use[name], declaration))
+                else:
+                    replacement += declaration
+        edits.append((a, b, replacement))
+    return sorted(edits)
+
+
+def inline_region(function, body, calls, start):
+    """Collect the CCU-only program and exact edit spans. Leave AIV source text untouched."""
+    first = calls[0][0].start("binding")
+    statements = [body[start:first]]
+    spans = [(start, first)] if start < first else []
+    names = {stage["event"] for stage, _, _ in calls}
+    for _, args, _ in calls:
+        for arg in args[:2]:
+            rooted = re.fullmatch(ROOTED_VIEW, arg)
+            names.add(rooted[2] if rooted else arg.partition("[")[0].strip())
+    aliases = {m["alias"]: m["target"] for m in INLINE_LOCAL.finditer("{" + body[start:first]) if m["alias"]}
+    names.update(aliases)
+    gaps = []
+    end = first
+    for index, (stage, _, close) in enumerate(calls):
+        begin = stage.start("binding")
+        for part in re.finditer(r"[^\s;][^;]*(?:;|$)", body[end:begin]):
+            text = part[0]
+            if not text.endswith(";"):
+                raise ExtractError(f"{function}: incomplete statement between inline CCU stages")
+            statement = text[:-1].rstrip()
+            scratch = re.fullmatch(SCRATCH_BINDING, statement)
+            alias = re.fullmatch(ALIAS_BINDING, statement)
+            if scratch:
+                names.add(scratch[1])
+            elif alias and (alias["target"] in names or alias["alias"] in names):
+                names.add(alias["alias"])
+                aliases[alias["alias"]] = alias["target"]
+            else:
+                gaps.append((index, statement))
+                continue
+            statements.append(text)
+            spans.append((end + part.start(), end + part.end()))
+        semicolon = re.match(r"\s*;", body[close + 1 :])
+        if not semicolon:
+            raise ExtractError(f"{function}: an inline CCU instruction must be the whole initializer")
+        end = close + 1 + semicolon.end()
+        statements.append(body[begin:end])
+        spans.append((begin, end))
+    return " ".join(statements), spans, aliases, gaps
+
+
+def parse_inline_program(function, body, program_name):
+    calls = list(inline_stage_calls(function, body))
+    if not calls:
+        raise ExtractError(f"{function}: no inline CCU instruction chain found")
+    stages = [stage for stage, _, _ in calls]
+    block = inline_stage_block(function, body, stages)
+    first = stages[0].start("binding")
+    start = cursor = first
+    # Only remove declarations belonging to this range. A declaration
+    # before the first ScratchLike remains part of the AIV program.
+    for match in reversed(list(INLINE_LOCAL.finditer(body, block, first))):
+        if body[match.end() : cursor].strip():
+            break
+        cursor = match.start(1)
+        if match["scratch"]:
+            start = cursor
+
+    region, spans, aliases, gaps = inline_region(function, body, calls, start)
+    end = spans[-1][1]
+    routed = any(stage["instruction"] in ROUTED_STAGES for stage in stages)
+    program = parse_program(program_name, "{" + region + "}", {}, "CcuEvent", routed=routed, inline=True)
+    if len(program.nodes) != len(calls):
+        raise ExtractError(f"{function}: ambiguous inline CCU instruction or context")
+    if re.search(r"\bccu::ScratchLike\s*\(", body[:start] + body[end:]):
+        raise ExtractError(f"{function}: declare ScratchLike values immediately before the inline CCU stages")
+    removed = set(program.temporary_names) | {stage["event"] for stage in stages[:-1]}
+    removed.update(aliases)
+    chains, observed, effects = schedule_inline_program(function, body[:start], program, removed, gaps, aliases)
+    program = partition_inline_program(program, chains, observed)
+    # A terminal event of an earlier mission remains bound to its checked submit.
+    removed.difference_update(part.nodes[-1]["bind"] for part in program.parts)
+    block_end = _match_span(body, block, "{", "}")
+    if escaped := sorted(set(referenced_intermediates(body[end:block_end], removed))):
+        raise ExtractError(f"{function}: inline CCU intermediate escapes its instruction chain: {', '.join(escaped)}")
+    edits = partition_edits(program, stages, spans, body, observed)
+    return program, (effects, removed), edits
+
+
+def lower_inline_program(source, preprocessed, active_lines=None):
+    scan = mask_cpp_source(source)
+    active_scan = mask_cpp_source(source, active_lines)
+    if next(ccu_definitions(source), None):
+        raise ExtractError("use separate sources and targets for inline and explicit CCU fusion")
+    if re.search(r"^[ \t]*#[ \t]*(?:line\b|\d)", scan, re.MULTILINE):
+        raise ExtractError("cannot match inline CCU source locations through a #line directive")
+    entries = list(inline_entries(active_scan))
+    if not entries and active_lines is not None:
+        # All candidate entries were removed by file-level conditionals.
+        return None, None, source
+    if len(entries) != 1:
+        raise ExtractError("expected inline CCU instructions in one AIV entry")
+    caller, begin, end = entries[0]
+    if sum(name == caller for name, *_ in function_definitions(active_scan, AIV_DECLARATION)) != 1:
+        raise ExtractError(f"{caller}: inline CCU requires a single source definition of the AIV entry")
+    name = f"ptoCcuInline_{caller}"
+    if re.search(rf"\b{re.escape(name)}\b", scan):
+        raise ExtractError(f"{caller}: generated name {name} collides with an existing name")
+    body = scan[begin : end + 1]
+    if re.search(r"^[ \t]*#", body, re.MULTILINE):
+        raise ExtractError(f"{caller}: preprocessor directives inside an inline CCU entry are unsupported")
+    program, effects, edits = parse_inline_program(caller, body, name)
+    copies = function_bodies(mask_cpp_source(strip_line_markers(preprocessed)), caller)
+    if not copies or any(parse_inline_program(caller, copy, name)[:2] != (program, effects) for copy in copies):
+        raise ExtractError(f"{caller}: inline CCU stages or operands changed during preprocessing")
+    if program.parts and re.search(rf"\b(?:ptoCcuContext_{name}|{name}_\w+)\b", scan):
+        raise ExtractError(f"{caller}: generated mission name collides with an existing name")
+    outlined = source
+    for start, stop, replacement in reversed(edits):
+        outlined = outlined[: begin + start] + replacement + outlined[begin + stop :]
+    if re.search(GET_CONTEXT, scan[begin:end]):
+        raise ExtractError(f"{caller}: inline CCU and a P2P context require separate entries")
+    if active_lines is not None:
+        # Waits and partition fences change line numbers. The entry itself
+        # cannot contain directives, so its entire rewritten body is active.
+        first = source.count("\n", 0, begin) + 1
+        last = source.count("\n", 0, end) + 1
+        delta = outlined.count("\n") - source.count("\n")
+        active_lines = {line if line < first else line + delta for line in active_lines if line < first or line > last}
+        active_lines.update(range(first, last + delta + 1))
+    lowered, _ = lower_explicit_calls(outlined, caller, [program], active_lines)
+    return caller, program, lowered
 
 
 def ccu_source_scan(source):
@@ -1344,8 +2153,12 @@ def lower_explicit_calls(source, caller, programs, active_lines=None):
     params = list(contexts.values()) + ([p2p_context] if p2p_bindings else [])
     if not params:
         raise ExtractError(f"{caller} has no CCU missions")
+    parts = programs[0].parts if len(programs) == 1 else ()
+    if parts:
+        by_name = {part.name: part for part in parts}
+        contexts = {part.name: f"pto::comm::ccu::PartitionContext({params[0]}, {i}u)" for i, part in enumerate(parts)}
     for context in params:
-        if re.search(rf"\b{context}\b", scan):
+        if not parts and re.search(rf"\b{context}\b", scan):
             raise ExtractError(f"generated parameter {context} collides with an existing name")
 
     patterns = [ccu_call_pattern(by_name)] if by_name else []
@@ -1408,7 +2221,9 @@ def lower_explicit_calls(source, caller, programs, active_lines=None):
         + source[body_end:]
     )
     includes = '#include <pto/pto-inst.hpp>\n#include "pto/comm/async/ccu/ccu_program_submit.hpp"\n'
-    routed = [render_routed_submit(program) for program in programs if program.params]
+    if parts:
+        includes += '#include "pto/comm/async/ccu/ccu_partition_submit.hpp"\n'
+    routed = [render_routed_submit(program) for program in by_name.values() if program.params]
     return includes + "\n".join(routed) + source, bool(p2p_bindings)
 
 
@@ -1425,7 +2240,9 @@ def load_args(path):
     args = []
     for line in Path(path).read_text().splitlines():
         line = line.strip()
-        if line and not line.startswith("#"):
+        if line.startswith("SHELL:"):
+            args.extend(shlex.split(line.partition(":")[2]))
+        elif line and not line.startswith("#"):
             args.append(line)
     return args
 
@@ -1772,6 +2589,15 @@ def self_test():
     lowered_live, _ = lower_explicit_calls(disabled_aiv, "Live", [annotated_program], active_lines)
     if lowered_live.count("SubmitCcuProgram(in, out, ptoCcuContext_AllReduce)") != 1:
         raise ExtractError("disabled AIV branch was erroneously lowered")
+    stages = [f"auto e{i} = TBROADCAST<CollEngine::CCU>(out, in{', e' + str(i - 1) if i else ''});" for i in range(5)]
+    inline = "__global__ __aicore__ void Inline() {\n" + "\n".join(stages) + "\ne4.Wait();\n}"
+    _, program, lowered = lower_inline_program(inline, inline)
+    if len(program.nodes) != 5 or lowered.count("SubmitCcuProgramViews<") != 1 or "e4.Wait();" not in lowered:
+        raise ExtractError("adjacent inline stages must generate one submit with the final event")
+    with_gap = inline.replace(stages[1], "ComputeOnAiv();\n" + stages[1])
+    _, split, _ = lower_inline_program(with_gap, with_gap)
+    if [len(p.nodes) for p in split.parts] != [1, 4]:
+        raise ExtractError("inline CCU crossed an opaque AIV call")
     try:
         extract_schedule(engine_calls, "MixedEngines")
     except ExtractError as exc:
@@ -1796,8 +2622,12 @@ def main():
     parser.add_argument("--source")
     parser.add_argument("--args-file")
     parser.add_argument("--preprocessed")
-    parser.add_argument("--explicit-ccu", action="store_true")
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument("--explicit-ccu", action="store_true")
+    modes.add_argument("--instruction-ccu", action="store_true")
+    parser.add_argument("--registration-target")
     parser.add_argument("--aiv-source")
+    parser.add_argument("--aiv-args-file")
     parser.add_argument("--aiv-output")
     parser.add_argument("--ccu-output", help="Separate translation unit for a CCU source that may also be the caller")
     parser.add_argument("--aiv-function")
@@ -1819,7 +2649,16 @@ def main():
                 print(source)
         return 0
     if args.classify_ccu_sources:
-        classify_ccu_sources(args.classify_ccu_sources, args.target_sources)
+        if args.instruction_ccu:
+            for source in args.classify_ccu_sources:
+                text = Path(source).read_text()
+                scan = mask_cpp_source(text)
+                if next(inline_starts(scan), None) is not None:
+                    print(f"INLINE:{source}")
+                elif next(ccu_definitions(text), None):
+                    raise ExtractError(f"{source}: use separate targets for inline and explicit CCU fusion")
+        else:
+            classify_ccu_sources(args.classify_ccu_sources, args.target_sources)
         return 0
     if args.verify:
         nodes = parse_header(Path(args.verify).read_text())
@@ -1828,12 +2667,17 @@ def main():
         print(f"[ccu-fusion] after -xcce: {stage_text}", file=sys.stderr)
         return 0
     functions = args.function or []
-    if not args.output or (not args.explicit_ccu and len(functions) != 1):
+    rewrite_aiv = args.explicit_ccu or args.instruction_ccu
+    if not args.output or (not rewrite_aiv and len(functions) != 1):
         parser.error("--output is required; the implicit extractor requires exactly one --function")
-    if args.explicit_ccu and not (args.aiv_source and args.aiv_output):
-        parser.error("explicit CCU requires --aiv-source and --aiv-output")
+    if rewrite_aiv and not (args.aiv_source and args.aiv_output):
+        parser.error("CCU fusion requires --aiv-source and --aiv-output")
     if args.ccu_output and not (args.explicit_ccu and args.source and args.compiler and args.args_file):
         parser.error("--ccu-output requires explicit CCU with compiler preprocessing")
+    if args.instruction_ccu and (not args.source or Path(args.source) != Path(args.aiv_source)):
+        parser.error("inline CCU requires one source for extraction and lowering")
+    if args.instruction_ccu and (functions or args.aiv_function):
+        parser.error("inline CCU discovers its AIV entry from the source")
     if args.explicit_ccu and args.aiv_function and not re.fullmatch(r"[A-Za-z_]\w*", args.aiv_function):
         parser.error("--aiv-function must be a C++ identifier")
     Path(args.output).parent.mkdir(parents=True, exist_ok=True)
@@ -1841,14 +2685,44 @@ def main():
     aiv_text = None
     out_dir = str(Path(args.output).parent)
     preprocess_args = None
-    if functions or (args.explicit_ccu and (args.preprocessed or args.source)):
+    if functions or (rewrite_aiv and (args.preprocessed or args.source)):
         if args.preprocessed:
             text = Path(args.preprocessed).read_text(errors="replace")
         else:
             if not args.compiler or not args.source or not args.args_file:
                 parser.error("--compiler, --source, and --args-file are required")
             preprocess_args = load_args(args.args_file)
+            if args.instruction_ccu and not any(arg.startswith("--cce-aicore-arch=") for arg in preprocess_args):
+                raise ExtractError(
+                    f"{args.source}: inline CCU requires --cce-aicore-arch in the target compile options"
+                )
+            if args.depfile or rewrite_aiv:
+                preprocess_args = [arg for arg in preprocess_args if arg != "-P"]
             text = preprocess(args.compiler, args.source, preprocess_args, out_dir)
+    if args.instruction_ccu:
+        active_lines = active_source_lines(text, args.aiv_source, out_dir)
+        caller, program, lowered = lower_inline_program(Path(args.aiv_source).read_text(), text, active_lines)
+        Path(args.aiv_output).write_text(lowered)
+        if args.depfile:
+            write_depfile(args.depfile, args.depfile_target or args.output, [text], out_dir)
+        if program is None:
+            Path(args.output).write_text("// No active inline CCU entry.\n")
+            return 0
+        namespace = (
+            registration_namespace(args.registration_target, args.source)
+            if args.registration_target
+            else "pto_ccu_generated"
+        )
+        Path(args.output).write_text(render_explicit_programs([program], caller, False, namespace))
+        stages = " | ".join(" -> ".join(node["op"] for node in part.nodes) for part in program.parts or (program,))
+        print(f"[ccu-fusion] {program.name}: {stages}", file=sys.stderr)
+        if not program.compact and any(node["root"] is None and "route" not in node for node in program.nodes):
+            print(
+                f"[ccu-fusion] {caller}: unannotated groups use rootIdx = local rank. "
+                "Use ccu::WithRoot<N>(group) on all ranks for a fixed root.",
+                file=sys.stderr,
+            )
+        return 0
     if args.explicit_ccu:
         source = Path(args.aiv_source).read_text()
         active_lines = None
@@ -1859,8 +2733,8 @@ def main():
             if same_file:
                 aiv_text = text
             else:
-                preprocess_args = preprocess_args or load_args(args.args_file)
-                aiv_text = preprocess(args.compiler, args.aiv_source, preprocess_args, out_dir)
+                aiv_args = load_args(args.aiv_args_file or args.args_file)
+                aiv_text = preprocess(args.compiler, args.aiv_source, [arg for arg in aiv_args if arg != "-P"], out_dir)
             active_lines = active_source_lines(aiv_text, args.aiv_source, out_dir)
         caller = args.aiv_function
         if not caller or (not functions and text):
