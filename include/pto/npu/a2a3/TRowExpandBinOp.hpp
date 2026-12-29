@@ -66,11 +66,11 @@ PTO_INTERNAL void TRowExpandBinaryNormMode(
 {
     // tmpbuf8KB只能存放vbrcb 32个repeat的数据,共256行大于REPEAT_MAX
     // NormMode计算255个repeat后需单独处理第256行，所以vbrcb取30个repeat，240行
-    unsigned repeatTimes = CeilDivision(validRow, 8);
     constexpr unsigned BRCB_REPEAT_MAX = 30;
     constexpr unsigned MAX_ROW = 240;
-    unsigned numLoop = repeatTimes / BRCB_REPEAT_MAX;
-    unsigned numRemainAfterLoop = repeatTimes % BRCB_REPEAT_MAX;
+    unsigned remainingRows = validRow % MAX_ROW;
+    unsigned numLoop = validRow / MAX_ROW;
+    unsigned numRemainAfterLoop = CeilDivision(remainingRows, 8);
     constexpr unsigned DstOffset = MAX_ROW * DstRowStride;
     constexpr unsigned SrcOffset = MAX_ROW * Src0RowStride;
     for (unsigned i = 0; i < numLoop; i++) {
@@ -87,7 +87,7 @@ PTO_INTERNAL void TRowExpandBinaryNormMode(
         vbrcb(tmpPtr_, src1Ptr, 1, 8, numRemainAfterLoop);
         pipe_barrier(PIPE_V);
         TRowExpandBinaryNormModeTail<Op, T, elementsPerRepeat, blockSizeElem, DstRowStride, Src0RowStride>(
-            dstPtr, src0Ptr, tmpPtr, validRow % MAX_ROW, validCol);
+            dstPtr, src0Ptr, tmpPtr, remainingRows, validCol);
     }
 }
 

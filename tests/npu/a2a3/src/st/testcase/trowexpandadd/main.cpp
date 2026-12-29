@@ -15,7 +15,7 @@ See LICENSE in the root of the software repository for the full text of the Lice
 using namespace std;
 using namespace PtoTestCommon;
 
-template <typename T, int validRow, int validCol, int Row, int Col, bool src0eqdst>
+template <typename T, int validRow, int validCol, int Row, int Col, bool src0eqdst, bool inspectAdjacent = false>
 void launchTRowExpandAdd(T* out, T* src0, T* src1, void* stream);
 
 template <typename T, int validRow, int validCol, int Row, int Col, bool src0eqdst>
@@ -40,14 +40,16 @@ std::string GetGoldenDir()
 }
 
 template <
-    typename T, int validRow, int validCol, int Row, int Col, bool src0eqdst, bool isRowMajor, bool declTmp = false>
+    typename T, int validRow, int validCol, int Row, int Col, bool src0eqdst, bool isRowMajor, bool declTmp = false,
+    bool inspectAdjacent = false>
 void test_trowexpandadd()
 {
-    size_t dstFileSize = Row * Col * sizeof(T);
+    size_t src0FileSize = Row * Col * sizeof(T);
     size_t src1FileSize = ((validRow * sizeof(T) + 31) / 32) * 32;
     if (isRowMajor) {
         src1FileSize = Row * 32;
     }
+    size_t dstFileSize = src0FileSize + (inspectAdjacent ? 8 * Col * sizeof(T) : 0);
 
     aclInit(nullptr);
     aclrtSetDevice(0);
@@ -58,24 +60,34 @@ void test_trowexpandadd()
     T *dstDevice, *src0Device, *src1Device;
 
     aclrtMallocHost((void**)(&dstHost), dstFileSize);
-    aclrtMallocHost((void**)(&src0Host), dstFileSize);
+    aclrtMallocHost((void**)(&src0Host), src0FileSize);
     aclrtMallocHost((void**)(&src1Host), src1FileSize);
 
     aclrtMalloc((void**)&dstDevice, dstFileSize, ACL_MEM_MALLOC_HUGE_FIRST);
-    aclrtMalloc((void**)&src0Device, dstFileSize, ACL_MEM_MALLOC_HUGE_FIRST);
+    aclrtMalloc((void**)&src0Device, src0FileSize, ACL_MEM_MALLOC_HUGE_FIRST);
     aclrtMalloc((void**)&src1Device, src1FileSize, ACL_MEM_MALLOC_HUGE_FIRST);
 
-    ReadFile(GetGoldenDir() + "/input1.bin", dstFileSize, src0Host, dstFileSize);
+    ReadFile(GetGoldenDir() + "/input1.bin", src0FileSize, src0Host, src0FileSize);
     ReadFile(GetGoldenDir() + "/input2.bin", src1FileSize, src1Host, src1FileSize);
+    // ReadFile clamps its size& argument to the actual file size; the golden input only holds
+    // the valid region, so keep the pristine clamped-compare semantics for non-adjacent cases
+    // (otherwise the D2H copy and golden comparison would cover tile padding and fail).
+    if (!inspectAdjacent) {
+        dstFileSize = src0FileSize;
+    }
 
-    aclrtMemcpy(src0Device, dstFileSize, src0Host, dstFileSize, ACL_MEMCPY_HOST_TO_DEVICE);
+    aclrtMemcpy(src0Device, src0FileSize, src0Host, src0FileSize, ACL_MEMCPY_HOST_TO_DEVICE);
     aclrtMemcpy(src1Device, src1FileSize, src1Host, src1FileSize, ACL_MEMCPY_HOST_TO_DEVICE);
+    if (inspectAdjacent) {
+        aclrtMemset(dstDevice, dstFileSize, 0, dstFileSize);
+    }
     if (declTmp) {
         launchTRowExpandAdd3<T, validRow, validCol, Row, Col, src0eqdst>(dstDevice, src0Device, src1Device, stream);
     } else if (isRowMajor) {
         launchTRowExpandAdd2<T, validRow, validCol, Row, Col, src0eqdst>(dstDevice, src0Device, src1Device, stream);
     } else {
-        launchTRowExpandAdd<T, validRow, validCol, Row, Col, src0eqdst>(dstDevice, src0Device, src1Device, stream);
+        launchTRowExpandAdd<T, validRow, validCol, Row, Col, src0eqdst, inspectAdjacent>(
+            dstDevice, src0Device, src1Device, stream);
     }
 
     aclrtSynchronizeStream(stream);
@@ -143,3 +155,5 @@ TEST_F(TROWEXPANDADDTest, case20) { test_trowexpandadd<int32_t, 16, 16, 16, 16, 
 TEST_F(TROWEXPANDADDTest, case21) { test_trowexpandadd<int16_t, 16, 16, 16, 16, true, false>(); }
 
 TEST_F(TROWEXPANDADDTest, case22) { test_trowexpandadd<int16_t, 16, 16, 16, 16, true, true>(); }
+
+TEST_F(TROWEXPANDADDTest, case23) { test_trowexpandadd<float, 473, 16, 473, 16, true, false, false, true>(); }
