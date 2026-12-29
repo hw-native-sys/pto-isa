@@ -31,6 +31,7 @@ Common test entry points:
 - `cpu/`: CPU-side ST tests (gtest + CMake)
   - `st/`: CPU compute ST projects and testcase data generation scripts
   - `comm/st/`: CPU communication ST
+  - [Linx SuperNPUBench adapter and validation](../docs/en/linx-supernpubench.md)
 - `npu/`: NPU-side ST tests split by SoC
   - `a2a3/src/st/`: A2/A3 compute ST
   - `a2a3/src/common/`: A2/A3 shared test resources
