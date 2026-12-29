@@ -24,6 +24,9 @@
         <file value="script" entity="true"/>
         <file value="version.info" dst_path="share/info/pto_isa" install_path="share/info/pto_isa"/>
     </file_info>
+    <file_info copy_type="source" src_path="" dst_path="$(TARGET_ENV)/include" install_path="$(TARGET_ENV)/include" install_type="all">
+        <file value="common" install_mod="550" entity="true"/>
+    </file_info>
     <file_info copy_type="source" src_path="" dst_path="$(TARGET_ENV)/include/pto" install_path="$(TARGET_ENV)/include/pto" install_type="all">
         <file value="common" install_mod="550" entity="true"/>
         <file value="comm" install_mod="550" entity="true"/>
@@ -31,6 +34,7 @@
         <file value="cpu" install_mod="550" entity="true"/>
         <file value="costmodel" install_mod="550" entity="true"/>
         <file value="pto-inst.hpp" install_mod="550" entity="true"/>
+        <file value="linx_collective.hpp" install_mod="550" entity="true"/>
     </file_info>
     <file_info copy_type="source" src_path="" dst_path="$(TARGET_ENV)/include/pto/npu" install_path="$(TARGET_ENV)/include/pto/npu" install_type="all">
         <file value="a2a3" install_mod="550" entity="true"/>
@@ -59,6 +63,7 @@
         <path value="share/info/pto_isa" install_mod="550"/>
         <path value="share/info/pto_isa/script" install_mod="550"/>
         <path value="$(TARGET_ENV)/include"/>
+        <path value="$(TARGET_ENV)/include/common"/>
         <path value="$(TARGET_ENV)/include/pto"/>
         <path value="$(TARGET_ENV)/include/pto/common"/>
         <path value="$(TARGET_ENV)/include/pto/npu"/>

@@ -41,6 +41,8 @@ cpu_target
 ffts
 ffts_hooks
 hashfind
+linx_gqm_pubsub
+linx_msgb
 mgather
 mgather_gm2l1
 mscatter
