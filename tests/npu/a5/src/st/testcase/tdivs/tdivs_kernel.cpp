@@ -108,6 +108,7 @@ template void LaunchTDivS<float, 7, 512, 7, 448, 7, 448>(float* out, float* src,
 template void LaunchTDivS<float, 256, 32, 256, 16, 256, 16>(float* out, float* src, float scalar, void* stream);
 template void LaunchTDivS<float, 1, 32, 1, 16, 1, 16>(float* out, float* src, float scalar, void* stream);
 template void LaunchTDivS<float, 2, 16, 2, 16, 2, 16, true>(float* out, float* src, float scalar, void* stream);
+template void LaunchTDivS<float, 1, 64, 1, 64, 1, 64, true>(float* out, float* src, float scalar, void* stream);
 template void LaunchTDivSHalf<2, 32, 2, 32, 2, 32, true>(
     aclFloat16* out, aclFloat16* src, aclFloat16 scalar, void* stream);
 template void LaunchTDivS<int64_t, 4, 16, 4, 16, 4, 16>(int64_t* out, int64_t* src, int64_t scalar, void* stream);

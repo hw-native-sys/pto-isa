@@ -102,6 +102,7 @@ template void LaunchTDiv<int16_t, 32, 128, 32, 128, 32, 256, 32, 127, false>(
 template void LaunchTDiv<int32_t, 16, 32, 16, 64, 16, 32, 16, 31, false>(
     int32_t* out, int32_t* src0, int32_t* src1, void* stream);
 template void LaunchTDiv<float, 2, 16, 2, 16, 2, 16, 2, 16, true>(float* out, float* src0, float* src1, void* stream);
+template void LaunchTDiv<float, 1, 64, 1, 64, 1, 64, 1, 64, true>(float* out, float* src0, float* src1, void* stream);
 template void LaunchTDivHalf<2, 32, 2, 32, 2, 32, 2, 32, true>(
     aclFloat16* out, aclFloat16* src0, aclFloat16* src1, void* stream);
 template void LaunchTDiv<int64_t, 4, 16, 4, 16, 4, 16, 4, 16, false>(

@@ -232,14 +232,16 @@ PTO_INTERNAL void DivIEEE754FloatImpl(
     vdup(normalizeAdjust, 0, mask, MODE_ZEROING);
 
     // get positions of subnormal numbers in dividend
-    vcmp_le(maskSrc0Subnormal, (RegTensor<uint32_t>&)src0Abs, (RegTensor<uint32_t>&)maxSubnormal, maskValid);
+    vcmp_le(maskSrc0Subnormal, src0Abs, maxSubnormal, mask);
+    pand(maskSrc0Subnormal, maskSrc0Subnormal, maskValid, mask);
     // Scale subnormals up to normal range (multiply by 2^23)
     vmuls(src0Subnormal, src0, normalizeScaleEnlarge.f, maskSrc0Subnormal, MODE_ZEROING);
     vdup(tmp1, -23, maskSrc0Subnormal, MODE_ZEROING);
     vsel(normalizeAdjust, tmp1, normalizeAdjust, maskSrc0Subnormal);
 
     // Detect subnormal elements in divisor
-    vcmp_le(maskSrc1Subnormal, (RegTensor<uint32_t>&)src1Abs, (RegTensor<uint32_t>&)maxSubnormal, maskValid);
+    vcmp_le(maskSrc1Subnormal, src1Abs, maxSubnormal, mask);
+    pand(maskSrc1Subnormal, maskSrc1Subnormal, maskValid, mask);
     vmuls(src1Subnormal, src1, normalizeScaleEnlarge.f, maskSrc1Subnormal, MODE_ZEROING);
     vadds(tmp1, normalizeAdjust, 23, maskSrc1Subnormal, MODE_ZEROING);
     vsel(normalizeAdjust, tmp1, normalizeAdjust, maskSrc1Subnormal);
@@ -443,14 +445,16 @@ PTO_INTERNAL void DivIEEE754HalfImpl(RegTensor<half>& dst, RegTensor<half>& src0
 
     // normalize subnormal elements of src0
     // get positions of subnormal numbers in dividend
-    vcmp_lt(maskSrc0Subnormal, src0Abs, maxSubnormal, mask);
+    vcmp_le(maskSrc0Subnormal, src0Abs, maxSubnormal, mask);
+    pand(maskSrc0Subnormal, maskSrc0Subnormal, maskValid, mask);
     // normalizatoin
     vmuls(src0Subnormal, src0, normalizeScaleEnlarge.f, maskSrc0Subnormal, MODE_ZEROING);
     vdup(tmp1, -10, maskSrc0Subnormal, MODE_ZEROING);
     vsel(normalizeAdjust, tmp1, normalizeAdjust, maskSrc0Subnormal);
 
     // normalize subnormal elements of src1
-    vcmp_lt(maskSrc1Subnormal, src1Abs, maxSubnormal, mask);
+    vcmp_le(maskSrc1Subnormal, src1Abs, maxSubnormal, mask);
+    pand(maskSrc1Subnormal, maskSrc1Subnormal, maskValid, mask);
     vmuls(src1Subnormal, src1, normalizeScaleEnlarge.f, maskSrc1Subnormal, MODE_ZEROING);
     vadds(tmp1, normalizeAdjust, 10, maskSrc1Subnormal, MODE_ZEROING);
     vsel(normalizeAdjust, tmp1, normalizeAdjust, maskSrc1Subnormal);

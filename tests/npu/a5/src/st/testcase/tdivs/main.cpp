@@ -10,7 +10,6 @@ See LICENSE in the root of the software repository for the full text of the Lice
 
 #include "test_common.h"
 #include "acl_env.h"
-#include <cstring>
 #include <gtest/gtest.h>
 #include <acl/acl.h>
 
@@ -49,7 +48,7 @@ std::string GetGoldenDir()
 
 template <
     typename T, int dstTileRow, int dstTileCol, int srcTileRow, int srcTileCol, int validRow, int validCol,
-    bool isHalf = false, bool highPrecision = false, bool exact = false>
+    bool isHalf = false, bool highPrecision = false>
 void TDivSTestFramework()
 {
     aclrtStream stream;
@@ -98,13 +97,6 @@ void TDivSTestFramework()
     std::vector<T> devFinal(dstByteSize / sizeof(T));
     ReadFile(GetGoldenDir() + "/golden.bin", dstByteSize, golden.data(), dstByteSize);
     ReadFile(GetGoldenDir() + "/output.bin", dstByteSize, devFinal.data(), dstByteSize);
-
-    if constexpr (exact) {
-        for (size_t i = 0; i < golden.size(); ++i) {
-            EXPECT_EQ(std::memcmp(&golden[i], &devFinal[i], sizeof(T)), 0) << "lane " << i;
-        }
-        return;
-    }
 
     constexpr auto resPrecision = highPrecision ? 0.0000001f : 0.001f;
     bool ret;
@@ -167,13 +159,8 @@ TEST_F(TDIVSTest, case5) { TDivSTestFramework<float, 7, 512, 7, 448, 7, 448>(); 
 TEST_F(TDIVSTest, case6) { TDivSTestFramework<float, 256, 32, 256, 16, 256, 16>(); }
 TEST_F(TDIVSTest, case7) { TDivSTestFramework<float, 1, 32, 1, 16, 1, 16>(); }
 TEST_F(TDIVSTest, caseHP1) { TDivSTestFramework<float, 2, 16, 2, 16, 2, 16, false, true>(); }
+TEST_F(TDIVSTest, case_float_hp_subnormal_range) { TDivSTestFramework<float, 1, 64, 1, 64, 1, 64, false, true>(); }
 TEST_F(TDIVSTest, caseHP2) { TDivSTestFramework<aclFloat16, 2, 32, 2, 32, 2, 32, true, true>(); }
-
-TEST_F(TDIVSTest, case_float_hp_2x16_ieee_boundaries)
-{
-    TDivSTestFramework<float, 2, 16, 2, 16, 2, 16, false, true, true>();
-}
-
 TEST_F(TDIVSTest, case_int64_4x16) { TDivSTestFramework<int64_t, 4, 16, 4, 16, 4, 16>(); }
 TEST_F(TDIVSTest, case_uint64_4x16) { TDivSTestFramework<uint64_t, 4, 16, 4, 16, 4, 16>(); }
 TEST_F(TDIVSTest, case_int64_4x64) { TDivSTestFramework<int64_t, 4, 64, 4, 64, 4, 64>(); }

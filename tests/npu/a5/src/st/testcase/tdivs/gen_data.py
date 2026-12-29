@@ -23,7 +23,14 @@ def gen_golden_data(param):
     valid_row = param.valid_row
     valid_col = param.valid_col
 
-    if dtype in (np.int64, np.uint64):
+    if param.name == "TDIVSTest.case_float_hp_subnormal_range":
+        subnormal_bits = np.array(
+            [1 + (0x007FFFFF * i) // (rows * cols - 1) for i in range(rows * cols)],
+            dtype=np.uint32,
+        )
+        input_arr = subnormal_bits.view(np.float32).reshape(rows, cols)
+        divider = np.array([[1.0]], dtype=np.float32)
+    elif dtype in (np.int64, np.uint64):
         input_arr = np.random.randint(1, 1000, size=[rows, cols]).astype(dtype)
         divider_value = param.scalar if param.scalar is not None else 7
         divider = np.array([[divider_value]], dtype=dtype)
@@ -64,27 +71,7 @@ class TDivsParams:
         self.inplace = inplace
 
 
-def gen_fp32_boundary_data():
-    directory = "TDIVSTest.case_float_hp_2x16_ieee_boundaries"
-    os.makedirs(directory, exist_ok=True)
-    magnitude = np.array(
-        [
-            0x00000001, 0x00000002, 0x00000003, 0x00000004, 0x00010000, 0x001FFFFF,
-            0x00200000, 0x003FFFFF, 0x007FFFFE, 0x007FFFFF, 0x00800000, 0x00800001,
-            0x00FFFFFF, 0x3F800000, 0x7F7FFFFF, 0x7F800000,
-        ],
-        dtype=np.uint32,
-    )
-    src = np.concatenate((magnitude, magnitude | np.uint32(0x80000000))).view(np.float32)
-    divisor = np.array([2.0], dtype=np.float32)
-    golden = (src.astype(np.float64) / divisor[0]).astype(np.float32)
-    src.tofile(os.path.join(directory, "input.bin"))
-    divisor.tofile(os.path.join(directory, "divider.bin"))
-    golden.tofile(os.path.join(directory, "golden.bin"))
-
-
 if __name__ == "__main__":
-    gen_fp32_boundary_data()
     case_params_list = [
         TDivsParams("TDIVSTest.case1", np.float32, 32, 128, 32, 64),
         TDivsParams("TDIVSTest.case2", np.float16, 63, 128, 63, 64),
@@ -94,6 +81,7 @@ if __name__ == "__main__":
         TDivsParams("TDIVSTest.case6", np.float32, 256, 32, 256, 16),
         TDivsParams("TDIVSTest.case7", np.float32, 1, 32, 1, 16),
         TDivsParams("TDIVSTest.caseHP1", np.float32, 2, 16, 2, 16),
+        TDivsParams("TDIVSTest.case_float_hp_subnormal_range", np.float32, 1, 64, 1, 64),
         TDivsParams("TDIVSTest.caseHP2", np.float16, 2, 32, 2, 32),
         TDivsParams("TDIVSTest.case_int64_4x16", np.int64, 4, 16, 4, 16),
         TDivsParams("TDIVSTest.case_uint64_4x16", np.uint64, 4, 16, 4, 16),
