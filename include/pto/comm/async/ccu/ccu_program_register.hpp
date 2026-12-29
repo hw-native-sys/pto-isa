@@ -22,6 +22,7 @@ See LICENSE in the root of the software repository for the full text of the Lice
 #include <optional>
 #include <type_traits>
 #include <utility>
+#include <vector>
 
 #include "hccl/hccl.h"
 #include "hccl/hccl_res.h"
@@ -31,6 +32,10 @@ See LICENSE in the root of the software repository for the full text of the Lice
 #include "pto/comm/async/ccu/ccu_request_types.hpp"
 
 namespace pto::comm::ccu {
+namespace detail {
+template <bool Compact, size_t BufferCount, typename... Programs>
+struct CcuPartitionedMission;
+} // namespace detail
 
 template <size_t StageCount>
 struct CcuLaunchArgs {
@@ -67,7 +72,7 @@ struct CcuProgramLaunchArgs {
     const CcuP2pPeerWindows* peerWindows{nullptr};
 };
 
-template <typename Program, HcclDataType DataType>
+template <typename Program, HcclDataType DataType, bool Partitioned = false>
 class CcuRegisteredProgram {
 public:
     using Fusion = typename Program::Fusion;
@@ -135,7 +140,7 @@ public:
         }
         const uint32_t peerWords =
             rankSize * detail::CcuProgramLaunchArrayCount<Program>(entry.msEdges_, entry.routedStages_);
-        const uint32_t controlWords = args.useMappedXN ? 1 : 2;
+        const uint32_t controlWords = ControlWords(args);
         const bool indirect = peerWords + controlWords > kCcuMaxTaskArgs;
         const uint32_t expected = (indirect ? 1 : peerWords) + controlWords;
         CcuProgramState state{};
@@ -160,6 +165,21 @@ public:
 
     // Serialize host Launch/Synchronize calls on each registered program.
     CcuResult Launch(const LaunchArgs& args, uint64_t payloadBytes = 0, CcuGateDescriptor* trigger = nullptr)
+    {
+        std::vector<uint64_t> packed;
+        const auto status = PrepareLaunch(args, packed, 0, payloadBytes, trigger);
+        return status == CcuResult::CCU_SUCCESS ? LaunchPrepared(packed, trigger) : status;
+    }
+
+private:
+    static constexpr uint32_t ControlWords(const CcuRegisterArgs& args)
+    {
+        return (args.useMappedXN ? 1u : 2u) + (Partitioned ? 1u : 0u);
+    }
+
+    CcuResult PrepareLaunch(
+        const LaunchArgs& args, std::vector<uint64_t>& packed, uint64_t decisionVA, uint64_t payloadBytes = 0,
+        CcuGateDescriptor* trigger = nullptr)
     {
         const auto status = ValidateLaunch(args, payloadBytes, trigger);
         if (status != CcuResult::CCU_SUCCESS) {
@@ -195,10 +215,12 @@ public:
                 return prep;
             }
         }
-        return LaunchTasks(args, buffers, tasks, trigger);
+        if (!UploadLaunch(args, buffers, trigger)) {
+            return CcuResult::CCU_E_INTERNAL;
+        }
+        return fusion_->PrepareLaunch(registered_, tasks, rowsVA_, completedVA_, decisionVA, packed);
     }
 
-private:
     static bool PlanRegistration(
         CcuRegisteredProgram& entry, CcuDevice& device, const CcuRegisterArgs& args, uint32_t rankId, uint32_t rankSize,
         const std::array<CcuKernelArg, Fusion::kStageCount>& kernelArgs, CcuWorkItemPolicy& policy)
@@ -219,7 +241,7 @@ private:
             const CcuFusionConfig config(rankId, rankSize, device.Channels(), entry.chunk_, policy);
             const bool indirect =
                 rankSize * detail::CcuProgramLaunchArrayCount<Program>(entry.msEdges_, entry.routedStages_) +
-                    (args.useMappedXN ? 1 : 2) >
+                    ControlWords(args) >
                 kCcuMaxTaskArgs;
             return Fusion::FromKernelArgs(config, kernelArgs).QueryResources(candidate, args.useMappedXN, indirect);
         };
@@ -353,9 +375,9 @@ private:
         return CcuResult::CCU_SUCCESS;
     }
 
-    CcuResult LaunchTasks(
-        const LaunchArgs& args, std::array<CcuProgramBuffer, kBufferCount>& buffers,
-        std::array<CcuStageTaskArg, Fusion::kStageCount>& tasks, CcuGateDescriptor* trigger)
+    bool UploadLaunch(
+        const LaunchArgs& args, const std::array<CcuProgramBuffer, kBufferCount>& buffers,
+        CcuGateDescriptor* trigger) const
     {
         CcuProgramLaunchState launch{};
         launch.issued = trigger == nullptr ? 0 : args.workItemCount;
@@ -368,15 +390,20 @@ private:
             }
         } else {
             if ((Program::kViewCount != 0 && !UploadViews(buffers)) || (routedStages_ != 0 && !UploadRoutes(args))) {
-                return CcuResult::CCU_E_INTERNAL;
+                return false;
             }
         }
         if (aclrtMemcpy(
                 reinterpret_cast<void*>(stateVA_), sizeof(launch), &launch, sizeof(launch),
                 ACL_MEMCPY_HOST_TO_DEVICE) != ACL_SUCCESS) {
-            return CcuResult::CCU_E_INTERNAL;
+            return false;
         }
-        const auto result = fusion_->Launch(thread_, registered_, tasks, rowsVA_, completedVA_);
+        return true;
+    }
+
+    CcuResult LaunchPrepared(const std::vector<uint64_t>& packed, CcuGateDescriptor* trigger = nullptr)
+    {
+        const auto result = Fusion::LaunchPrepared(thread_, registered_, packed);
         if (result == CcuResult::CCU_SUCCESS) {
             active_ = true;
             if (trigger != nullptr) {
@@ -397,6 +424,7 @@ private:
             }
         }
         policy = {};
+        policy.partitioned = Partitioned;
         policy.dieId = die;
         policy.stageOffsetCount = Program::kCompact ? 0 : Fusion::kStageCount;
         policy.descriptorStride = CcuProgramRowStride(policy.stageOffsetCount);
@@ -410,6 +438,9 @@ private:
         }
         return CcuResult::CCU_SUCCESS;
     }
+
+    template <bool, size_t, typename...>
+    friend struct detail::CcuPartitionedMission;
 
     CcuRegisteredProgram() = default;
 
@@ -528,9 +559,9 @@ private:
 
 namespace detail {
 
-template <typename Program, HcclDataType DataType = HCCL_DATA_TYPE_FP16>
+template <typename Program, HcclDataType DataType = HCCL_DATA_TYPE_FP16, bool Partitioned = false>
 struct CcuCollectiveMission {
-    using Registered = CcuRegisteredProgram<Program, DataType>;
+    using Registered = CcuRegisteredProgram<Program, DataType, Partitioned>;
     static constexpr bool kSupportsQueue = false;
 
     static bool Supports(const CcuDevice& device, const CcuRegisterArgs& args)

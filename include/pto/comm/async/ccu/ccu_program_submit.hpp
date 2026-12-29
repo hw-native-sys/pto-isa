@@ -311,7 +311,9 @@ struct CcuRoutedWork {
     uint64_t issued{0};
     uint64_t bytes{0};
     uint64_t offsets[ViewCount == 0 ? 1 : ViewCount]{};
-    CcuP2pRoutedRequest routes[StageCount]{};
+    // The AIV stack can place a local array below a cache-line boundary. Keep
+    // natural alignment here and use the padded GM stride only when publishing.
+    CcuP2pRouteData<alignof(uint64_t)> routes[StageCount]{};
 };
 
 PTO_INTERNAL CcuEvent CcuRoutedWorkEvent(const __gm__ CcuProgramState& state, uint64_t seq)

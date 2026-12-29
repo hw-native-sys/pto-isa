@@ -13,6 +13,7 @@ See LICENSE in the root of the software repository for the full text of the Lice
 
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include "pto/comm/async/ccu/ccu_types.hpp"
 
 namespace pto::comm {
@@ -64,7 +65,8 @@ struct alignas(kCcuRequestAlignment) CcuP2pPeerWindows {
     CcuP2pWindow signal{};
 };
 
-struct alignas(kCcuRequestAlignment) CcuP2pRequest {
+template <size_t Alignment>
+struct alignas(Alignment) CcuP2pRequestData {
     CcuP2pOp op{CcuP2pOp::Stop};
     uint64_t srcOffset{0};
     uint64_t dstOffset{0};
@@ -74,15 +76,19 @@ struct alignas(kCcuRequestAlignment) CcuP2pRequest {
     uint64_t negTarget{0};
     uint64_t samples{0};
 };
+using CcuP2pRequest = CcuP2pRequestData<kCcuRequestAlignment>;
 static_assert(sizeof(CcuP2pRequest) == 64);
 
-struct alignas(kCcuRequestAlignment) CcuP2pRoutedRequest {
-    CcuP2pRequest request;
+template <size_t Alignment>
+struct CcuP2pRouteData {
+    CcuP2pRequestData<Alignment> request;
     uint64_t peer{0};
     uint64_t localToken{0};
     uint64_t remoteToken{0};
     uint64_t signalToken{0};
 };
+using CcuP2pRoutedRequest = CcuP2pRouteData<kCcuRequestAlignment>;
+static_assert(alignof(CcuP2pRoutedRequest) == kCcuRequestAlignment);
 static_assert(sizeof(CcuP2pRoutedRequest) == 128);
 static_assert(offsetof(CcuP2pRoutedRequest, peer) == sizeof(CcuP2pRequest));
 
@@ -105,7 +111,7 @@ static_assert(offsetof(CcuP2pState, peersVA) == 64);
 static_assert(sizeof(CcuP2pState) == 128);
 
 constexpr uint32_t kCcuProgramMaxRanks = 16;
-constexpr uint32_t kCcuProgramMaxStages = 4;
+constexpr uint32_t kCcuProgramMaxStages = std::numeric_limits<uint32_t>::digits;
 constexpr uint32_t kCcuProgramMaxViews = 8;
 constexpr uint32_t kCcuLocalRoot = UINT32_MAX;
 constexpr uint32_t kCcuUnboundRoot = UINT32_MAX - 1;

@@ -34,6 +34,7 @@ public:
         : rankId_(config.RankId()),
           rankSize_(config.RankSize()),
           descriptorStride_(config.WorkItemPolicy().descriptorStride),
+          partitioned_(config.WorkItemPolicy().partitioned),
           msEdges_(config.WorkItemPolicy().msEdges),
           stageOffsetCount_(config.WorkItemPolicy().stageOffsetCount),
           routedStages_(config.WorkItemPolicy().routedStages),
@@ -120,11 +121,28 @@ public:
         descriptorStrideVar_ = descriptorStride_;
 
         mode_ = Mode::Emit;
+        if (partitioned_) {
+            // No entry waits, peer barriers or payload accesses before every
+            // local kernel has been enqueued. Cancel exits without a doorbell.
+            accu::Variable address, decision;
+            detail::RequireCcuSuccess(
+                accu::LoadArg(address, nextLaunchArgIndex_++), "CCU LoadArg partition decision failed");
+            CCU_DO { detail::RequireCcuSuccess(accu::Load(address, decision), "CCU Load partition decision failed"); }
+            CCU_WHILE(decision == kPartitionPending);
+            CCU_IF(decision == kPartitionRun) { EmitLoop(program); }
+        } else {
+            EmitLoop(program);
+        }
+    }
+
+private:
+    template <typename Program>
+    void EmitLoop(const Program& program)
+    {
         CCU_DO { EmitOneWorkItem(program); }
         CCU_WHILE(workItemEnd_ == static_cast<uint64_t>(0));
     }
 
-private:
     using StageRec = detail::CcuFusionStageRuntime::StageRec;
 
     enum class Mode {
@@ -257,6 +275,7 @@ private:
     uint32_t descriptorStride_{kCcuProgramRowStride<0>};
     uint32_t nextLaunchArgIndex_{0};
     Mode mode_{Mode::Prepare};
+    bool partitioned_{false};
     uint32_t msEdges_{0};
     uint32_t stageOffsetCount_{0};
     uint32_t routedStages_{0};

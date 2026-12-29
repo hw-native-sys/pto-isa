@@ -77,7 +77,6 @@ set(KERNEL_INCLUDE_DIRS
     ${ASCEND_KERNEL_PLATFORM_ROOT}/asc/include/utils
 )
 
-set(PTO_AUTO_CCU ON)
 include("${PTO_REPO_ROOT}/cmake/pto_ccu_fusion.cmake")
 function(add_ccu_gemm_ar_kernel target arch)
     add_library(${target} SHARED ${ARGN})
@@ -95,7 +94,12 @@ function(add_ccu_gemm_ar_kernel target arch)
 endfunction()
 
 add_ccu_gemm_ar_kernel(ccu_gemm_ar_cube dav-c310-cube compute.cpp)
-add_ccu_gemm_ar_kernel(ccu_gemm_ar_aiv dav-c310-vec aiv_kernel.cpp)
+if(PTO_CCU_INSTRUCTION_FUSION)
+    add_ccu_gemm_ar_kernel(ccu_gemm_ar_aiv dav-c310-vec inline_aiv_kernel.cpp)
+else()
+    add_ccu_gemm_ar_kernel(ccu_gemm_ar_aiv dav-c310-vec aiv_kernel.cpp)
+    set_property(TARGET ccu_gemm_ar_aiv PROPERTY PTO_AUTO_CCU ON)
+endif()
 
 set(_HCOMM_PUBLIC_INCLUDE "")
 foreach(_cand ${ASCEND_HOME_PATH}/include ${ASCEND_KERNEL_PLATFORM_ROOT}/include ${ASCEND_PKG_INC_ROOT})
@@ -107,6 +111,9 @@ endforeach()
 
 add_executable(ccu_gemm_ar main.cpp)
 target_compile_definitions(ccu_gemm_ar PRIVATE PTO_CCU_GEMM_AR_CASE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
+if(PTO_CCU_INSTRUCTION_FUSION)
+    target_compile_definitions(ccu_gemm_ar PRIVATE PTO_CCU_INSTRUCTION_FUSION)
+endif()
 target_compile_options(ccu_gemm_ar PRIVATE ${CMAKE_CPP_COMPILE_OPTIONS} -Wno-non-c-typedef-for-linkage -Wno-braced-scalar-init)
 target_include_directories(ccu_gemm_ar BEFORE PRIVATE
     ${PTO_INCLUDE_DIR}

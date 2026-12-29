@@ -54,8 +54,6 @@ struct CanConsumeMsChunk<
 
 class CcuFusionStageRuntime {
 public:
-    static constexpr size_t kMaxFusionStages = 32;
-
     struct StageRec {
         CcuStageRuntimeVars vars;
         uint32_t gateMask{CCU_GATE_MASK};
@@ -87,13 +85,17 @@ public:
     void Reserve()
     {
         // The instruction stream borrows stage handles.
-        stages_.reserve(kMaxFusionStages);
+        stages_.reserve(kCcuProgramMaxStages);
     }
 
     std::vector<StageRec>& Records() { return stages_; }
     size_t Count() const { return stages_.size(); }
 
-    void ResetCursor() { nextStageIndex_ = 0; }
+    void ResetCursor()
+    {
+        nextStageIndex_ = 0;
+        nextCollectiveIndex_ = 0;
+    }
     size_t EmittedCount() const { return nextStageIndex_; }
 
     template <typename Op, typename Arg, typename LoadStageArgs>
@@ -179,7 +181,7 @@ private:
         const CcuRootedStageArgBase& arg, bool usePreSync, bool emitOnAllRanks, const char* opName, EmitFn&& emit,
         accu::Variable* routedStatus, LoadStageArgs&& loadStageArgs)
     {
-        if (stages_.size() >= kMaxFusionStages) {
+        if (stages_.size() >= kCcuProgramMaxStages) {
             failed_ = true;
             std::fprintf(stderr, "[CCU_FUSION/stage] rank=%u too many fusion stages\n", rankId_);
             return stages_.size();
@@ -212,8 +214,6 @@ private:
             sv.routeStatus = routedStatus;
             sv.routeToken = routedRowToken_;
         }
-        sv.groupPreSynced = ((fixedRootStages_ >> stageIdx) & 1u) != 0;
-
         InitializeStageOperands(sv, stageIdx);
 
         loadStageArgs(sv, stageIdx);
@@ -264,12 +264,19 @@ private:
             EmitRouteStage(rec);
             return stageIdx;
         }
-        const uint32_t preBit = static_cast<uint32_t>((2u * stageIdx) % 16u);
-        const uint32_t postBit = static_cast<uint32_t>((2u * stageIdx + 1u) % 16u);
-        if (rec.usePreSync || sv.groupPreSynced) {
+        // Count only emitted collectives: routed and absorbed stages have no barrier.
+        // A different intervening barrier makes every peer consume the old bit before
+        // we reuse it. The first pre-barrier also separates successive work items.
+        const uint32_t collective = nextCollectiveIndex_++;
+        constexpr uint32_t preBit = 1u; // Bit zero belongs to the collective data path.
+        const uint32_t postBit = 2u + (collective % 2u);
+        const bool fixedRoot = ((fixedRootStages_ >> stageIdx) & 1u) != 0;
+        // The pre-barrier also makes peer inputs ready for both GM and MS transfers.
+        sv.groupPreSynced = collective == 0 || rec.usePreSync || fixedRoot;
+        if (sv.groupPreSynced) {
             NotifyBarrier(preBit);
         }
-        if ((rec.emitOnAllRanks && !sv.groupPreSynced) || rankId_ == rec.rootId) {
+        if ((rec.emitOnAllRanks && !fixedRoot) || rankId_ == rec.rootId) {
             rec.emit(sv);
         }
         NotifyBarrier(postBit);
@@ -305,6 +312,7 @@ private:
     std::vector<ChannelHandle> channels_;
     CcuEventHandle entryGate_;
     size_t nextStageIndex_{0};
+    uint32_t nextCollectiveIndex_{0};
     CcuLoopGroupResourcePool sharedLoopGroupResources_;
     std::vector<StageRec> stages_;
     std::vector<std::shared_ptr<void>> ownedOps_;

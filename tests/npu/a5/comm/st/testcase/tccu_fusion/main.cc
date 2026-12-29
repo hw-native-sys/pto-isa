@@ -16,6 +16,7 @@ See LICENSE in the root of the software repository for the full text of the Lice
 #include "../ccu_test_main.hpp"
 #include "collective_program.hpp"
 #include "routed_program.hpp"
+#include "long_chain.hpp"
 
 extern "C" void launch_collective_program(
     void* stream, uint64_t addressesVA, uint64_t resultVA, int words, int rank, bool publish, uint32_t round,
@@ -24,6 +25,9 @@ extern "C" void launch_collective_program(
 extern "C" void launch_routed_program(
     void* stream, uint64_t addressesVA, uint64_t resultVA, int words, uint32_t self, uint32_t mode,
     pto::comm::CcuExecContext ctx);
+
+extern "C" void launch_long_chain(
+    void* stream, uint64_t addressesVA, uint64_t resultVA, int words, uint32_t self, pto::comm::CcuExecContext ctx);
 
 using namespace pto::comm::ccu;
 using pto::comm::ccu::st::DeviceForRank;
@@ -122,6 +126,7 @@ void RunCollectiveProgram()
                 reinterpret_cast<void*>(addressesVA), sizeof(addresses), addresses.data(), sizeof(addresses),
                 ACL_MEMCPY_HOST_TO_DEVICE),
             ACL_SUCCESS);
+        // Round 0 submits from block 0 and round 1 submits from block 1 on the same mission.
         launch_collective_program(
             stream, addressesVA, resultVA, static_cast<int>(words.size()), rank, Publish, i, mission.Context());
         ASSERT_EQ(aclrtSynchronizeStreamWithTimeout(stream, kTestTimeoutMs), ACL_SUCCESS);
@@ -156,8 +161,11 @@ void RunCollectiveProgram()
 TEST(CcuCollectiveProgram, BroadcastThenReduce) { RunCollectiveProgram<false>(); }
 TEST(CcuCollectiveProgram, GmThenMs) { RunCollectiveProgram<true>(); }
 
-template <typename Program, uint32_t Mode>
-void RunRoutedFusion()
+template <typename Program>
+constexpr CcuKernel<pto::comm::ccu::detail::CcuCollectiveMission<Program>> kSingleMission{};
+
+template <uint32_t Mode, typename Kernel>
+void RunRoutedFusion(Kernel kernel)
 {
     const uint32_t self = CommMpiRank();
     if (CommMpiSize() != 2) {
@@ -177,7 +185,9 @@ void RunRoutedFusion()
     const uint64_t bytes = CcuChunkPolicy::ForOperands(2).chunkBytes;
     std::array<CcuP2pPeerWindows, 2> windows{};
     auto& local = windows[self];
-    local.payload.bytes = 4 * bytes;
+    constexpr bool longChain = Mode == 5;
+    constexpr bool notifyPayload = Mode == 0 || longChain;
+    local.payload.bytes = (longChain ? 5 : 4) * bytes;
     local.signal.bytes = sizeof(uint64_t);
     ASSERT_TRUE(device.Alloc(local.payload.bytes, local.payload.base));
     ASSERT_TRUE(device.Alloc(local.signal.bytes, local.signal.base));
@@ -187,7 +197,14 @@ void RunRoutedFusion()
     ASSERT_EQ(
         aclrtMemcpy(reinterpret_cast<void*>(local.payload.base), bytes, data.data(), bytes, ACL_MEMCPY_HOST_TO_DEVICE),
         ACL_SUCCESS);
-    if constexpr (Mode >= 3) {
+    if constexpr (longChain) {
+        ASSERT_EQ(
+            aclrtMemcpy(
+                reinterpret_cast<void*>(local.payload.base + bytes), bytes, data.data(), bytes,
+                ACL_MEMCPY_HOST_TO_DEVICE),
+            ACL_SUCCESS);
+    }
+    if constexpr (Mode == 3 || Mode == 4) {
         const uint64_t sample = Mode == 3 ? (self == 0 ? static_cast<uint32_t>(-7) : 0u) : self * 2u;
         ASSERT_EQ(
             aclrtMemcpy(
@@ -208,19 +225,23 @@ void RunRoutedFusion()
         }
         addresses[8 + rank] = windows[rank].signal.base;
         ingress[rank] = base + bytes;
-        reduced[rank] = base + 2 * bytes;
+        // Each local broadcast root writes its own slice on both ranks.
+        if constexpr (longChain) {
+            addresses[4 + rank] = base + (2 + self) * bytes;
+            addresses[6 + rank] = base + 4 * bytes;
+        }
+        reduced[rank] = addresses[4 + rank];
     }
 
     CcuRegisterArgs registration;
-    registration.maxPayloadBytes = Mode < 2 ? bytes : 0;
+    registration.maxPayloadBytes = (Mode < 2 || longChain) ? bytes : 0;
     registration.maxRequests = Mode == 4 ? 2 : 1;
-    auto registered =
-        RegisterCcu(device, CcuKernel<pto::comm::ccu::detail::CcuCollectiveMission<Program>>{}, registration);
+    auto registered = RegisterCcu(device, kernel, registration);
     ASSERT_TRUE(registered);
-    auto& mission = registered->Mission();
+    auto& mission = registered->template Mission<>();
     using Mission = std::decay_t<decltype(mission)>;
     typename Mission::LaunchArgs launch{};
-    if constexpr (Mode == 0) {
+    if constexpr (notifyPayload) {
         launch.buffers = {{{ingress.data(), bytes}, {reduced.data(), bytes}}};
         launch.tokens = tokens.data();
     }
@@ -240,7 +261,11 @@ void RunRoutedFusion()
     ASSERT_EQ(LaunchCcu(mission, launch), CcuResult::CCU_SUCCESS);
 
     CommMpiBarrier();
-    launch_routed_program(stream, argsVA, resultVA, static_cast<int>(data.size()), self, Mode, mission.Context());
+    if constexpr (longChain) {
+        launch_long_chain(stream, argsVA, resultVA, static_cast<int>(data.size()), self, mission.Context());
+    } else {
+        launch_routed_program(stream, argsVA, resultVA, static_cast<int>(data.size()), self, Mode, mission.Context());
+    }
     ASSERT_EQ(aclrtSynchronizeStreamWithTimeout(stream, kTestTimeoutMs), ACL_SUCCESS);
     ASSERT_EQ(mission.Synchronize(kTestTimeoutMs), ACL_SUCCESS);
     CommMpiBarrier();
@@ -251,20 +276,20 @@ void RunRoutedFusion()
             &result, sizeof(result), reinterpret_cast<const void*>(resultVA), sizeof(result),
             ACL_MEMCPY_DEVICE_TO_HOST),
         ACL_SUCCESS);
-    EXPECT_EQ(result, Mode >= 3 && self == 0 ? 2u : 1u);
-    if constexpr (Mode == 0 || Mode == 2) {
+    EXPECT_EQ(result, (Mode == 3 || Mode == 4) && self == 0 ? 2u : 1u);
+    if constexpr (notifyPayload || Mode == 2) {
         uint64_t signal = 0;
         ASSERT_EQ(
             aclrtMemcpy(
                 &signal, sizeof(signal), reinterpret_cast<const void*>(local.signal.base), sizeof(signal),
                 ACL_MEMCPY_DEVICE_TO_HOST),
             ACL_SUCCESS);
-        EXPECT_EQ(signal, Mode == 0 ? 7u : static_cast<uint32_t>(-7));
+        EXPECT_EQ(signal, notifyPayload ? 7u : static_cast<uint32_t>(-7));
     }
-    if constexpr (Mode < 2) {
+    if constexpr (Mode < 2 || longChain) {
         ASSERT_EQ(
             aclrtMemcpy(
-                data.data(), bytes, reinterpret_cast<const void*>(local.payload.base + 3 * bytes), bytes,
+                data.data(), bytes, reinterpret_cast<const void*>(addresses[6 + self]), bytes,
                 ACL_MEMCPY_DEVICE_TO_HOST),
             ACL_SUCCESS);
         const uint16_t expected = Mode == 0 ? 0x4200 : (self == 0 ? 0x3c00 : 0x4000);
@@ -272,12 +297,37 @@ void RunRoutedFusion()
     }
 }
 
-TEST(CcuRoutedFusion, GetReduceNotify) { RunRoutedFusion<pto_ccu_generated::GetReduceNotifyCcuFunction, 0>(); }
-TEST(CcuRoutedFusion, CopyRoundTrip) { RunRoutedFusion<pto_ccu_generated::CopyRoundTripCcuFunction, 1>(); }
-TEST(CcuRoutedFusion, NotifyThenWait) { RunRoutedFusion<pto_ccu_generated::NotifyThenWaitCcuFunction, 2>(); }
-TEST(CcuRoutedFusion, SignalTest) { RunRoutedFusion<pto_ccu_generated::SampleSignalCcuFunction, 3>(); }
+TEST(CcuRoutedFusion, GetReduceNotify)
+{
+    RunRoutedFusion<0>(kSingleMission<pto_ccu_generated::GetReduceNotifyCcuFunction>);
+}
+TEST(CcuRoutedFusion, CollectivesSeparatedBySixGets)
+{
+    using Op = pto::comm::CcuFusionOpKind;
+    constexpr auto& stages = pto_ccu_generated::ReduceGetBroadcastNotifyCcuFunction::kStages;
+    static_assert(
+        stages.size() == 9 && stages[0].op == Op::Reduce && stages[7].op == Op::Broadcast &&
+        stages[8].op == Op::PutNotify);
+    for (size_t i = 1; i <= 6; ++i) {
+        ASSERT_EQ(stages[i].op, Op::Get);
+        ASSERT_EQ(stages[i].eventIn, i - 1);
+    }
+    RunRoutedFusion<5>(pto_ccu_generated::long_chain);
+}
+TEST(CcuRoutedFusion, CopyRoundTrip)
+{
+    RunRoutedFusion<1>(kSingleMission<pto_ccu_generated::CopyRoundTripCcuFunction>);
+}
+TEST(CcuRoutedFusion, NotifyThenWait)
+{
+    RunRoutedFusion<2>(kSingleMission<pto_ccu_generated::NotifyThenWaitCcuFunction>);
+}
+TEST(CcuRoutedFusion, SignalTest) { RunRoutedFusion<3>(kSingleMission<pto_ccu_generated::SampleSignalCcuFunction>); }
 
-TEST(CcuRoutedFusion, NestedSignalTest) { RunRoutedFusion<pto_ccu_generated::SampleSignalCcuFunction, 4>(); }
+TEST(CcuRoutedFusion, NestedSignalTest)
+{
+    RunRoutedFusion<4>(kSingleMission<pto_ccu_generated::SampleSignalCcuFunction>);
+}
 
 } // namespace
 

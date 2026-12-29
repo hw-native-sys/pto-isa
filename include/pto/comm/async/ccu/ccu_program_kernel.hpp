@@ -18,6 +18,7 @@ See LICENSE in the root of the software repository for the full text of the Lice
 #include <array>
 #include <limits>
 #include <tuple>
+#include <vector>
 #include "pto/comm/async/ccu/ccu_resources.hpp"
 #include "pto/comm/async/ccu/ccu_program_work_item.hpp"
 
@@ -437,6 +438,15 @@ public:
         ThreadHandle threadHandle, const Registered& registered, const TaskArgs& taskArgs, uint64_t rowsVA,
         uint64_t launchCompletionVA) const
     {
+        std::vector<uint64_t> args;
+        const auto status = PrepareLaunch(registered, taskArgs, rowsVA, launchCompletionVA, 0, args);
+        return status == CcuResult::CCU_SUCCESS ? LaunchPrepared(threadHandle, registered, args) : status;
+    }
+
+    CcuResult PrepareLaunch(
+        const Registered& registered, const TaskArgs& taskArgs, uint64_t rowsVA, uint64_t launchCompletionVA,
+        uint64_t decisionVA, std::vector<uint64_t>& args) const
+    {
         if (!registered.Valid() || launchCompletionVA == 0 || launchCompletionVA % alignof(uint64_t) != 0) {
             return CcuResult::CCU_E_PARA;
         }
@@ -447,9 +457,12 @@ public:
             return CcuResult::CCU_E_PARA;
         }
 
-        std::vector<uint64_t> args;
+        if (config.WorkItemPolicy().partitioned != (decisionVA != 0)) {
+            return CcuResult::CCU_E_PARA;
+        }
+        args.clear();
         constexpr int kStageAddressArrays = 2;
-        constexpr int kTaskControlWords = 2;
+        constexpr int kTaskControlWords = 3;
         args.reserve((kStageAddressArrays * kStageCount + 1) * config.RankSize() + kTaskControlWords);
         CcuResult ret = PackStages(registered, taskArgs, rowsVA, args);
         if (ret != CcuResult::CCU_SUCCESS) {
@@ -469,6 +482,15 @@ public:
             }
         }
         args.push_back(launchCompletionVA);
+        if (decisionVA != 0) {
+            args.push_back(decisionVA);
+        }
+        return CcuResult::CCU_SUCCESS;
+    }
+
+    static CcuResult LaunchPrepared(
+        ThreadHandle threadHandle, const Registered& registered, const std::vector<uint64_t>& args)
+    {
         return HcommCcuKernelLaunch(threadHandle, registered.handle_, args.data(), static_cast<uint32_t>(args.size()));
     }
 

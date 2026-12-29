@@ -22,6 +22,7 @@ kernels/manual/a5/ccu_gemm_ar/
 ├── compute.cpp              # GEMM 计算内核（Cube 架构，蛇形遍历 + Packed 写回 + 原子递增 groupDone）
 ├── gemm_k_iteration.hpp     # K 维迭代模板（L1 stepK=4 批量加载 + L0A/L0B 双缓冲流水）
 ├── aiv_kernel.cpp           # AIV 提交内核与显式 __ccu__ 通信函数（TREDUCE + TBROADCAST 两阶段融合）
+├── inline_aiv_kernel.cpp    # 独立的 AIV 内联 CCU 指令级融合示例
 ├── main.cpp                 # Host 入口：MPI/ACL/CCU 初始化、Mission 注册与复用、三种模式测速与校验
 ├── comm_mpi.h               # MPI 动态加载封装（dlopen/dlsym，免编译期硬链接依赖）
 ├── gen_data.py              # 生成指定卡数的 FP16 输入矩阵与 FP32 Golden 参考数据
@@ -148,7 +149,7 @@ __ccu__ CcuEvent AllReduce(ParallelGroup<Gm>& input, ParallelGroup<Gm>& output)
 
 #### 编译期自动提取（`extract_ccu_fusion.py`）
 
-`CMakeLists.txt` 开启 `set(PTO_AUTO_CCU ON)` 并引入 `cmake/pto_ccu_fusion.cmake`（外部安装用户可通过 `find_package(pto-isa REQUIRED)` 自动引入），在构建期自动扫描带 `__ccu__` 定义的设备目标并串联以下步骤：
+`CMakeLists.txt` 为显式版本的设备目标开启 `PTO_AUTO_CCU` 并引入 `cmake/pto_ccu_fusion.cmake`。外部安装用户可通过 `find_package(pto-isa REQUIRED)` 自动引入该模块。构建期自动扫描带 `__ccu__` 定义的设备目标并串联以下步骤：
 
 1. 使用 `bisheng` 对 `aiv_kernel.cpp` 执行 CCE 预处理；
 2. `tools/ccu/extract_ccu_fusion.py` 解析 `__ccu__` 函数与 `aiv_kernel.cpp` 中的调用点，生成两份产物：
@@ -227,14 +228,61 @@ cd kernels/manual/a5/ccu_gemm_ar
 ./run.sh -n 4 --aic=28 --reuse-group-tiles=128
 ```
 
-### 方式二：在仓库根目录随 A5 整体构建启用融合目标
+### 方式二：通过 CMake 选择内联 CCU kernel
 
-在仓库根目录加载 CANN 环境后，为常规 A5 构建加上 `--ccu-fusion`，即可一并构建 `ccu_gemm_ar` 与 `tccu_fusion`（运行通信单测需将 `CCU_GTEST_ROOT` 指向旧 ABI 的 GoogleTest 安装目录）：
+`inline_aiv_kernel.cpp` 定义 `gemm_ar_inline_aiv`，在分组循环中直接写 CCU 指令链。
+
+```cpp
+auto scratch = ccu::ScratchLike(in[0]);
+auto reduced = TREDUCE<CollEngine::CCU>(in, scratch, ReduceOp::Sum);
+const auto event = TBROADCAST<CollEngine::CCU>(out, scratch, reduced);
+```
+
+配置时设置通用选项 `PTO_CCU_INSTRUCTION_FUSION=ON`。本示例用该选项选择内联 AIV kernel，两种配置共用 Cube kernel、输入和结果校验。加载 CANN 环境后，在本示例目录执行以下命令。
 
 ```bash
-source /usr/local/Ascend/cann-<version>/set_env.sh
-./build.sh --build --a5 --ccu-fusion
+cmake -S . -B build-inline -DPTO_CCU_INSTRUCTION_FUSION=ON
+cmake --build build-inline --target ccu_gemm_ar
+python3 gen_data.py --ranks 2
+./run.sh --run-only --build-dir build-inline -n 2
 ```
+
+### 在其他算子中启用指令级 CCU 融合
+
+在已有的 A5 AIV 设备目标上设置目标属性。也可以在整个 CMake 目录开启 `PTO_CCU_INSTRUCTION_FUSION`。
+
+```cmake
+find_package(pto-isa REQUIRED)
+set_property(TARGET my_aiv PROPERTY PTO_CCU_INSTRUCTION_FUSION ON)
+```
+
+为内联融合目标直接列出设备源码路径。每个文件支持一个 AIV 入口，在同一语句块内按依赖关系划分 Mission。显式 `__ccu__` 源码使用单独的设备目标并设置目标属性 `PTO_AUTO_CCU ON`，该属性优先于目录的内联默认值。配置生成器表达式、入口内的预处理指令和可能跳过某个 Mission 的控制流会触发诊断。
+
+对 `my_kernel.cpp`，构建会在 `generated/my_aiv/` 下生成 `my_kernel.ccu.hpp` 和 `aiv/inline/my_kernel.aiv.cpp`。设备目标编译生成的 AIV 源码。Host 链接该设备目标，并将 `pto_ccu_generated::target_my_aiv::source_my_kernel::<AIV入口名>` 传给 `RegisterCcu`。用 `LaunchCcu` 绑定运行时参数，启动 AIV 时传入 `mission.Context()`。
+
+支持 `TREDUCE`、`TBROADCAST`、`TGATHER`、`TSCATTER`、`TGET_ASYNC` 和 `TPUT_ASYNC`。用 `auto` 或 `const auto` 绑定事件。同一 Mission 中，每个后继阶段要么显式依赖前一阶段的事件，要么读取前一阶段唯一定义的数据。提取器为 CCU 阶段和中间的 AIV 语句建立统一依赖图，跟踪数据、事件以及对同一存储位置的读写顺序。它优先合并可通过 MS 传递的边。如果合并会引入环，则保留依赖顺序。生成的 Mission 按拓扑顺序串行提交，AIV 语句保持原有相对顺序。
+
+```cpp
+auto got = TGET_ASYNC<CollEngine::CCU>(tmp, src, fromPeer);
+auto sent = TPUT_ASYNC<CollEngine::CCU>(dst, tmp, toPeer, got);
+if (!sent.Wait()) { trap(); }
+```
+
+[relay.cpp](../../../../tests/npu/a5/comm/st/testcase/tccu_partition/relay.cpp) 中两次传输共用一次提交，`tmp` 仍是本地 GM。使用具名张量或 `ParallelGroup` 元素，rank 和下标使用变量名或非负十进制整数。内联调用不传 context；Host 设置 `maxPayloadBytes`，并通过 `LaunchArgs::peerWindows` 按 rank 提供覆盖传输地址的 payload 窗口和 token。仅用于点对点传输的张量不占 `buffers` 槽。生成器保留传输顺序；如 [relay_bias.cpp](../../../../tests/npu/a5/comm/st/testcase/tccu_partition/relay_bias.cpp) 所示，中间等待并修改 `tmp` 时会分成两个 Mission。
+
+- [interleaved.cpp](../../../../tests/npu/a5/comm/st/testcase/tccu_partition/interleaved.cpp) 按 `Reduce₁, Reduce₂, Broadcast₁, Broadcast₂` 的顺序写入两条独立链。提取器生成 `Reduce₁ → Broadcast₁` 和 `Reduce₂ → Broadcast₂` 两个 Mission，各触发一次。两个广播分别消费各自的私有临时值，均可使用 MS。Host 仍按源码中的首次使用顺序绑定 `[in1, in2, out1, out2, tmp1, tmp2]`。若重排涉及的读写缓冲区在任一 rank 上重叠，例如 `out1` 与 `in2` 重叠，`LaunchCcu` 会在入队前返回 `CCU_E_PARA`。
+- [independent.cpp](../../../../tests/npu/a5/comm/st/testcase/tccu_partition/independent.cpp) 在 Reduce 和 Broadcast 间执行独立的 `TADD`。两条通信指令合成一个 Mission，每个工作项只触发一次入口 CKE。只有私有临时值且唯一消费者与生产者兼容时才可走 MS。若还要读取具名 GM 结果，可以保留同一 Mission 并写回 GM。
+- [materialized.cpp](../../../../tests/npu/a5/comm/st/testcase/tccu_partition/materialized.cpp) 中的 AIV 通过引用修改 Reduce 结果。生成代码先提交并等待第一段，执行 AIV 操作，完成内存屏障后再触发第二段。调用者等待最后的完成事件。每个工作项的每一段各发布一份描述符、触发一次 CKE。等待、未知副作用和无法证明独立的访问也会导致切分。段内仍可独立启用 MS。
+- GM 视图在对应段提交前须可用。`LaunchArgs::buffers` 按 GM 视图首次出现的顺序排列，再按声明顺序为临时值留槽。跨段、AIV 可见或因资源限制回退到 GM 的临时值都需要实际的 GM 空间。临时组的形状来自 `ScratchLike`，根由各段对该组的根约束共同确定。
+- AIV 用动态下标访问临时组或传递整个组时，提取器必须能证明所有 rank 已初始化。例如，固定根为 0 的 `TREDUCE` 只写入 `tmp[0]`，此时应在 rank 0 上访问 `tmp[0]`。普通函数也可能保存元素引用或派生视图，因此将临时组或其元素传给函数后，对该组的后续写入会保留在 GM 中。
+- 分段前整条链最多 32 个阶段、8 个外部 GM 视图，每段最多 8 个视图（包括物化为视图的临时组）。当前最多 4 个 Mission，分段路径不支持 mapped XN。注册还要满足设备资源限制，提取器不会根据硬件预算自动重新分段。
+- Host 在启动前上传全部分段的参数。同一 rank 的所有分段都成功入队后，CCU 才开始等待 AIV 的入口 CKE。若某段入队失败，Host 通知已尝试启动的段退出，并对每条流最多等待 5 秒。此时不要启动 AIV，释放本次注册的资源后重新注册。各 rank 仍需协调启动结果。
+
+#### 根、缓冲区与提交顺序
+
+- 本示例中每个 rank 负责不同分片。未标注的组以本 rank 为根，组的 `rootIdx` 必须等于本 rank。若所有 rank 广播同一分片，请在所有 rank 上使用相同的 `rootIdx` 并显式写出根，例如 `auto e = TBROADCAST<CollEngine::CCU>(ccu::WithRoot<0>(out), in);`。仅把 `rootIdx` 设为 0 会导致非根 rank 拒绝提交，根 rank 可能一直等不到对端。请在启动前核对各 rank 的配置。
+- 通用路径的 GM 视图之后，每个 `ScratchLike` 按声明顺序占一个固定槽。假设视图依次为 `in, mid, out`，临时值依次为 `a, b`，只有 `a` 走 MS，则绑定 `[in, mid, out, {}, b]`。`UsesMsHandoff()` 只表示至少一条边走 MS。若不能确认各槽的用途，可为所有临时值绑定足够的 GM 空间。紧凑的两阶段示例使用独立的 `CcuLaunchArgs`。
+- 迁移旧调用时，去掉 `submitterBlockId` 并一起重编 Host 和 Device。同一 context 的提交必须串行。上一项集合通信完成后，下一项可由不同 AIV block 提交。
 
 ### 环境变量说明
 
@@ -262,10 +310,10 @@ source /usr/local/Ascend/cann-<version>/set_env.sh
 
 除本示例展示的两阶段 `TREDUCE + TBROADCAST` 外，显式 CCU 提取工具链还支持更广泛的算子编写方式：
 
-1. **1～4 阶段集合通信直线链**：
-   - 支持由 `TREDUCE`、`TBROADCAST`、`TGATHER`、`TSCATTER` 自由组合的 1～4 阶段直线链；每个阶段绑定独立的 `ccu::GetContext()` 并消费上一阶段返回的事件。
+1. **集合通信直线链**：
+   - 支持由 `TREDUCE`、`TBROADCAST`、`TGATHER`、`TSCATTER` 组合的直线链；每个阶段绑定独立的 `ccu::GetContext()` 并消费上一阶段返回的事件。阶段数受同一阶段掩码和资源预算约束。
    - 函数参数为连续 FP16 GM 的 `ParallelGroup` 视图（各分片字节数相同）：直接传 `group` 表示以本 rank 作为 root；写 `ccu::WithRoot<0>(group)` 可指定固定 root（如 rank 0）。`TGATHER` 的输出与 `TSCATTER` 的输入按 rank 索引排布在 root 上。
-   - 对于通用多视图计划，`LaunchArgs::buffers` 按函数参数声明顺序绑定各视图的各 rank 基址与容量，随后按声明顺序绑定需要落到 GM 的 `ScratchLike` 中间缓冲区。
+   - 对于通用多视图计划，`LaunchArgs::buffers` 按函数参数声明顺序绑定各视图的各 rank 基址与容量，随后按声明顺序为每个 `ScratchLike` 保留一个槽位。仅走 MS 的槽位可以留空，后续 GM 槽位的索引保持不变。
 2. **点对点（P2P）与信号操作混合**：
    - 显式 `__ccu__` 直线链也可包含同步/异步 Put/Get、`TPUT_ASYNC_NOTIFY`、`TNOTIFY`、`TWAIT` 和 `TTEST`（AIV 同样一次提交整条链）。
    - 通过 `LaunchArgs::peerWindows` 绑定整个通信域窗口，实际目标 `peer` 在 AIV 调用时传入。信号支持 `Set`、`EQ`、`NE`，`TTEST` 可作为末尾阶段返回布尔结果。阻塞式信号等待应排在最后一个集合通信阶段之后，且写信号一方须能独立推进。AIV 也可以另外绑定独立的 P2P context 直接提交点对点操作。
