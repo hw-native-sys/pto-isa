@@ -45,7 +45,9 @@ PTO_INST RecordEvent TRECIP(TileDataDst &dst, TileDataSrc &src, WaitEvents &... 
 ## 约束
 
 - **实现检查 (NPU)**:
-    - `TileData::DType` 必须是以下之一：`float`、`half`、`int32_t`、`int16_t`（实现委托给 `TDIVS(dst, 1, src)`，也放行整型 `1/x`）。
+    - `TRECIP` 实现为 `TDIVS(dst, 1, src)`，数据类型范围由目标架构的 `TDIVS` 实现决定。
+    - **A2/A3**：`TileData::DType` 必须是以下之一：`int32_t`、`int`、`int16_t`、`half`、`float16_t`、`float`、`float32_t`。
+    - **Ascend 950PR/Ascend 950DT（A5）**：`TileData::DType` 必须是以下之一：`uint16_t`、`int16_t`、`uint32_t`、`int32_t`、`int64_t`、`uint64_t`、`half`、`float`。
     - Tile位置必须是向量（`TileData::Loc == TileType::Vec`）;
     - 静态有效边界：`TileData::ValidRow <= TileData::Rows` 且 `TileData::ValidCol <= TileData::Cols`。
     - 运行时：`src.GetValidRow() == dst.GetValidRow()` 且 `src.GetValidCol() == dst.GetValidCol()`。
