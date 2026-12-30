@@ -240,7 +240,6 @@ if __name__ == "__main__":
         "TMOVTest.case_insert_acc2convtile_fp16_ncdhw",
         "TMOVTest.case_insert_acc2convtile_int8_nchw",
         "TMOVTest.case_insert_acc2convtile_int8_ncdhw",
-        "TMOVTest.case_insert_acc2convtile_fp32_nchw_unaligned_c",
     ]
 
     case_params_list = [
@@ -290,8 +289,6 @@ if __name__ == "__main__":
         TMovParams(np.int8, np.int8, np.int8, 96, 7, 64, 0, 0, 0, 'NCDHW', 512, False, True, False, None, 0.8,
                    shape=(1, 12, 16, 96), ncdhw_shape=(1, 96, 2, 12, 16),
                    index_rows=32, index_cols=32, is_insert=True, dst_row=192, dst_col=96),
-        TMovParams(np.float32, np.float32, np.float32, 16, 7, 6, 0, 0, 0, 'NCHW', shape=(1, 4, 8, 8),
-                   index_rows=8, index_cols=0, is_insert=True, dst_row=32, dst_col=8),
     ]
 
     for i, case_name in enumerate(case_name_list):

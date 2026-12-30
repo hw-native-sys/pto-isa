@@ -24,15 +24,8 @@ def gen_golden_data(param):
     else:
         input_arr = np.random.uniform(low=-10, high=10, size=(param.rows, param.cols)).astype(test_type)
     input_arr.tofile("input_arr.bin")
-
-    if param.is_insert:
-        dst_arr = np.zeros((param.valid_rows, param.valid_cols), dtype=input_arr.dtype)
-        dst_arr[index_rows : index_rows + param.rows, index_cols : index_cols + param.cols] = input_arr
-        work_arr = dst_arr
-    elif index_rows != 0 or index_cols != 0:
-        work_arr = input_arr[index_rows : index_rows + param.valid_rows, index_cols : index_cols + param.valid_cols]
-    else:
-        work_arr = input_arr
+    if index_rows != 0 or index_cols != 0:
+        input_arr = input_arr[index_rows:, index_cols:]
 
     nz_block_row = 16
     c0_size = 16
@@ -42,28 +35,14 @@ def gen_golden_data(param):
         c0_size = 32
     elif test_type == np.float32:
         c0_size = 8
-    if param.fractal_size == 1024:
-        c0_size *= 2
-    output_arr = work_arr.reshape(
+    output_arr = input_arr.reshape(
         int(param.valid_rows / nz_block_row), nz_block_row, int(param.valid_cols / c0_size), c0_size
     ).transpose(2, 0, 1, 3)
     output_arr.tofile("golden_output.bin")
 
 
 class TmovUb2L1Params:
-    def __init__(
-        self,
-        test_type,
-        rows,
-        cols,
-        valid_rows,
-        valid_cols,
-        index_rows=0,
-        index_cols=0,
-        is_fp4=False,
-        is_insert=False,
-        fractal_size=512,
-    ):
+    def __init__(self, test_type, rows, cols, valid_rows, valid_cols, index_rows=0, index_cols=0, is_fp4=False):
         self.test_type = test_type
         self.rows = rows
         self.cols = cols
@@ -72,8 +51,6 @@ class TmovUb2L1Params:
         self.index_rows = index_rows
         self.index_cols = index_cols
         self.is_fp4 = is_fp4
-        self.is_insert = is_insert
-        self.fractal_size = fractal_size
 
 
 if __name__ == "__main__":
@@ -89,12 +66,6 @@ if __name__ == "__main__":
         "TMovUb2l1Test.case9",
         "TMovUb2l1Test.case10",
         "TMovUb2l1Test.case11",
-        "TMovUb2l1Test.case12",
-        "TMovUb2l1Test.case13",
-        "TMovUb2l1Test.case14",
-        "TMovUb2l1Test.case15",
-        "TMovUb2l1Test.case16",
-        "TMovUb2l1Test.case17",
     ]
 
     case_params_list = [
@@ -109,12 +80,6 @@ if __name__ == "__main__":
         TmovUb2L1Params(np.int8, 256, 256, 32, 32, 224, 224),
         TmovUb2L1Params(np.uint8, 16, 64, 16, 64, is_fp4=True),
         TmovUb2L1Params(np.uint8, 64, 96, 32, 64, 32, 32, is_fp4=True),
-        TmovUb2L1Params(np.float32, 64, 256, 64, 256),
-        TmovUb2L1Params(np.float16, 16, 512, 16, 512),
-        TmovUb2L1Params(np.float16, 64, 128, 32, 64, 16, 32),
-        TmovUb2L1Params(np.float32, 32, 64, 64, 128, 16, 16, is_insert=True),
-        TmovUb2L1Params(np.uint8, 16, 64, 16, 64, is_fp4=True),
-        TmovUb2L1Params(np.float32, 32, 64, 32, 64, fractal_size=1024),
     ]
 
     for i, case_name in enumerate(case_name_list):

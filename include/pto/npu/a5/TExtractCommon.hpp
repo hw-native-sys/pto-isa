@@ -403,229 +403,102 @@ __tf__ PTO_INTERNAL void TExtractToBTransCompact(
     }
 }
 
-#if defined(PTO_NPU_ARCH_A5) || defined(PTO_NPU_ARCH_A6)
-template <typename DstTileData, typename SrcTileData>
-AICORE PTO_INLINE void TCopyNdToNzUbToMatCore(
-    __cbuf__ uint8_t* dstBase, __ubuf__ uint8_t* srcBase, uint32_t validRows, uint32_t validCols,
-    uint32_t srcRowOffset = 0, uint32_t srcColOffset = 0, uint32_t dstRowOffset = 0, uint32_t dstColOffset = 0)
-{
-    using T = typename SrcTileData::DType;
-    static_assert(std::is_same_v<T, typename DstTileData::DType>, "UB-to-L1 ND-to-NZ requires matching data types.");
-    static_assert(sizeof(T) <= 4, "UB-to-L1 ND-to-NZ supports b4/b8/b16/b32 data.");
-    static_assert(
-        SrcTileData::Loc == TileType::Vec && SrcTileData::isRowMajor && SrcTileData::SFractal == SLayout::NoneBox,
-        "UB-to-L1 ND-to-NZ requires an ND Vec source.");
-    static_assert(
-        DstTileData::Loc == TileType::Mat && !DstTileData::isRowMajor && DstTileData::SFractal == SLayout::RowMajor &&
-            (DstTileData::SFractalSize == CUBE_BLOCK_SIZE || DstTileData::SFractalSize == 2 * CUBE_BLOCK_SIZE) &&
-            DstTileData::Compact == CompactMode::Null,
-        "UB-to-L1 ND-to-NZ requires a non-compact NZ512 or NZ1024 Mat destination.");
-    constexpr bool isFp4Type = caps::IsFP4<T>();
-    constexpr uint32_t burstLenBlocks = DstTileData::SFractalSize == 2 * CUBE_BLOCK_SIZE ? 2u : 1u;
-    constexpr uint32_t baseC0Size =
-        isFp4Type ? static_cast<uint32_t>(B4_C0_SIZE) : static_cast<uint32_t>(BLOCK_BYTE_SIZE / sizeof(T));
-    constexpr uint32_t c0Size = baseC0Size * burstLenBlocks;
-    constexpr uint32_t srcRowStrideBlocks = static_cast<uint32_t>(SrcTileData::RowStride) / baseC0Size;
-    constexpr uint32_t dstColStrideBlocks = static_cast<uint32_t>(DstTileData::Rows) * burstLenBlocks;
-    static_assert(
-        SrcTileData::RowStride % baseC0Size == 0, "UB-to-L1 ND-to-NZ source row stride must be 32-byte aligned.");
-    static_assert(
-        srcRowStrideBlocks >= burstLenBlocks && (srcRowStrideBlocks - burstLenBlocks) <= 65535u &&
-            dstColStrideBlocks >= burstLenBlocks && (dstColStrideBlocks - burstLenBlocks) <= 65535u,
-        "UB-to-L1 ND-to-NZ DMA gaps must fit in 16 bits.");
-    PTO_ASSERT(
-        validCols % c0Size == 0 && srcColOffset % c0Size == 0 && dstColOffset % c0Size == 0,
-        "UB-to-L1 ND-to-NZ columns and column offsets must be aligned to C0! validCols=%u, srcColOffset=%u, "
-        "dstColOffset=%u, c0Size=%u.",
-        validCols, srcColOffset, dstColOffset, c0Size);
-    PTO_ASSERT(
-        srcRowOffset + validRows <= SrcTileData::Rows && srcColOffset + validCols <= SrcTileData::Cols,
-        "UB-to-L1 ND-to-NZ source window exceeds storage! srcRowOffset=%u, validRows=%u, srcRows=%d, "
-        "srcColOffset=%u, validCols=%u, srcCols=%d.",
-        srcRowOffset, validRows, SrcTileData::Rows, srcColOffset, validCols, SrcTileData::Cols);
-    PTO_ASSERT(
-        dstRowOffset + validRows <= DstTileData::Rows && dstColOffset + validCols <= DstTileData::Cols,
-        "UB-to-L1 ND-to-NZ destination window exceeds storage! dstRowOffset=%u, validRows=%u, dstRows=%d, "
-        "dstColOffset=%u, validCols=%u, dstCols=%d.",
-        dstRowOffset, validRows, DstTileData::Rows, dstColOffset, validCols, DstTileData::Cols);
-    if (validRows == 0 || validCols == 0) {
-        return;
-    }
-    const uint64_t srcBaseBlocks =
-        static_cast<uint64_t>(srcRowOffset) * srcRowStrideBlocks + static_cast<uint64_t>(srcColOffset / baseC0Size);
-    const uint64_t dstBaseBlocks = static_cast<uint64_t>(dstColOffset / c0Size) * dstColStrideBlocks +
-                                   static_cast<uint64_t>(dstRowOffset) * burstLenBlocks;
-    __ubuf__ uint8_t* srcPtr = srcBase + srcBaseBlocks * BLOCK_BYTE_SIZE;
-    __cbuf__ uint8_t* dstPtr = dstBase + dstBaseBlocks * BLOCK_BYTE_SIZE;
-    const uint32_t colBlockCount = validCols / c0Size;
-    constexpr uint32_t maxBurstCount = 4095u;
-    constexpr uint16_t burstLen = static_cast<uint16_t>(burstLenBlocks);
-    if (colBlockCount > validRows) {
-        constexpr uint16_t dstGap = static_cast<uint16_t>(dstColStrideBlocks - burstLenBlocks);
-        for (uint32_t row = 0; row < validRows; ++row) {
-            for (uint32_t colBlock = 0; colBlock < colBlockCount; colBlock += maxBurstCount) {
-                const uint32_t remain = colBlockCount - colBlock;
-                const uint16_t burstCount = static_cast<uint16_t>(remain < maxBurstCount ? remain : maxBurstCount);
-                const uint64_t dstOffBlocks =
-                    static_cast<uint64_t>(colBlock) * dstColStrideBlocks + static_cast<uint64_t>(row) * burstLenBlocks;
-                const uint64_t srcOffBlocks =
-                    static_cast<uint64_t>(row) * srcRowStrideBlocks + static_cast<uint64_t>(colBlock) * burstLenBlocks;
-                copy_ubuf_to_cbuf(
-                    dstPtr + dstOffBlocks * BLOCK_BYTE_SIZE, srcPtr + srcOffBlocks * BLOCK_BYTE_SIZE, 0, burstCount,
-                    burstLen, 0, dstGap);
-            }
-        }
-    } else {
-        constexpr uint16_t srcGap = static_cast<uint16_t>(srcRowStrideBlocks - burstLenBlocks);
-        for (uint32_t colBlock = 0; colBlock < colBlockCount; ++colBlock) {
-            for (uint32_t row = 0; row < validRows; row += maxBurstCount) {
-                const uint32_t remain = validRows - row;
-                const uint16_t burstCount = static_cast<uint16_t>(remain < maxBurstCount ? remain : maxBurstCount);
-                const uint64_t dstOffBlocks =
-                    static_cast<uint64_t>(colBlock) * dstColStrideBlocks + static_cast<uint64_t>(row) * burstLenBlocks;
-                const uint64_t srcOffBlocks =
-                    static_cast<uint64_t>(row) * srcRowStrideBlocks + static_cast<uint64_t>(colBlock) * burstLenBlocks;
-                copy_ubuf_to_cbuf(
-                    dstPtr + dstOffBlocks * BLOCK_BYTE_SIZE, srcPtr + srcOffBlocks * BLOCK_BYTE_SIZE, 0, burstCount,
-                    burstLen, srcGap, 0);
-            }
-        }
-    }
-}
-
-template <typename DstTileData, typename SrcTileData>
-__tf__ PTO_INTERNAL void TCopyNdToNzUbToMat(
-    typename DstTileData::TileDType __out__ dst, typename SrcTileData::TileDType __in__ src, uint32_t validRows,
-    uint32_t validCols, uint32_t srcRowOffset = 0, uint32_t srcColOffset = 0, uint32_t dstRowOffset = 0,
-    uint32_t dstColOffset = 0)
-{
-    TCopyNdToNzUbToMatCore<DstTileData, SrcTileData>(
-        (__cbuf__ uint8_t*)__cce_get_tile_ptr(dst), (__ubuf__ uint8_t*)__cce_get_tile_ptr(src), validRows, validCols,
-        srcRowOffset, srcColOffset, dstRowOffset, dstColOffset);
-}
-#endif
-
 template <typename DstTileData, typename SrcTileData>
 __tf__ PTO_INTERNAL void TExtractVecToMat(
     typename DstTileData::TileDType __out__ dst, typename SrcTileData::TileDType __in__ src, uint16_t indexRow,
     uint16_t indexCol, uint32_t srcValidRow, uint32_t srcValidCol, uint32_t dstValidRow, uint32_t dstValidCol)
 {
-#if defined(PTO_NPU_ARCH_A5) || defined(PTO_NPU_ARCH_A6)
-    if constexpr (
-        SrcTileData::isRowMajor && (SrcTileData::SFractal == SLayout::NoneBox) && !DstTileData::isRowMajor &&
-        (DstTileData::SFractal == SLayout::RowMajor)) {
+    using T = typename SrcTileData::DType;
+    constexpr bool isFp4Type = caps::IsFP4<typename SrcTileData::DType>();
+    constexpr int32_t c0Size = isFp4Type ? B4_C0_SIZE : BLOCK_BYTE_SIZE / sizeof(T);
+    constexpr uint32_t logicalColsPerT = isFp4Type ? 2 : 1;
+    uint32_t offset = SrcTileData::Rows * c0Size * (indexCol / c0Size) + (indexRow * c0Size + (indexCol % c0Size));
+    offset /= logicalColsPerT;
+    if constexpr (SrcTileData::isRowMajor && (SrcTileData::SFractal == SLayout::NoneBox)) {
+        offset = indexRow * (SrcTileData::RowStride / logicalColsPerT) + indexCol / logicalColsPerT;
+    }
+
+    __ubuf__ T* srcPtr = (__ubuf__ T*)__cce_get_tile_ptr(src) + offset;
+    __cbuf__ T* dstPtr = (__cbuf__ T*)__cce_get_tile_ptr(dst);
+    if constexpr (SrcTileData::isRowMajor && (SrcTileData::SFractal == SLayout::NoneBox)) {
+        constexpr uint32_t srcRowStrideT = SrcTileData::RowStride / logicalColsPerT;
+        constexpr uint32_t dstRowStrideT = DstTileData::RowStride / logicalColsPerT;
+        const uint32_t dstValidColT = dstValidCol / logicalColsPerT;
+        const uint32_t rowBytes = isFp4Type ? dstValidColT * sizeof(T) : dstValidCol * sizeof(T);
+        const uint32_t totalBytes = dstValidRow * rowBytes;
         PTO_ASSERT(
             indexRow + dstValidRow <= srcValidRow,
-            "TEXTRACT ND->NZ Vec->Mat: indexRow + dstValidRow exceeds srcValidRow! indexRow=%u, dstValidRow=%u, "
+            "TEXTRACT ND Vec->Mat: indexRow + dstValidRow exceeds srcValidRow! indexRow=%u, dstValidRow=%u, "
             "srcValidRow=%u.",
             indexRow, dstValidRow, srcValidRow);
         PTO_ASSERT(
             indexCol + dstValidCol <= srcValidCol,
-            "TEXTRACT ND->NZ Vec->Mat: indexCol + dstValidCol exceeds srcValidCol! indexCol=%u, dstValidCol=%u, "
+            "TEXTRACT ND Vec->Mat: indexCol + dstValidCol exceeds srcValidCol! indexCol=%u, dstValidCol=%u, "
             "srcValidCol=%u.",
             indexCol, dstValidCol, srcValidCol);
-        TCopyNdToNzUbToMatCore<DstTileData, SrcTileData>(
-            (__cbuf__ uint8_t*)__cce_get_tile_ptr(dst), (__ubuf__ uint8_t*)__cce_get_tile_ptr(src), dstValidRow,
-            dstValidCol, indexRow, indexCol, 0, 0);
-    } else
-#endif
-    {
-        using T = typename SrcTileData::DType;
-        constexpr bool isFp4Type = caps::IsFP4<typename SrcTileData::DType>();
-        constexpr int32_t c0Size = isFp4Type ? B4_C0_SIZE : BLOCK_BYTE_SIZE / sizeof(T);
-        constexpr uint32_t logicalColsPerT = isFp4Type ? 2 : 1;
-        uint32_t offset = SrcTileData::Rows * c0Size * (indexCol / c0Size) + (indexRow * c0Size + (indexCol % c0Size));
-        offset /= logicalColsPerT;
-        if constexpr (SrcTileData::isRowMajor && (SrcTileData::SFractal == SLayout::NoneBox)) {
-            offset = indexRow * (SrcTileData::RowStride / logicalColsPerT) + indexCol / logicalColsPerT;
-        }
-
-        __ubuf__ T* srcPtr = (__ubuf__ T*)__cce_get_tile_ptr(src) + offset;
-        __cbuf__ T* dstPtr = (__cbuf__ T*)__cce_get_tile_ptr(dst);
-        if constexpr (SrcTileData::isRowMajor && (SrcTileData::SFractal == SLayout::NoneBox)) {
-            constexpr uint32_t srcRowStrideT = SrcTileData::RowStride / logicalColsPerT;
-            constexpr uint32_t dstRowStrideT = DstTileData::RowStride / logicalColsPerT;
-            const uint32_t dstValidColT = dstValidCol / logicalColsPerT;
-            const uint32_t rowBytes = isFp4Type ? dstValidColT * sizeof(T) : dstValidCol * sizeof(T);
-            const uint32_t totalBytes = dstValidRow * rowBytes;
-            PTO_ASSERT(
-                indexRow + dstValidRow <= srcValidRow,
-                "TEXTRACT ND Vec->Mat: indexRow + dstValidRow exceeds srcValidRow! indexRow=%u, dstValidRow=%u, "
-                "srcValidRow=%u.",
-                indexRow, dstValidRow, srcValidRow);
-            PTO_ASSERT(
-                indexCol + dstValidCol <= srcValidCol,
-                "TEXTRACT ND Vec->Mat: indexCol + dstValidCol exceeds srcValidCol! indexCol=%u, dstValidCol=%u, "
-                "srcValidCol=%u.",
-                indexCol, dstValidCol, srcValidCol);
-            PTO_ASSERT(
-                indexCol * sizeof(T) % (logicalColsPerT * BLOCK_BYTE_SIZE) == 0,
-                "TEXTRACT ND Vec->Mat: indexCol must be 32-byte aligned! indexCol=%u, logicalColsPerT=%u, "
-                "blockBytes=%lu.",
-                indexCol, logicalColsPerT, static_cast<unsigned long>(BLOCK_BYTE_SIZE));
-            PTO_ASSERT(
-                dstValidCol * sizeof(T) % (logicalColsPerT * BLOCK_BYTE_SIZE) == 0 &&
-                    (srcRowStrideT - dstValidColT) * sizeof(T) % BLOCK_BYTE_SIZE == 0 &&
-                    (dstRowStrideT - dstValidColT) * sizeof(T) % BLOCK_BYTE_SIZE == 0,
-                "TEXTRACT ND Vec->Mat: validCol, source row gap, and destination row gap must be 32-byte aligned! "
-                "dstValidCol=%u, srcRowStrideT=%u, dstRowStrideT=%u, dstValidColT=%u, logicalColsPerT=%u, "
-                "typeSize=%lu, "
-                "blockBytes=%lu.",
-                dstValidCol, srcRowStrideT, dstRowStrideT, dstValidColT, logicalColsPerT,
-                static_cast<unsigned long>(sizeof(T)), static_cast<unsigned long>(BLOCK_BYTE_SIZE));
-            if constexpr (DstTileData::ValidRow == DYNAMIC || DstTileData::ValidCol == DYNAMIC) {
-                if (dstValidRow == 0 || dstValidCol == 0) {
-                    return;
-                }
+        PTO_ASSERT(
+            indexCol * sizeof(T) % (logicalColsPerT * BLOCK_BYTE_SIZE) == 0,
+            "TEXTRACT ND Vec->Mat: indexCol must be 32-byte aligned! indexCol=%u, logicalColsPerT=%u, "
+            "blockBytes=%lu.",
+            indexCol, logicalColsPerT, static_cast<unsigned long>(BLOCK_BYTE_SIZE));
+        PTO_ASSERT(
+            dstValidCol * sizeof(T) % (logicalColsPerT * BLOCK_BYTE_SIZE) == 0 &&
+                (srcRowStrideT - dstValidColT) * sizeof(T) % BLOCK_BYTE_SIZE == 0 &&
+                (dstRowStrideT - dstValidColT) * sizeof(T) % BLOCK_BYTE_SIZE == 0,
+            "TEXTRACT ND Vec->Mat: validCol, source row gap, and destination row gap must be 32-byte aligned! "
+            "dstValidCol=%u, srcRowStrideT=%u, dstRowStrideT=%u, dstValidColT=%u, logicalColsPerT=%u, typeSize=%lu, "
+            "blockBytes=%lu.",
+            dstValidCol, srcRowStrideT, dstRowStrideT, dstValidColT, logicalColsPerT,
+            static_cast<unsigned long>(sizeof(T)), static_cast<unsigned long>(BLOCK_BYTE_SIZE));
+        if constexpr (DstTileData::ValidRow == DYNAMIC || DstTileData::ValidCol == DYNAMIC) {
+            if (dstValidRow == 0 || dstValidCol == 0) {
+                return;
             }
-            if constexpr (DstTileData::ValidRow > 0 && DstTileData::ValidCol > 0) {
-                constexpr uint32_t staticDstValidColT = DstTileData::ValidCol / logicalColsPerT;
-                constexpr uint32_t staticTotalBytes = DstTileData::ValidRow * staticDstValidColT * sizeof(T);
-                if constexpr (
-                    staticDstValidColT == srcRowStrideT && staticDstValidColT == dstRowStrideT &&
-                    staticTotalBytes >= BLOCK_BYTE_SIZE) {
-                    constexpr uint16_t blockLen = static_cast<uint16_t>(staticTotalBytes / BLOCK_BYTE_SIZE);
-                    copy_ubuf_to_cbuf(dstPtr, srcPtr, 0, 1, blockLen, 0, 0);
-                } else {
-                    constexpr uint16_t rowBurstLen =
-                        static_cast<uint16_t>(staticDstValidColT * sizeof(T) / BLOCK_BYTE_SIZE);
-                    constexpr uint16_t srcGap =
-                        static_cast<uint16_t>((srcRowStrideT - staticDstValidColT) * sizeof(T) / BLOCK_BYTE_SIZE);
-                    constexpr uint16_t dstGap =
-                        static_cast<uint16_t>((dstRowStrideT - staticDstValidColT) * sizeof(T) / BLOCK_BYTE_SIZE);
-                    copy_ubuf_to_cbuf(
-                        dstPtr, srcPtr, 0, static_cast<uint16_t>(DstTileData::ValidRow), rowBurstLen, srcGap, dstGap);
-                }
+        }
+        if constexpr (DstTileData::ValidRow > 0 && DstTileData::ValidCol > 0) {
+            constexpr uint32_t staticDstValidColT = DstTileData::ValidCol / logicalColsPerT;
+            constexpr uint32_t staticTotalBytes = DstTileData::ValidRow * staticDstValidColT * sizeof(T);
+            if constexpr (
+                staticDstValidColT == srcRowStrideT && staticDstValidColT == dstRowStrideT &&
+                staticTotalBytes >= BLOCK_BYTE_SIZE) {
+                constexpr uint16_t blockLen = static_cast<uint16_t>(staticTotalBytes / BLOCK_BYTE_SIZE);
+                copy_ubuf_to_cbuf(dstPtr, srcPtr, 0, 1, blockLen, 0, 0);
             } else {
-                if (dstValidColT == srcRowStrideT && dstValidColT == dstRowStrideT && totalBytes >= BLOCK_BYTE_SIZE) {
-                    uint16_t blockLen = static_cast<uint16_t>(
-                        isFp4Type ? dstValidRow * dstValidCol / B4_C0_SIZE :
-                                    dstValidRow * dstValidCol * sizeof(T) / BLOCK_BYTE_SIZE);
-                    copy_ubuf_to_cbuf(dstPtr, srcPtr, 0, 1, blockLen, 0, 0);
-                } else {
-                    uint16_t rowBurstLen = static_cast<uint16_t>(rowBytes / BLOCK_BYTE_SIZE);
-                    uint16_t srcGap =
-                        static_cast<uint16_t>((srcRowStrideT - dstValidColT) * sizeof(T) / BLOCK_BYTE_SIZE);
-                    uint16_t dstGap =
-                        static_cast<uint16_t>((dstRowStrideT - dstValidColT) * sizeof(T) / BLOCK_BYTE_SIZE);
-                    copy_ubuf_to_cbuf(
-                        dstPtr, srcPtr, 0, static_cast<uint16_t>(dstValidRow), rowBurstLen, srcGap, dstGap);
-                }
+                constexpr uint16_t rowBurstLen =
+                    static_cast<uint16_t>(staticDstValidColT * sizeof(T) / BLOCK_BYTE_SIZE);
+                constexpr uint16_t srcGap =
+                    static_cast<uint16_t>((srcRowStrideT - staticDstValidColT) * sizeof(T) / BLOCK_BYTE_SIZE);
+                constexpr uint16_t dstGap =
+                    static_cast<uint16_t>((dstRowStrideT - staticDstValidColT) * sizeof(T) / BLOCK_BYTE_SIZE);
+                copy_ubuf_to_cbuf(
+                    dstPtr, srcPtr, 0, static_cast<uint16_t>(DstTileData::ValidRow), rowBurstLen, srcGap, dstGap);
             }
-        } else if constexpr (!SrcTileData::isRowMajor && (SrcTileData::SFractal == SLayout::RowMajor)) {
-            if constexpr (DstTileData::ValidRow == DYNAMIC || DstTileData::ValidCol == DYNAMIC) {
-                if (dstValidRow == 0 || dstValidCol == 0) {
-                    return;
-                }
+        } else {
+            if (dstValidColT == srcRowStrideT && dstValidColT == dstRowStrideT && totalBytes >= BLOCK_BYTE_SIZE) {
+                uint16_t blockLen = static_cast<uint16_t>(
+                    isFp4Type ? dstValidRow * dstValidCol / B4_C0_SIZE :
+                                dstValidRow * dstValidCol * sizeof(T) / BLOCK_BYTE_SIZE);
+                copy_ubuf_to_cbuf(dstPtr, srcPtr, 0, 1, blockLen, 0, 0);
+            } else {
+                uint16_t rowBurstLen = static_cast<uint16_t>(rowBytes / BLOCK_BYTE_SIZE);
+                uint16_t srcGap = static_cast<uint16_t>((srcRowStrideT - dstValidColT) * sizeof(T) / BLOCK_BYTE_SIZE);
+                uint16_t dstGap = static_cast<uint16_t>((dstRowStrideT - dstValidColT) * sizeof(T) / BLOCK_BYTE_SIZE);
+                copy_ubuf_to_cbuf(dstPtr, srcPtr, 0, static_cast<uint16_t>(dstValidRow), rowBurstLen, srcGap, dstGap);
             }
-            uint16_t blockCout = static_cast<uint16_t>(CeilDivision(dstValidCol, c0Size));
-            const uint32_t alignRow = (dstValidRow + FRACTAL_NZ_ROW - 1) / FRACTAL_NZ_ROW * FRACTAL_NZ_ROW;
-            uint16_t blockLen = static_cast<uint16_t>(
-                isFp4Type ? alignRow * c0Size / (logicalColsPerT * BLOCK_BYTE_SIZE) :
-                            alignRow * c0Size * sizeof(T) / BLOCK_BYTE_SIZE);
-            constexpr uint16_t srcStride = static_cast<uint16_t>(SrcTileData::Rows - DstTileData::Rows);
-            copy_ubuf_to_cbuf(dstPtr, srcPtr, 0, blockCout, blockLen, srcStride, 0);
         }
+    } else if constexpr (!SrcTileData::isRowMajor && (SrcTileData::SFractal == SLayout::RowMajor)) {
+        if constexpr (DstTileData::ValidRow == DYNAMIC || DstTileData::ValidCol == DYNAMIC) {
+            if (dstValidRow == 0 || dstValidCol == 0) {
+                return;
+            }
+        }
+        uint16_t blockCout = static_cast<uint16_t>(CeilDivision(dstValidCol, c0Size));
+        const uint32_t alignRow = (dstValidRow + FRACTAL_NZ_ROW - 1) / FRACTAL_NZ_ROW * FRACTAL_NZ_ROW;
+        uint16_t blockLen = static_cast<uint16_t>(
+            isFp4Type ? alignRow * c0Size / (logicalColsPerT * BLOCK_BYTE_SIZE) :
+                        alignRow * c0Size * sizeof(T) / BLOCK_BYTE_SIZE);
+        constexpr uint16_t srcStride = static_cast<uint16_t>(SrcTileData::Rows - DstTileData::Rows);
+        copy_ubuf_to_cbuf(dstPtr, srcPtr, 0, blockCout, blockLen, srcStride, 0);
     }
 }
 

@@ -162,18 +162,6 @@ add(
     "MGATHERGM2L1Test.case_elem_half_zero_16x16_64size",
     lambda n: case_elem(n, np.float16, 16, 16, 64, oob="zero", idx_kind="oob"),
 )
-add(
-    "MGATHERGM2L1Test.case_elem_fp8e4m3_zero_16x32_64size",
-    lambda n: case_elem(n, np.uint8, 16, 32, 64, oob="zero", idx_kind="oob"),
-)
-add(
-    "MGATHERGM2L1Test.case_elem_fp8e5m2_zero_16x32_48size",
-    lambda n: case_elem(n, np.uint8, 16, 32, 48, oob="zero", idx_kind="oob"),
-)
-add(
-    "MGATHERGM2L1Test.case_elem_hifloat8_zero_16x32_80size",
-    lambda n: case_elem(n, np.uint8, 16, 32, 80, oob="zero", idx_kind="oob"),
-)
 
 add("MGATHERGM2L1Test.case_elem_simt_float_16x16_256size", lambda n: case_elem(n, np.float32, 16, 16, 256))
 add("MGATHERGM2L1Test.case_elem_simt_half_16x16_256size", lambda n: case_elem(n, np.float16, 16, 16, 256))
@@ -195,18 +183,6 @@ add(
 add(
     "MGATHERGM2L1Test.case_elem_simt_half_zero_16x16_64size",
     lambda n: case_elem(n, np.float16, 16, 16, 64, oob="zero", idx_kind="oob"),
-)
-add(
-    "MGATHERGM2L1Test.case_elem_simt_fp8e4m3_zero_16x32_64size",
-    lambda n: case_elem(n, np.uint8, 16, 32, 64, oob="zero", idx_kind="oob"),
-)
-add(
-    "MGATHERGM2L1Test.case_elem_simt_fp8e5m2_zero_16x32_48size",
-    lambda n: case_elem(n, np.uint8, 16, 32, 48, oob="zero", idx_kind="oob"),
-)
-add(
-    "MGATHERGM2L1Test.case_elem_simt_hifloat8_zero_16x32_80size",
-    lambda n: case_elem(n, np.uint8, 16, 32, 80, oob="zero", idx_kind="oob"),
 )
 
 

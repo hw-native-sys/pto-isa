@@ -290,8 +290,3 @@ TEST_F(TMOVTest, case_insert_acc2convtile_int8_ncdhw)
 {
     tmov_acc2vec_test<1, int8_t, int8_t, int8_t, 6, 32, 32, true, 384, 96, true>(96, 7, 64);
 }
-
-TEST_F(TMOVTest, case_insert_acc2convtile_fp32_nchw_unaligned_c)
-{
-    tmov_acc2vec_test<1, float, float, float, 7, 8, 0, true, 32, 8, true>(16, 7, 6);
-}
