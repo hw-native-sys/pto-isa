@@ -30,6 +30,9 @@ def summarize(path, warmup, samples, kernel_name):
         required = {"Op Name", "Task Start Time(us)", "Task Duration(us)"}
         if not required.issubset(reader.fieldnames or []):
             raise ValueError(f"CSV requires columns: {', '.join(sorted(required))}")
+        duplicates = sorted(name for name in required if reader.fieldnames.count(name) > 1)
+        if duplicates:
+            raise ValueError(f"Duplicate required CSV columns: {', '.join(duplicates)}")
         for row in reader:
             if any(row.get(name) is None for name in required):
                 raise ValueError(f"CSV row {reader.line_num} is missing required cells")
