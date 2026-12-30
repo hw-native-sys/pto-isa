@@ -137,10 +137,9 @@ struct CcuPartitionedMission {
             if (!ValidReordering(args)) {
                 return CcuResult::CCU_E_PARA;
             }
-            std::array<std::vector<uint64_t>, kMissionCount> packed;
             CcuResult result = CcuResult::CCU_SUCCESS;
             if (!(((result = parts_.template Mission<I>().PrepareLaunch(
-                        LocalArgs<Programs>(args), packed[I], table_ + kDecisionOffset)) == CcuResult::CCU_SUCCESS) &&
+                        LocalArgs<Programs>(args), table_ + kDecisionOffset)) == CcuResult::CCU_SUCCESS) &&
                   ...)) {
                 return result;
             }
@@ -148,15 +147,15 @@ struct CcuPartitionedMission {
                 return CcuResult::CCU_E_INTERNAL;
             }
             size_t started = 0;
-            const auto start = [&](auto& part, const auto& args) {
-                result = part.LaunchPrepared(args);
+            const auto start = [&](auto& part) {
+                result = part.LaunchPrepared();
                 if (result != CcuResult::CCU_SUCCESS) {
                     return false;
                 }
                 ++started;
                 return true;
             };
-            if ((start(parts_.template Mission<I>(), packed[I]) && ...) && Publish(kPartitionRun)) {
+            if ((start(parts_.template Mission<I>()) && ...) && Publish(kPartitionRun)) {
                 active_ = true;
                 return CcuResult::CCU_SUCCESS;
             }

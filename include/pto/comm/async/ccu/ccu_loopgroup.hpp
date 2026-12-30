@@ -116,12 +116,17 @@ inline uint32_t ReadPositiveEnv(const char* name, std::atomic_flag& warned)
     return static_cast<uint32_t>(value);
 }
 
+inline uint32_t MsBanksPerLaneOverride()
+{
+    static std::atomic_flag warned = ATOMIC_FLAG_INIT;
+    return ReadPositiveEnv("PTO_CCU_MS_BANKS_PER_LANE", warned);
+}
+
 } // namespace detail
 
 inline uint32_t ActiveMsBanksPerLane()
 {
-    static std::atomic_flag warned = ATOMIC_FLAG_INIT;
-    const uint32_t requested = detail::ReadPositiveEnv("PTO_CCU_MS_BANKS_PER_LANE", warned);
+    const uint32_t requested = detail::MsBanksPerLaneOverride();
     return requested == 0 ? CCU_MS_INTERLEAVE : std::min(requested, kCcuLaneEventMaskBits);
 }
 
@@ -152,6 +157,10 @@ namespace executor_accu = ::AscendC::ccu;
 // Sequential stages of one Mission can reuse MS and CKE resources.
 class CcuLoopGroupResourcePool {
 public:
+    explicit CcuLoopGroupResourcePool(uint32_t minimumStride = 0) : minimumStride_(minimumStride) {}
+
+    uint32_t LaneStride(uint32_t demand) const { return demand == 0 ? 0 : std::max(demand, minimumStride_); }
+
     // The stride counts MS banks per lane. Zero reserves only CKE resources.
     HcclResult Acquire(uint32_t parallelChunks, uint32_t ccuBufferStride)
     {
@@ -187,6 +196,7 @@ public:
 
 private:
     uint32_t parallelChunks_{0};
+    uint32_t minimumStride_{0};
     uint32_t bufferStride_{0};
     std::unique_ptr<executor_accu::Array<executor_accu::Event>> events_;
     std::unique_ptr<executor_accu::Array<executor_accu::CcuBuffer>> buffers_;
@@ -207,6 +217,7 @@ public:
         if (chunkBytes < CCU_MS_SIZE || chunkBytes > CCU_MS_INTERLEAVE * CCU_MS_SIZE || chunkBytes % CCU_MS_SIZE != 0) {
             return HcclResult::HCCL_E_PARA;
         }
+        ccuBufferStride = sharedResources.LaneStride(ccuBufferStride);
         const HcclResult ret = sharedResources.Acquire(parallelChunks, ccuBufferStride);
         if (ret != HcclResult::HCCL_SUCCESS) {
             return ret;
@@ -226,30 +237,68 @@ public:
     void Emit(
         executor_accu::Variable transferAddrOffset, executor_accu::Variable transferLoopCount,
         executor_accu::Variable transferParallelParam, executor_accu::Variable transferResidual, BindChunk&& bindChunk,
-        EmitChunk&& emitChunk)
+        EmitChunk&& emitChunk, const executor_accu::Variable* fullParallelParam = nullptr, uint32_t grain = 0,
+        const executor_accu::Variable* dynamicGrain = nullptr,
+        const executor_accu::Variable* dynamicOffsetParam = nullptr)
+    {
+        const uint32_t activeGrain = grain == 0 ? chunkBytes_ : grain;
+        EmitMainGroup(
+            transferLoopCount, bindChunk, emitChunk, fullParallelParam, activeGrain, dynamicGrain, dynamicOffsetParam);
+        EmitRemainderGroup(
+            transferAddrOffset, transferParallelParam, transferResidual, bindChunk, emitChunk, activeGrain,
+            dynamicGrain, dynamicOffsetParam);
+    }
+
+private:
+    static constexpr auto kRemainderLoopCount = 2;
+
+    template <typename BindChunk, typename EmitChunk>
+    void EmitMainGroup(
+        executor_accu::Variable transferLoopCount, BindChunk&& bindChunk, EmitChunk&& emitChunk,
+        const executor_accu::Variable* fullParallelParam, uint32_t activeGrain,
+        const executor_accu::Variable* dynamicGrain, const executor_accu::Variable* dynamicOffsetParam)
     {
         CCU_IF(transferLoopCount != 0)
         {
             executor_accu::Variable offset;
             offset = 0;
             executor_accu::Variable length;
-            length = chunkBytes_;
+            if (dynamicGrain != nullptr) {
+                length = *dynamicGrain;
+            } else {
+                length = activeGrain;
+            }
             bindChunk(0, offset, length);
 
             executor_accu::Func mainBody([&emitChunk]() { emitChunk(0); });
             executor_accu::Variable loopParam;
-            loopParam = EncodeLoopParam(0, static_cast<uint64_t>(chunkBytes_) * parallelChunks_, 0);
-            loopParam = loopParam + transferLoopCount;
-            executor_accu::Loop mainLoop(loopParam, mainBody);
-
             executor_accu::Variable parallelCfg;
-            parallelCfg = EncodeParallelParam(parallelChunks_ - 1, 0, 1);
+            if (fullParallelParam != nullptr) {
+                loopParam = transferLoopCount;
+                parallelCfg = *fullParallelParam;
+            } else {
+                loopParam = EncodeLoopParam(0, static_cast<uint64_t>(activeGrain) * parallelChunks_, 0);
+                loopParam = loopParam + transferLoopCount;
+                parallelCfg = EncodeParallelParam(parallelChunks_ - 1, 0, 1);
+            }
+            executor_accu::Loop mainLoop(loopParam, mainBody);
             executor_accu::Variable offsetCfg;
-            offsetCfg = EncodeOffsetParam(chunkBytes_, ccuBufferStride_, 1);
+            if (dynamicOffsetParam != nullptr) {
+                offsetCfg = *dynamicOffsetParam;
+            } else {
+                offsetCfg = EncodeOffsetParam(activeGrain, ccuBufferStride_, 1);
+            }
             std::vector<executor_accu::Loop> loops{mainLoop};
             executor_accu::LoopGroup mainGroup(parallelCfg, offsetCfg, /*maxLoopNum=*/1, loops);
         }
+    }
 
+    template <typename BindChunk, typename EmitChunk>
+    void EmitRemainderGroup(
+        executor_accu::Variable transferAddrOffset, executor_accu::Variable transferParallelParam,
+        executor_accu::Variable transferResidual, BindChunk&& bindChunk, EmitChunk&& emitChunk, uint32_t activeGrain,
+        const executor_accu::Variable* dynamicGrain, const executor_accu::Variable* dynamicOffsetParam)
+    {
         CCU_IF(transferParallelParam != 0)
         {
             executor_accu::Variable residualOffset;
@@ -259,7 +308,11 @@ public:
             executor_accu::Variable fullChunkOffset;
             fullChunkOffset = transferAddrOffset + transferResidual;
             executor_accu::Variable fullChunkLength;
-            fullChunkLength = chunkBytes_;
+            if (dynamicGrain != nullptr) {
+                fullChunkLength = *dynamicGrain;
+            } else {
+                fullChunkLength = activeGrain;
+            }
             bindChunk(1, fullChunkOffset, fullChunkLength);
 
             executor_accu::Func residualBody([&emitChunk]() { emitChunk(0); });
@@ -272,15 +325,16 @@ public:
             executor_accu::Loop fullChunkLoop(fullChunkLoopParam, fullChunkBody);
 
             executor_accu::Variable offsetCfg;
-            offsetCfg = EncodeOffsetParam(chunkBytes_, ccuBufferStride_, 1);
+            if (dynamicOffsetParam != nullptr) {
+                offsetCfg = *dynamicOffsetParam;
+            } else {
+                offsetCfg = EncodeOffsetParam(activeGrain, ccuBufferStride_, 1);
+            }
             std::vector<executor_accu::Loop> loops{residualLoop, fullChunkLoop};
             executor_accu::LoopGroup remainderGroup(
                 transferParallelParam, offsetCfg, /*maxLoopNum=*/kRemainderLoopCount, loops);
         }
     }
-
-private:
-    static constexpr auto kRemainderLoopCount = 2;
 
     uint32_t parallelChunks_{0};
     uint32_t ccuBufferStride_{0};

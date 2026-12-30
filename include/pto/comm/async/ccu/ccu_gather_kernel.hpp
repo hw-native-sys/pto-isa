@@ -84,7 +84,7 @@ public:
         };
         executor_.Emit(
             sv.transferAddrOffset, sv.transferLoopCount, sv.transferParallelParam, sv.transferResidual, bindChunk,
-            emitChunk);
+            emitChunk, sv.fullParallelParam, 0, sv.dynamicGrain, sv.dynamicOffsetParam);
     }
 
 private:

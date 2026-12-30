@@ -129,21 +129,40 @@ public:
         return InitImpl(workspaceAddr, workspaceSize, /*rollbackOnFailure=*/false);
     }
 
-    void Finalize()
+    aclError Finalize()
     {
+        // A failed destroy does not guarantee a valid handle for another attempt.
+        if (finalizeStatus_ != ACL_SUCCESS) {
+            return finalizeStatus_;
+        }
+        inited_ = false;
         streamsDevicePtr_ = nullptr;
         opResDevicePtr_ = nullptr;
         for (auto& s : streams_) {
-            if (s.stream_) {
-                aclrtDestroyStream(reinterpret_cast<aclrtStream>(s.stream_));
+            if (!s.stream_) {
+                continue;
+            }
+            const auto ret = aclrtDestroyStream(reinterpret_cast<aclrtStream>(s.stream_));
+            if (ret == ACL_SUCCESS) {
                 s.stream_ = 0;
+                continue;
+            }
+            if (finalizeStatus_ == ACL_SUCCESS) {
+                finalizeStatus_ = ret;
+            }
+            try {
+                PTO_HOST_LOG_ERROR("SDMA", "aclrtDestroyStream failed, stream_id=" << s.stream_id << ", ret=" << ret);
+            } catch (...) {
+                // Log formatting or an external logger must not interrupt teardown, including during destruction.
             }
         }
-        streams_.clear();
+        if (finalizeStatus_ == ACL_SUCCESS) {
+            streams_.clear();
+        }
         opResInfo_ = {};
         workspaceBytes_ = 0;
         CloseDynamicLibs();
-        inited_ = false;
+        return finalizeStatus_;
     }
 
     void* GetWorkspaceAddr() const { return reinterpret_cast<void*>(opResInfo_.workspace_addr); }
@@ -151,6 +170,7 @@ public:
 
 private:
     uint8_t inited_{0};
+    aclError finalizeStatus_{ACL_SUCCESS};
     uint64_t workspaceBytes_{0}; // Available capacity during Init; required bytes after the execution query.
     SdmaWorkspaceLayout layout_{kSdmaMaxChannelGroups};
     detail::SdmaOpResInfo opResInfo_{};

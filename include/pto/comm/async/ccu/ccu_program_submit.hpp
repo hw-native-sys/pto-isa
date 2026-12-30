@@ -123,6 +123,49 @@ PTO_INTERNAL bool ValidateCcuProgramViewsState(
     return true;
 }
 
+PTO_INTERNAL bool ResolveCcuProgramGo(const __gm__ CcuProgramState* state, uint64_t bytes, GoConfig& cfg, GoSize& go)
+{
+    cfg = {state->loopCount, CCU_MS_INTERLEAVE, state->chunkBytes};
+    const auto mode = state->adaptiveMode;
+    if (mode != CcuAdaptiveLoopMode::None) {
+        const uint64_t index = (bytes - 1U) / CCU_MS_SIZE;
+        const uint16_t packed = index < CcuTuningLut::kEntries ? state->tuning.plans[index] : 0U;
+        const auto plan = SelectCcuLoopPlan(bytes, cfg.loopCount, state->rankSize, mode, packed);
+        cfg.loopCount = plan.loops;
+        cfg.memSlice = static_cast<uint64_t>(plan.msPerLoop) * CCU_MS_SIZE;
+    }
+    const bool whole = mode == CcuAdaptiveLoopMode::ReduceMultiLayout  ? (cfg.memSlice > CCU_MS_SIZE) :
+                       mode == CcuAdaptiveLoopMode::DirectDynamicGrain ? false :
+                                                                         state->requiresFullChunk;
+    return TryCalcCcuProgramGoSize(bytes, cfg, whole, go);
+}
+
+PTO_INTERNAL void PublishCompactCcuProgramRow(
+    __gm__ CcuProgramState* state, __gm__ CcuProgramLaunchState* launch, uint64_t issued, uint64_t bytes,
+    uint64_t inOff, uint64_t outOff, const GoConfig& cfg, const GoSize& go)
+{
+    uint64_t word0 = inOff;
+    uint64_t word1 = bytes;
+    uint64_t word3 = go.loopIterNum;
+    uint64_t word5 = go.residual;
+    uint64_t word7 = outOff;
+    EncodeAdaptiveLoopWords(go, bytes, cfg, state->adaptiveMode, word0, word1, word3, word5, word7);
+    const uint64_t words[kCcuProgramWords] = {
+        word0,
+        word1,
+        go.addrOffset,
+        word3,
+        go.parallelParam,
+        word5,
+        issued + 1 == launch->workItemCount ? uint64_t{1} : uint64_t{0},
+        word7};
+    WriteCcuProgramWords(state, issued, words);
+    launch->issued = issued + 1;
+    dcci(reinterpret_cast<__gm__ void*>(launch), cache_line_t::SINGLE_CACHE_LINE);
+    dsb(DSB_DDR);
+    CkeTrigger(state->entryVA, state->gateMask, nullptr);
+}
+
 } // namespace detail
 
 template <typename Gm>
@@ -133,8 +176,7 @@ PTO_INTERNAL CcuEvent SubmitCcuProgram(ParallelGroup<Gm>& input, ParallelGroup<G
     }
     auto* state = reinterpret_cast<__gm__ CcuProgramState*>(ctx.stateVA);
     auto* launch = &state->launch;
-    auto* launchLine = reinterpret_cast<__gm__ void*>(launch);
-    dcci(launchLine, cache_line_t::SINGLE_CACHE_LINE);
+    dcci(reinterpret_cast<__gm__ void*>(launch), cache_line_t::SINGLE_CACHE_LINE);
     const uint32_t ranks = state->rankSize;
     const uint64_t issued = launch->issued;
     if (!detail::ValidateCcuProgramSubmission(input, output, state, launch, ranks, issued)) {
@@ -149,30 +191,13 @@ PTO_INTERNAL CcuEvent SubmitCcuProgram(ParallelGroup<Gm>& input, ParallelGroup<G
     }
     const uint64_t inOff = reinterpret_cast<uint64_t>(input[0].data()) - launch->bases[0].input;
     const uint64_t outOff = reinterpret_cast<uint64_t>(output[0].data()) - launch->bases[0].output;
-    if (!detail::ValidateCcuProgramTensorRanges(input, output, state, launch, ranks, bytes, inOff, outOff)) {
-        return {};
-    }
+    GoConfig cfg{};
     GoSize go{};
-    if (!TryCalcCcuProgramGoSize(
-            bytes, {state->loopCount, CCU_MS_INTERLEAVE, state->chunkBytes}, state->requiresFullChunk, go)) {
+    if (!detail::ValidateCcuProgramTensorRanges(input, output, state, launch, ranks, bytes, inOff, outOff) ||
+        !detail::ResolveCcuProgramGo(state, bytes, cfg, go)) {
         return {};
     }
-
-    const uint64_t words[kCcuProgramWords] = {
-        inOff,
-        bytes,
-        go.addrOffset,
-        go.loopIterNum,
-        go.parallelParam,
-        go.residual,
-        issued + 1 == launch->workItemCount ? uint64_t{1} : uint64_t{0},
-        outOff};
-    detail::WriteCcuProgramWords(state, issued, words);
-    launch->issued = issued + 1;
-    dcci(launchLine, cache_line_t::SINGLE_CACHE_LINE);
-    dsb(DSB_DDR);
-
-    CkeTrigger(state->entryVA, state->gateMask, nullptr);
+    detail::PublishCompactCcuProgramRow(state, launch, issued, bytes, inOff, outOff, cfg, go);
     return CcuEvent{state->completedVA, issued + 1};
 }
 
@@ -210,17 +235,26 @@ PTO_INTERNAL bool BindCcuProgramView(
 
 template <uint32_t ViewCount, uint32_t... Slots>
 PTO_INTERNAL void WriteCcuProgramRow(
-    uint64_t rowVA, uint64_t bytes, const GoSize& go, uint64_t issued, const __gm__ CcuProgramLaunchState& launch,
+    uint64_t rowVA, uint64_t bytes, const GoConfig& cfg, const GoSize& go, CcuAdaptiveLoopMode adaptiveMode,
+    uint64_t issued, const __gm__ CcuProgramLaunchState& launch,
     const uint64_t (&offsets)[ViewCount == 0 ? 1 : ViewCount])
 {
     constexpr uint32_t stageCount = sizeof...(Slots) / 2;
+    uint64_t word0 = 0;
+    uint64_t word1 = bytes;
+    uint64_t word3 = go.loopIterNum;
+    uint64_t word5 = go.residual;
+    uint64_t word7 = 0;
+    EncodeAdaptiveLoopWords(go, bytes, cfg, adaptiveMode, word0, word1, word3, word5, word7);
     auto* row = reinterpret_cast<volatile __gm__ uint64_t*>(rowVA);
-    row[1] = bytes;
+    row[0] = word0;
+    row[1] = word1;
     row[2] = go.addrOffset;
-    row[3] = go.loopIterNum;
+    row[3] = word3;
     row[4] = go.parallelParam;
-    row[5] = go.residual;
+    row[5] = word5;
     row[6] = issued + 1 == launch.workItemCount ? 1 : 0;
+    row[7] = word7;
     constexpr uint32_t slots[] = {Slots...};
     for (uint32_t i = 0; i < sizeof...(Slots); ++i) {
         row[kCcuProgramWords + i] = slots[i] < ViewCount ? offsets[slots[i]] : 0;
@@ -252,8 +286,7 @@ PTO_INTERNAL CcuEvent SubmitCcuProgramViews(CcuExecContext ctx, ParallelGroup<Gm
     }
     auto* state = reinterpret_cast<__gm__ CcuProgramState*>(ctx.stateVA);
     auto* launch = &state->launch;
-    auto* launchLine = reinterpret_cast<__gm__ void*>(launch);
-    dcci(launchLine, cache_line_t::SINGLE_CACHE_LINE);
+    dcci(reinterpret_cast<__gm__ void*>(launch), cache_line_t::SINGLE_CACHE_LINE);
     const uint32_t ranks = state->rankSize;
     const uint64_t issued = launch->issued;
     if (!detail::ValidateCcuProgramViewsState(state, launch, ranks, issued, viewCount, stageCount)) {
@@ -269,16 +302,13 @@ PTO_INTERNAL CcuEvent SubmitCcuProgramViews(CcuExecContext ctx, ParallelGroup<Gm
             return {};
         }
     }
-
+    GoConfig cfg{};
     GoSize go{};
-    if (bytes == 0 || bytes > state->payloadCapacity ||
-        !TryCalcCcuProgramGoSize(
-            bytes, {state->loopCount, CCU_MS_INTERLEAVE, state->chunkBytes}, state->requiresFullChunk, go)) {
+    if (bytes == 0 || bytes > state->payloadCapacity || !detail::ResolveCcuProgramGo(state, bytes, cfg, go)) {
         return {};
     }
-
     const uint64_t rowVA = state->rowsVA + issued * kCcuProgramRowStride<stageCount>;
-    WriteCcuProgramRow<viewCount, Slots...>(rowVA, bytes, go, issued, *launch, offsets);
+    WriteCcuProgramRow<viewCount, Slots...>(rowVA, bytes, cfg, go, state->adaptiveMode, issued, *launch, offsets);
     PublishCcuProgramRequest<false>(*state, issued);
     return CcuEvent{state->completedVA, issued + 1};
 }
@@ -442,16 +472,17 @@ PTO_INTERNAL CcuEvent PublishCcuRoutedWork(Work& work)
     static_assert(sizeof...(Slots) == 2 * stages);
     auto& state = *work.state;
     const uint64_t bytes = work.bytes;
+    const GoConfig cfg{state.loopCount, CCU_MS_INTERLEAVE, state.chunkBytes};
     GoSize go{};
     if constexpr (Work::kViews != 0) {
         if (bytes == 0 || bytes > state.payloadCapacity ||
-            !TryCalcCcuProgramGoSize(
-                bytes, {state.loopCount, CCU_MS_INTERLEAVE, state.chunkBytes}, state.requiresFullChunk, go)) {
+            !TryCalcCcuProgramGoSize(bytes, cfg, state.requiresFullChunk, go)) {
             return {};
         }
     }
     const uint64_t rowVA = state.rowsVA + work.issued * kCcuRoutedProgramRowStride<stages>;
-    WriteCcuProgramRow<Work::kViews, Slots...>(rowVA, bytes, go, work.issued, state.launch, work.offsets);
+    WriteCcuProgramRow<Work::kViews, Slots...>(
+        rowVA, bytes, cfg, go, CcuAdaptiveLoopMode::None, work.issued, state.launch, work.offsets);
     for (uint32_t i = 0; i < stages; ++i) {
         if (((state.routedStages >> i) & 1u) != 0) {
             const uint64_t address = rowVA + kCcuProgramRowStride<stages> + i * sizeof(CcuP2pRoutedRequest);

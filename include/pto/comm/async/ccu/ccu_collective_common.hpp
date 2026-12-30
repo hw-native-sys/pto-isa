@@ -157,6 +157,9 @@ struct CcuStageRuntimeVars {
     std::vector<accu::Variable> token;
     accu::Variable transferAddrOffset;
     accu::Variable transferLoopCount;
+    const accu::Variable* fullParallelParam{nullptr};
+    const accu::Variable* dynamicGrain{nullptr};
+    const accu::Variable* dynamicOffsetParam{nullptr};
     accu::Variable transferParallelParam;
     accu::Variable transferResidual;
     uint32_t notifyIndex{0};
@@ -374,6 +377,17 @@ struct CcuMsChunkSink {
     bool readsPeers{false};
 };
 
+namespace detail {
+
+template <typename Producer, typename = void>
+struct ProducerResultInMs : std::false_type {};
+
+template <typename Producer>
+struct ProducerResultInMs<Producer, std::void_t<decltype(Producer::kResultInMs)>>
+    : std::integral_constant<bool, Producer::kResultInMs> {};
+
+} // namespace detail
+
 template <typename Producer, typename Publisher>
 class CcuComposedOp {
 public:
@@ -413,9 +427,7 @@ public:
             const CcuLane lane(executor_.Event(slot), executor_.Buffers(slot), channels, lengths_[slot]);
             publisher_.Emit(lane, slot, producer_.Emit(lane, slot));
         };
-        executor_.Emit(
-            sv.transferAddrOffset, sv.transferLoopCount, sv.transferParallelParam, sv.transferResidual, bindChunk,
-            emitChunk);
+        EmitAdaptive(sv, bindChunk, emitChunk);
     }
 
     void EmitExporting(CcuStageRuntimeVars& sv, const std::vector<ChannelHandle>& channels, const CcuMsChunkSink& sink)
@@ -434,13 +446,52 @@ public:
             const CcuLane lane(executor_.Event(slot), executor_.Buffers(slot), channels, lengths_[slot]);
             sink.publish(lane, slot, producer_.Emit(lane, slot));
         };
-        executor_.Emit(
-            sv.transferAddrOffset, sv.transferLoopCount, sv.transferParallelParam, sv.transferResidual, bindChunk,
-            emitChunk);
+        EmitAdaptive(sv, bindChunk, emitChunk);
     }
 
 private:
     static constexpr uint32_t kSyncBeforeMoveBit = 0u;
+
+    template <typename BindChunk, typename EmitChunk>
+    void EmitAdaptive(CcuStageRuntimeVars& sv, BindChunk& bindChunk, EmitChunk& emitChunk)
+    {
+        if (sv.fullParallelParam == nullptr) {
+            executor_.Emit(
+                sv.transferAddrOffset, sv.transferLoopCount, sv.transferParallelParam, sv.transferResidual, bindChunk,
+                emitChunk);
+            return;
+        }
+        if constexpr (!detail::ProducerResultInMs<Producer>::value) {
+            executor_.Emit(
+                sv.transferAddrOffset, sv.transferLoopCount, sv.transferParallelParam, sv.transferResidual, bindChunk,
+                emitChunk, sv.fullParallelParam, 0, sv.dynamicGrain, sv.dynamicOffsetParam);
+            return;
+        } else {
+            // Operand bank offsets and completion masks are immediate fields.
+            // Emit each legal layout once and share the same eight banks per lane.
+            auto emitLayout = [&](uint32_t m) {
+                producer_.SetMsPerLoop(m);
+                executor_.Emit(
+                    sv.transferAddrOffset, sv.transferLoopCount, sv.transferParallelParam, sv.transferResidual,
+                    bindChunk, emitChunk, sv.fullParallelParam, m * CCU_MS_SIZE);
+            };
+            constexpr uint32_t kWideMsFour = 4U;
+            constexpr uint32_t kWideMsTwo = 2U;
+            auto emitNarrow = [&]() {
+                CCU_IF(sv.transferResidual == kWideMsTwo * CCU_MS_SIZE) { emitLayout(kWideMsTwo); }
+                CCU_ELSE { emitLayout(1U); }
+            };
+            const uint32_t maxMs = MaxReduceMsPerLoop(rankSize_);
+            if (maxMs == kWideMsFour) {
+                CCU_IF(sv.transferResidual == kWideMsFour * CCU_MS_SIZE) { emitLayout(kWideMsFour); }
+                CCU_ELSE { emitNarrow(); }
+            } else if (maxMs == kWideMsTwo) {
+                emitNarrow();
+            } else {
+                emitLayout(1U);
+            }
+        }
+    }
 
     uint32_t rankSize_{1};
     Producer producer_;

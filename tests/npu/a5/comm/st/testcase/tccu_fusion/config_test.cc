@@ -97,6 +97,25 @@ TEST(CcuConfig, InvalidOverridesUseDefaults)
     }
 }
 
+TEST(CcuConfig, OnlyValidOverridesDisableAutoTune)
+{
+    ScopedEnv banks("PTO_CCU_MS_BANKS_PER_LANE");
+    ScopedEnv chunks("PTO_CCU_PARALLEL_CHUNKS");
+    ScopedEnv compact("PTO_CCU_COMPACT_OPERAND_LANES");
+    compact.Set("0");
+    banks.Set("3xyz");
+    chunks.Set("2147483648");
+    EXPECT_FALSE(detail::HasManualChunkEnv());
+    banks.Set("8");
+    EXPECT_TRUE(detail::HasManualChunkEnv());
+    banks.Unset();
+    chunks.Set("16");
+    EXPECT_TRUE(detail::HasManualChunkEnv());
+    chunks.Unset();
+    compact.Set("1");
+    EXPECT_TRUE(detail::HasManualChunkEnv());
+}
+
 TEST(CcuConfig, ValidOverridesRespectLimits)
 {
     ScopedEnv banks("PTO_CCU_MS_BANKS_PER_LANE");

@@ -329,6 +329,10 @@ struct TPipe {
             static_assert(
                 !EN_UNIT_FLAG || Split == TileSplitAxis::TILE_NO_SPLIT || Split == TileSplitAxis::TILE_UP_DOWN,
                 "Unit-flag local C2V requires no split or an up-down split.");
+            static_assert(
+                Split == TileSplitAxis::TILE_NO_SPLIT || Split == TileSplitAxis::TILE_UP_DOWN ||
+                    Split == TileSplitAxis::TILE_LEFT_RIGHT,
+                "Fix: For C2V(L0C-> UB) on A5, TILE_UP_DOWN_ODD/TILE_LEFT_RIGHT_ODD split modes are not supported.");
             constexpr STPhase phase = EN_UNIT_FLAG ? STPhase::Final : STPhase::Unspecified;
             using T = typename TileProd::DType;
             constexpr int ProdM = TileProd::Rows;
@@ -378,6 +382,10 @@ struct TPipe {
         template <typename TileProd, TileSplitAxis Split>
         PTO_INTERNAL void pushVec2MatFiFo(RingFiFo& fifo, TileProd& tile, int32_t subBlockId)
         {
+            static_assert(
+                Split == TileSplitAxis::TILE_NO_SPLIT || Split == TileSplitAxis::TILE_UP_DOWN ||
+                    Split == TileSplitAxis::TILE_LEFT_RIGHT,
+                "Fix: For V2C(UB-> L1) on A5, TILE_UP_DOWN_ODD/TILE_LEFT_RIGHT_ODD split modes are not supported.");
             using T = typename TileProd::DType;
             constexpr uint32_t splitNum = 2;
             constexpr int ConsM = (Split == TileSplitAxis::TILE_UP_DOWN) ? TileProd::Rows * splitNum : TileProd::Rows;

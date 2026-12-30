@@ -22,8 +22,17 @@ def gen_golden_data(case_name, param):
     src1_tile_row, src1_tile_col = param.src1_tile_row, param.src1_tile_col
     h_valid, w_valid = param.valid_row, param.valid_col
 
+    # Sample the complete float32 subnormal bit interval, including both endpoints.
+    if param.custom_name == "TDIVTest.case_float_hp_subnormal_range":
+        subnormal_bits = np.array(
+            [1 + (0x007FFFFF * i) // (src0_tile_row * src0_tile_col - 1)
+             for i in range(src0_tile_row * src0_tile_col)],
+            dtype=np.uint32,
+        )
+        input1 = subnormal_bits.view(np.float32).reshape(src0_tile_row, src0_tile_col)
+        input2 = np.ones((src1_tile_row, src1_tile_col), dtype=np.float32)
     # Generate random input arrays
-    if dtype in (np.int64, np.uint64):
+    elif dtype in (np.int64, np.uint64):
         input1 = np.random.randint(1, 1000, size=[src0_tile_row, src0_tile_col]).astype(dtype)
         input2 = np.random.randint(1, 20, size=[src1_tile_row, src1_tile_col]).astype(dtype)
         if dtype == np.int64:
@@ -127,6 +136,8 @@ if __name__ == "__main__":
         TDivParams(np.int16, 32, 128, 32, 128, 32, 256, 32, 127),
         TDivParams(np.int32, 16, 32, 16, 64, 16, 32, 16, 31),
         TDivParams(np.float32, 2, 16, 2, 16, 2, 16, 2, 16, True),
+        TDivParams(np.float32, 1, 64, 1, 64, 1, 64, 1, 64, True,
+                   custom_name="TDIVTest.case_float_hp_subnormal_range"),
         TDivParams(np.float16, 2, 32, 2, 32, 2, 32, 2, 32, True),
         TDivParams(np.int64, 4, 16, 4, 16, 4, 16, 4, 16),
         TDivParams(np.uint64, 4, 16, 4, 16, 4, 16, 4, 16),

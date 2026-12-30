@@ -39,6 +39,7 @@ public:
           stageOffsetCount_(config.WorkItemPolicy().stageOffsetCount),
           routedStages_(config.WorkItemPolicy().routedStages),
           parameterXN_(config.WorkItemPolicy().parameterXN),
+          adaptiveMode_(config.WorkItemPolicy().adaptiveMode),
           mappedParameters_(mappedParameters),
           indirectLaunch_(indirectLaunch),
           stageRuntime_(config, entryGate, failed_)
@@ -214,6 +215,13 @@ private:
                 *sv.workOutputOffset = uint64_t{0};
             }
         }
+        if (adaptiveMode_ != CcuAdaptiveLoopMode::None) {
+            sv.fullParallelParam = &descriptor[1];
+            if (adaptiveMode_ == CcuAdaptiveLoopMode::DirectDynamicGrain) {
+                sv.dynamicGrain = &descriptor[0];
+                sv.dynamicOffsetParam = &descriptor[7];
+            }
+        }
         sv.transferAddrOffset = descriptor[2];
         sv.transferLoopCount = descriptor[3];
         sv.transferParallelParam = descriptor[4];
@@ -281,6 +289,7 @@ private:
     uint32_t routedStages_{0};
     std::optional<accu::Variable> routedStatus_;
     CcuVariableHandle parameterXN_{};
+    CcuAdaptiveLoopMode adaptiveMode_{CcuAdaptiveLoopMode::None};
     bool mappedParameters_{false};
     bool indirectLaunch_{false};
     std::optional<accu::Variable> launchArgsAddr_;
