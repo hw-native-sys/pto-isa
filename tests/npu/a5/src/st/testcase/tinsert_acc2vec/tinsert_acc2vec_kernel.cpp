@@ -580,9 +580,10 @@ __global__ AICORE void RunTInsertAcc2ConvTile(
 {
     constexpr int blockAlign = std::is_same_v<AType, int8_t> ? 32 : 16;
     constexpr int alignedK = CeilAlign<int>(validK, blockAlign);
-    RunMATMUL<AType, BType, OutType, validM, alignedK, C, validM, validK, C>(src0, src1, nullptr);
+    constexpr int alignedC = CeilAlign<int>(C, 16);
+    RunMATMUL<AType, BType, OutType, validM, alignedK, alignedC, validM, validK, C>(src0, src1, nullptr);
 
-    using AccTile = TileAcc<CType<AType>, validM, C, validM, C>;
+    using AccTile = TileAcc<CType<AType>, validM, alignedC, validM, C>;
     constexpr int dstRow = dstN * dstH * dstW;
     constexpr int dstCol = dstC;
     constexpr int storeCols = layoutType == Layout::NCHW ? dstCol : dstCol * dstD;
@@ -809,6 +810,11 @@ void LaunchTInsertAcc2ConvTile(
             <<<1, nullptr, stream>>>(
                 reinterpret_cast<int8_t*>(out), reinterpret_cast<int8_t*>(src0), reinterpret_cast<int8_t*>(src1),
                 reinterpret_cast<int8_t*>(dstInit), 0.8);
+    } else if constexpr (tilingKey == 7) {
+        RunTInsertAcc2ConvTile<float, float, float, Layout::NCHW, 16, 6, 7, 1, 8, 1, 4, 8, 8, 0>
+            <<<1, nullptr, stream>>>(
+                reinterpret_cast<float*>(out), reinterpret_cast<float*>(src0), reinterpret_cast<float*>(src1),
+                reinterpret_cast<float*>(dstInit), 1);
     }
 }
 
@@ -823,4 +829,6 @@ template void LaunchTInsertAcc2ConvTile<4>(
 template void LaunchTInsertAcc2ConvTile<5>(
     uint8_t* out, uint8_t* src0, uint8_t* src1, uint8_t* dstInit, uint8_t* src3, void* stream);
 template void LaunchTInsertAcc2ConvTile<6>(
+    uint8_t* out, uint8_t* src0, uint8_t* src1, uint8_t* dstInit, uint8_t* src3, void* stream);
+template void LaunchTInsertAcc2ConvTile<7>(
     uint8_t* out, uint8_t* src0, uint8_t* src1, uint8_t* dstInit, uint8_t* src3, void* stream);
