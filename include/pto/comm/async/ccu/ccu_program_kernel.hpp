@@ -450,14 +450,14 @@ public:
         if (!registered.Valid() || launchCompletionVA == 0 || launchCompletionVA % alignof(uint64_t) != 0) {
             return CcuResult::CCU_E_PARA;
         }
-
-        const CcuFusionConfig& config = *registered.config_;
-        if (config.WorkItemPolicy().parameterXN == 0 && rowsVA == 0) {
+        const auto& config = *registered.config_;
+        const auto& policy = config.WorkItemPolicy();
+        if (policy.parameterXN == 0 && rowsVA == 0) {
             std::fprintf(stderr, "[CCU_FUSION/launch] missing work-item descriptor table\n");
             return CcuResult::CCU_E_PARA;
         }
 
-        if (config.WorkItemPolicy().partitioned != (decisionVA != 0)) {
+        if (policy.partitioned != (decisionVA != 0)) {
             return CcuResult::CCU_E_PARA;
         }
         args.clear();
@@ -468,7 +468,6 @@ public:
         if (ret != CcuResult::CCU_SUCCESS) {
             return ret;
         }
-        const auto& policy = config.WorkItemPolicy();
         if (policy.launchArgsVA != 0) {
             const size_t bytes = args.size() * sizeof(uint64_t);
             if (aclrtMemcpy(
@@ -489,9 +488,12 @@ public:
     }
 
     static CcuResult LaunchPrepared(
-        ThreadHandle threadHandle, const Registered& registered, const std::vector<uint64_t>& args)
+        ThreadHandle threadHandle, const Registered& registered, const std::vector<uint64_t>& packedArgs)
     {
-        return HcommCcuKernelLaunch(threadHandle, registered.handle_, args.data(), static_cast<uint32_t>(args.size()));
+        return (!registered.Valid() || packedArgs.empty()) ?
+                   CcuResult::CCU_E_PARA :
+                   HcommCcuKernelLaunch(
+                       threadHandle, registered.handle_, packedArgs.data(), static_cast<uint32_t>(packedArgs.size()));
     }
 
 private:

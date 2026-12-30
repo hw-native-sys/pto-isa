@@ -87,6 +87,17 @@ bool Check(int code, const char* action)
     return code == 0;
 }
 
+bool UploadDevice(uint64_t dst, const void* src, uint64_t bytes, const char* label)
+{
+    return Check(aclrtMemcpy(reinterpret_cast<void*>(dst), bytes, src, bytes, ACL_MEMCPY_HOST_TO_DEVICE), label);
+}
+
+int FailMpi()
+{
+    CommMpiFinalize();
+    return 1;
+}
+
 bool AllRanksOk(bool local, uint32_t ranks)
 {
     int result = local ? 1 : 0;
@@ -166,11 +177,7 @@ bool PublishGroupPlan(
         args.spans[group] = GroupSpan{geo.tilesInGroup[group], geo.shardTiles[group], geo.packedStart[group]};
         maxBytes = std::max(maxBytes, uint64_t{geo.shardTiles[group]} * G_TILE_BYTES);
     }
-    if (!Check(
-            aclrtMemcpy(
-                reinterpret_cast<void*>(groupMap), sizeof(plan.map), &plan.map, sizeof(plan.map),
-                ACL_MEMCPY_HOST_TO_DEVICE),
-            "upload group map")) {
+    if (!UploadDevice(groupMap, &plan.map, sizeof(plan.map), "upload group map")) {
         return false;
     }
     if (args.self == 0) {
@@ -273,11 +280,10 @@ struct CubeEvents {
 
     ~CubeEvents()
     {
-        if (start != nullptr) {
-            aclrtDestroyEvent(start);
-        }
-        if (end != nullptr) {
-            aclrtDestroyEvent(end);
+        for (aclrtEvent ev : {start, end}) {
+            if (ev != nullptr) {
+                aclrtDestroyEvent(ev);
+            }
         }
     }
 };
@@ -287,6 +293,47 @@ double ElapsedUs(BenchClock::time_point start, BenchClock::time_point end)
     return std::chrono::duration<double, std::micro>(end - start).count();
 }
 
+bool ClearDevice(uint64_t addr, uint64_t bytes, const char* label)
+{
+    return Check(aclrtMemset(reinterpret_cast<void*>(addr), bytes, 0, bytes), label);
+}
+
+bool LaunchTimedCube(
+    aclrtStream cube, const ComputeArgs& compute, const CubeEvents* events, bool recordCube,
+    BenchClock::time_point& startTime)
+{
+    startTime = BenchClock::now();
+    bool ok = !recordCube || Check(aclrtRecordEvent(events->start, cube), "record Cube start");
+    LaunchGemmArCube(cube, compute);
+    return (!recordCube || Check(aclrtRecordEvent(events->end, cube), "record Cube end")) && ok;
+}
+
+bool PrepareRunOnce(
+    const ProgressArgs& args, const ComputeArgs& compute, uint64_t deviceArgs, uint64_t packedBytes,
+    FusionMission& mission, const FusionMission::LaunchArgs& launchArgs, aclrtStream cube, bool communicate,
+    bool earlyCube, const CubeEvents* events, bool recordCube, BenchClock::time_point& startTime)
+{
+    const uint64_t readyBytes = uint64_t{args.groups} * kReadyStride * sizeof(int32_t);
+    bool ok = ClearDevice(args.ready, readyBytes, "clear groupDone") &&
+              (earlyCube || (ClearDevice(args.partial[args.self], packedBytes, "clear partial") &&
+                             (!communicate || ClearDevice(args.output[args.self], packedBytes, "clear output"))));
+    const bool cubeSubmitted = earlyCube && ok;
+    if (cubeSubmitted) {
+        ok = LaunchTimedCube(cube, compute, events, recordCube, startTime);
+    }
+    if (ok && communicate) {
+        const auto rc = mission.HasCachedLaunch() ? RelaunchCcu(mission, args.groups) : LaunchCcu(mission, launchArgs);
+        ok = Check(rc, "launch CCU") && UploadDevice(deviceArgs, &args, sizeof(args), "upload args");
+    }
+    if (AllRanksOk(ok, args.ranks)) {
+        return true;
+    }
+    if (cubeSubmitted) {
+        (void)Check(aclrtSynchronizeStreamWithTimeout(cube, kTimeoutMs), "drain early Cube");
+    }
+    return false;
+}
+
 bool RunOnce(
     const ProgressArgs& args, const ComputeArgs& compute, uint64_t deviceArgs, uint64_t packedBytes,
     FusionMission& mission, FusionMission::LaunchArgs launchArgs, aclrtStream cube, aclrtStream aiv,
@@ -294,41 +341,19 @@ bool RunOnce(
 {
     const bool communicate = mode != BenchMode::ComputeOnly;
     const bool overlap = mode == BenchMode::Pipelined;
+    const bool recordCube = overlap && sample != nullptr;
+    const bool earlyCube =
+        overlap && communicate && mission.HasCachedLaunch() && detail::EnvFlagEnabled("PTO_CCU_GEMM_AR_EARLY_CUBE");
     launchArgs.workItemCount = args.groups;
-    const uint64_t readyBytes = uint64_t{args.groups} * kReadyStride * sizeof(int32_t);
-    const bool cleared =
-        Check(aclrtMemset(reinterpret_cast<void*>(args.ready), readyBytes, 0, readyBytes), "clear groupDone") &&
-        Check(
-            aclrtMemset(reinterpret_cast<void*>(args.partial[args.self]), packedBytes, 0, packedBytes),
-            "clear partial");
-    const bool prepared =
-        cleared &&
-        (!communicate ||
-         (Check(
-              aclrtMemset(reinterpret_cast<void*>(args.output[args.self]), packedBytes, 0, packedBytes),
-              "clear output") &&
-          Check(LaunchCcu(mission, launchArgs), "launch CCU") &&
-          Check(
-              aclrtMemcpy(
-                  reinterpret_cast<void*>(deviceArgs), sizeof(args), &args, sizeof(args), ACL_MEMCPY_HOST_TO_DEVICE),
-              "upload args")));
-    if (!AllRanksOk(prepared, args.ranks)) {
+    BenchClock::time_point t0{};
+    if (!PrepareRunOnce(
+            args, compute, deviceArgs, packedBytes, mission, launchArgs, cube, communicate, earlyCube, events,
+            recordCube, t0)) {
         return false;
     }
-
-    // Align the ranks before measuring compute and communication.
-    const auto t0 = BenchClock::now();
-    const bool recordCube = overlap && sample != nullptr;
-    bool ok = !recordCube || Check(aclrtRecordEvent(events->start, cube), "record Cube start");
-    LaunchGemmArCube(cube, compute);
-    if (recordCube) {
-        ok = Check(aclrtRecordEvent(events->end, cube), "record Cube end") && ok;
-    }
-    if (!overlap) {
-        ok = Check(aclrtSynchronizeStreamWithTimeout(cube, kTimeoutMs), "sync Cube") && ok;
-    }
+    bool ok = earlyCube || LaunchTimedCube(cube, compute, events, recordCube, t0);
+    ok = (overlap || Check(aclrtSynchronizeStreamWithTimeout(cube, kTimeoutMs), "sync Cube")) && ok;
     const auto computeDone = BenchClock::now();
-
     if (communicate) {
         kLaunchGemmArAiv(aiv, deviceArgs, mission.Context());
         const bool aivDone = Check(aclrtSynchronizeStreamWithTimeout(aiv, kTimeoutMs), "sync AIV");
@@ -338,7 +363,6 @@ bool RunOnce(
         ok = Check(aclrtSynchronizeStreamWithTimeout(cube, kTimeoutMs), "sync Cube") && ok;
     }
     const auto done = BenchClock::now();
-
     if (sample != nullptr && ok) {
         sample->total = ElapsedUs(t0, done);
         sample->compute = mode == BenchMode::ComputeOnly ? sample->total : ElapsedUs(t0, computeDone);
@@ -450,19 +474,16 @@ int main(int argc, char** argv)
     const auto self = static_cast<uint32_t>(CommMpiRank());
     if (ranks == 0 || ranks > kMaxRanks) {
         std::fprintf(stderr, "[CCU_GEMM_AR] rank count %u exceeds the supported range 1..%u\n", ranks, kMaxRanks);
-        CommMpiFinalize();
-        return 1;
+        return FailMpi();
     }
     const aclError initRc = aclInit(nullptr);
     if (initRc != ACL_SUCCESS && static_cast<int>(initRc) != kAclRepeatInit) {
-        CommMpiFinalize();
-        return 1;
+        return FailMpi();
     }
     const int device = static_cast<int>(self);
     if (aclrtSetDevice(device) != ACL_SUCCESS) {
         std::fprintf(stderr, "[CCU_GEMM_AR] rank=%u aclrtSetDevice(%d) failed\n", self, device);
-        CommMpiFinalize();
-        return 1;
+        return FailMpi();
     }
 
     uint32_t reuseGroupTiles = 0;
@@ -496,13 +517,11 @@ int main(int argc, char** argv)
     HcclRootInfo rootInfo{};
     const bool rootReady = self != 0 || Check(HcclGetRootInfo(&rootInfo), "HcclGetRootInfo");
     if (!AllRanksOk(rootReady, ranks)) {
-        CommMpiFinalize();
-        return 1;
+        return FailMpi();
     }
     CommMpiBcast(&rootInfo, HCCL_ROOT_INFO_BYTES, COMM_MPI_CHAR, 0);
     if (!AllRanksOk(ccuDevice->InitComm(ranks, rootInfo, self), ranks)) {
-        CommMpiFinalize();
-        return 1;
+        return FailMpi();
     }
 
     // Each group can add up to ranks - 1 padding tiles. Use the same
@@ -520,8 +539,7 @@ int main(int argc, char** argv)
     registration.useMappedXN = useMappedXN;
     auto registered = RegisterCcu(*ccuDevice, kGemmCcuKernel, registration);
     if (!AllRanksOk(registered.has_value(), ranks)) {
-        CommMpiFinalize();
-        return 1;
+        return FailMpi();
     }
     FusionMission& mission = registered->Mission();
     const bool msHandoff = mission.UsesMsHandoff();
@@ -549,13 +567,11 @@ int main(int argc, char** argv)
     allocated = allocated && ccuDevice->Alloc(uint64_t{G_M} * G_K * sizeof(uint16_t), lhs) &&
                 ccuDevice->Alloc(uint64_t{G_N} * G_K * sizeof(uint16_t), rhs);
     if (!AllRanksOk(allocated, ranks)) {
-        CommMpiFinalize();
-        return 1;
+        return FailMpi();
     }
     RankShare peers[kMaxRanks]{};
     if (CommMpiAllgather(&local, sizeof(local), peers, sizeof(local)) != 0) {
-        CommMpiFinalize();
-        return 1;
+        return FailMpi();
     }
     PeerValues peerPartial{}, peerScratch{}, peerOutput{}, peerToken{};
     for (uint32_t rank = 0; rank < ranks; ++rank) {
@@ -572,8 +588,7 @@ int main(int argc, char** argv)
     std::vector<float> golden;
     const auto inputPrefix = InputPrefix(ranks);
     if (!AllRanksOk(LoadInputs(self, inputPrefix, hostA, hostB) && LoadGolden(inputPrefix, golden), ranks)) {
-        CommMpiFinalize();
-        return 1;
+        return FailMpi();
     }
     ComputeArgs compute{args.partial[self], lhs, rhs, args.ready, groupMap, aicBlocks, G_K};
 
@@ -585,19 +600,10 @@ int main(int argc, char** argv)
         msHandoff ? 0 : bufferCapacityBytes,
         0};
     if (!AllRanksOk(
-            Check(
-                aclrtMemcpy(
-                    reinterpret_cast<void*>(compute.lhs), hostA.size() * sizeof(uint16_t), hostA.data(),
-                    hostA.size() * sizeof(uint16_t), ACL_MEMCPY_HOST_TO_DEVICE),
-                "upload A") &&
-                Check(
-                    aclrtMemcpy(
-                        reinterpret_cast<void*>(compute.rhs), hostB.size() * sizeof(uint16_t), hostB.data(),
-                        hostB.size() * sizeof(uint16_t), ACL_MEMCPY_HOST_TO_DEVICE),
-                    "upload B"),
+            UploadDevice(compute.lhs, hostA.data(), hostA.size() * sizeof(uint16_t), "upload A") &&
+                UploadDevice(compute.rhs, hostB.data(), hostB.size() * sizeof(uint16_t), "upload B"),
             ranks)) {
-        CommMpiFinalize();
-        return 1;
+        return FailMpi();
     }
 
     bool ok = RunBenchmarks(

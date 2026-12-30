@@ -19,6 +19,7 @@ See LICENSE in the root of the software repository for the full text of the Lice
 #include <array>
 #include <cstdint>
 #include <cstdio>
+#include <memory>
 #include <optional>
 #include <type_traits>
 #include <utility>
@@ -29,6 +30,7 @@ See LICENSE in the root of the software repository for the full text of the Lice
 #include "hcomm/ccu/ccu_res.h"
 #include "pto/comm/async/ccu/ccu_device.hpp"
 #include "pto/comm/async/ccu/ccu_program_kernel.hpp"
+#include "pto/comm/async/ccu/ccu_program_launch_cache.hpp"
 #include "pto/comm/async/ccu/ccu_request_types.hpp"
 
 namespace pto::comm::ccu {
@@ -93,6 +95,8 @@ public:
     }
 
     bool UsesMsHandoff() const { return msEdges_ != 0; }
+    CcuAdaptiveLoopMode AdaptiveMode() const { return adaptiveMode_; }
+    bool HasCachedLaunch() const { return launchCache_.valid; }
 
     CcuRegisteredProgram(const CcuRegisteredProgram&) = delete;
     CcuRegisteredProgram& operator=(const CcuRegisteredProgram&) = delete;
@@ -166,9 +170,25 @@ public:
     // Serialize host Launch/Synchronize calls on each registered program.
     CcuResult Launch(const LaunchArgs& args, uint64_t payloadBytes = 0, CcuGateDescriptor* trigger = nullptr)
     {
-        std::vector<uint64_t> packed;
-        const auto status = PrepareLaunch(args, packed, 0, payloadBytes, trigger);
-        return status == CcuResult::CCU_SUCCESS ? LaunchPrepared(packed, trigger) : status;
+        const auto status = PrepareLaunch(args, 0, payloadBytes, trigger);
+        return status == CcuResult::CCU_SUCCESS ? LaunchPrepared(trigger) : status;
+    }
+
+    // Reuse invariant metadata from the last successful launch.
+    CcuResult Relaunch(uint32_t workItemCount)
+    {
+        if (launchFailed_) {
+            return CcuResult::CCU_E_INTERNAL;
+        }
+        if (active_) {
+            return CcuResult::CCU_E_DRV_BUSY;
+        }
+        if (Partitioned || !registered_.Valid() || !launchCache_.valid || workItemCount == 0 ||
+            workItemCount > maxRequests_ || DataType != HCCL_DATA_TYPE_FP16) {
+            return CcuResult::CCU_E_PARA;
+        }
+        const auto status = UploadLaunchState(launchCache_, workItemCount, nullptr);
+        return status == CcuResult::CCU_SUCCESS ? LaunchPrepared() : status;
     }
 
 private:
@@ -178,47 +198,43 @@ private:
     }
 
     CcuResult PrepareLaunch(
-        const LaunchArgs& args, std::vector<uint64_t>& packed, uint64_t decisionVA, uint64_t payloadBytes = 0,
-        CcuGateDescriptor* trigger = nullptr)
+        const LaunchArgs& args, uint64_t decisionVA, uint64_t payloadBytes = 0, CcuGateDescriptor* trigger = nullptr)
     {
+        if (Partitioned != (decisionVA != 0)) {
+            return CcuResult::CCU_E_PARA;
+        }
         const auto status = ValidateLaunch(args, payloadBytes, trigger);
         if (status != CcuResult::CCU_SUCCESS) {
             return status;
         }
         std::array<CcuProgramBuffer, kBufferCount> buffers{};
+        const CcuP2pPeerWindows* peerWindows = nullptr;
         if constexpr (Program::kCompact) {
             buffers[0] = {args.buffers[0], args.inputBytes};
             buffers[1] = {args.buffers[2], args.outputBytes};
             buffers[2] = {args.buffers[1], args.scratchBytes};
         } else {
             buffers = args.buffers;
-            if (routedStages_ != 0 && !ValidWindows(args.peerWindows)) {
+            peerWindows = args.peerWindows;
+            if (routedStages_ != 0 && !detail::ValidCcuPeerWindows(peerWindows, rankSize_)) {
                 return CcuResult::CCU_E_PARA;
             }
+        }
+        if (trigger != nullptr) {
+            const auto prep = PrepareGateTrigger(buffers, payloadBytes);
+            if (prep != CcuResult::CCU_SUCCESS) {
+                return prep;
+            }
+        }
+        // A partition's decision address is fixed for the lifetime of its registration.
+        if (launchCache_.Matches(rankSize_, buffers, args.tokens, peerWindows)) {
+            return UploadLaunchState(launchCache_, args.workItemCount, trigger);
         }
         std::array<CcuStageTaskArg, Fusion::kStageCount> tasks{};
         if (!BindTasks(args.tokens, buffers, tasks)) {
             return CcuResult::CCU_E_PARA;
         }
-        if (trigger != nullptr) {
-            const auto& stage = Program::kStages[0];
-            if (payloadBytes > buffers[stage.input].bytes || payloadBytes > buffers[stage.output].bytes) {
-                return CcuResult::CCU_E_PARA;
-            }
-            const uint32_t typeSize = detail::DataTypeSize(DataType);
-            if (typeSize == 0 || payloadBytes % typeSize != 0) {
-                return CcuResult::CCU_E_PARA;
-            }
-            const auto prep = detail::PrepareCcuGateWorkItem(
-                rowsVA_, payloadBytes, chunk_, detail::RequiresFullCcuProgramChunk<Program>(chunk_));
-            if (prep != CcuResult::CCU_SUCCESS) {
-                return prep;
-            }
-        }
-        if (!UploadLaunch(args, buffers, trigger)) {
-            return CcuResult::CCU_E_INTERNAL;
-        }
-        return fusion_->PrepareLaunch(registered_, tasks, rowsVA_, completedVA_, decisionVA, packed);
+        return PrepareUncachedLaunch(args, buffers, peerWindows, tasks, decisionVA, trigger);
     }
 
     static bool PlanRegistration(
@@ -345,6 +361,13 @@ private:
         state.loopCount = entry.chunk_.parallelChunks;
         state.chunkBytes = entry.chunk_.chunkBytes;
         state.requiresFullChunk = detail::RequiresFullCcuProgramChunk<Program>(entry.chunk_);
+        state.adaptiveMode = policy.adaptiveMode;
+        if (policy.adaptiveMode != CcuAdaptiveLoopMode::None) {
+            detail::PopulateCcuTuningLut<Program>(rankSize, state.loopCount, policy, state.tuning);
+            if constexpr (!Program::kCompact && Fusion::kStageCount == 1) {
+                entry.tuning_ = std::make_unique<CcuTuningLut>(state.tuning);
+            }
+        }
         if (policy.routedStages == 0) {
             state.completedVA = CompletionVA(entry.stateVA_);
         }
@@ -375,54 +398,83 @@ private:
         return CcuResult::CCU_SUCCESS;
     }
 
-    bool UploadLaunch(
-        const LaunchArgs& args, const std::array<CcuProgramBuffer, kBufferCount>& buffers,
+    CcuResult PrepareGateTrigger(const std::array<CcuProgramBuffer, kBufferCount>& buffers, uint64_t payloadBytes) const
+    {
+        const auto& stage = Program::kStages[0];
+        const uint32_t typeSize = detail::DataTypeSize(DataType);
+        if (payloadBytes > buffers[stage.input].bytes || payloadBytes > buffers[stage.output].bytes || typeSize == 0 ||
+            payloadBytes % typeSize != 0) {
+            return CcuResult::CCU_E_PARA;
+        }
+        return detail::PrepareCcuGateWorkItem(
+            rowsVA_, payloadBytes, chunk_, detail::RequiresFullCcuProgramChunk<Program>(chunk_), rankSize_,
+            adaptiveMode_, tuning_.get());
+    }
+
+    CcuResult UploadLaunchState(
+        const detail::CcuProgramLaunchCache<kBufferCount>& target, uint32_t workItemCount,
         CcuGateDescriptor* trigger) const
     {
         CcuProgramLaunchState launch{};
-        launch.issued = trigger == nullptr ? 0 : args.workItemCount;
-        launch.workItemCount = args.workItemCount;
         if constexpr (Program::kCompact) {
-            launch.inputBytes = buffers[0].bytes;
-            launch.outputBytes = buffers[1].bytes;
-            for (uint32_t r = 0; r < rankSize_; ++r) {
-                launch.bases[r] = {buffers[0].bases[r], buffers[1].bases[r]};
-            }
+            target.FillCompactLaunchState(workItemCount, trigger != nullptr, launch);
         } else {
-            if ((Program::kViewCount != 0 && !UploadViews(buffers)) || (routedStages_ != 0 && !UploadRoutes(args))) {
-                return false;
+            launch.issued = trigger == nullptr ? 0ULL : workItemCount;
+            launch.workItemCount = workItemCount;
+            if (routedStages_ != 0 && !detail::ResetCcuRoutedCompletion(completedVA_, workItemCount)) {
+                return CcuResult::CCU_E_INTERNAL;
             }
         }
         if (aclrtMemcpy(
                 reinterpret_cast<void*>(stateVA_), sizeof(launch), &launch, sizeof(launch),
                 ACL_MEMCPY_HOST_TO_DEVICE) != ACL_SUCCESS) {
-            return false;
+            return CcuResult::CCU_E_INTERNAL;
         }
-        return true;
+        return CcuResult::CCU_SUCCESS;
     }
 
-    CcuResult LaunchPrepared(const std::vector<uint64_t>& packed, CcuGateDescriptor* trigger = nullptr)
+    CcuResult LaunchPrepared(CcuGateDescriptor* trigger = nullptr)
     {
-        const auto result = Fusion::LaunchPrepared(thread_, registered_, packed);
+        const auto result = Fusion::LaunchPrepared(thread_, registered_, launchCache_.packedTaskArgs);
         if (result == CcuResult::CCU_SUCCESS) {
             active_ = true;
             if (trigger != nullptr) {
                 *trigger = registered_.EntryGate();
             }
         } else {
+            launchCache_.Invalidate();
             launchFailed_ = true;
         }
         return result;
     }
 
+    CcuResult PrepareUncachedLaunch(
+        const LaunchArgs& args, const std::array<CcuProgramBuffer, kBufferCount>& buffers,
+        const CcuP2pPeerWindows* peerWindows, const std::array<CcuStageTaskArg, Fusion::kStageCount>& tasks,
+        uint64_t decisionVA, CcuGateDescriptor* trigger)
+    {
+        auto uploadMeta = [&]() {
+            if constexpr (!Program::kCompact) {
+                return (Program::kViewCount == 0 ||
+                        detail::UploadCcuProgramViews(viewsVA_, rankSize_, roots_, buffers)) &&
+                       (routedStages_ == 0 || detail::UploadCcuPeerWindows(peersVA_, rankSize_, peerWindows));
+            }
+            return true;
+        };
+        auto prepareArgs = [&](std::vector<uint64_t>& packed) {
+            return fusion_->PrepareLaunch(registered_, tasks, rowsVA_, completedVA_, decisionVA, packed);
+        };
+        auto uploadState = [&](const detail::CcuProgramLaunchCache<kBufferCount>& candidate) {
+            return UploadLaunchState(candidate, args.workItemCount, trigger);
+        };
+        return detail::ExecuteUncachedLaunch(
+            launchCache_, rankSize_, buffers, args.tokens, peerWindows, CcuResult::CCU_SUCCESS,
+            CcuResult::CCU_E_INTERNAL, uploadMeta, prepareArgs, uploadState);
+    }
+
     CcuResult PlanStages(uint32_t rankId, uint32_t rankSize, uint32_t die, CcuWorkItemPolicy& policy)
     {
         chunk_ = CcuChunkPolicy::ForOperands(rankSize);
-        if constexpr (!Program::kCompact && Fusion::kStageCount == 1) {
-            if (maxPayloadBytes_ < chunk_.chunkBytes) {
-                chunk_.chunkBytes = CCU_MS_SIZE;
-            }
-        }
         policy = {};
         policy.partitioned = Partitioned;
         policy.dieId = die;
@@ -431,8 +483,12 @@ private:
         if (!detail::ConfigureCcuProgramStages<Program>(rankId, rankSize, chunk_, policy, roots_)) {
             return CcuResult::CCU_E_PARA;
         }
+        chunk_ = detail::PlanCcuProgramChunkPolicy<Program>(
+            rankSize, maxPayloadBytes_, policy.msEdges, policy.fixedRootStages);
+        detail::PlanCcuProgramAdaptiveMode<Program>(rankSize, maxPayloadBytes_, chunk_, policy);
         msEdges_ = policy.msEdges;
         routedStages_ = policy.routedStages;
+        adaptiveMode_ = policy.adaptiveMode;
         if (policy.routedStages != 0) {
             policy.descriptorStride = CcuRoutedProgramRowStride(policy.stageOffsetCount);
         }
@@ -445,19 +501,6 @@ private:
     CcuRegisteredProgram() = default;
 
     static uint32_t ResolveRoot(uint32_t root, uint32_t self) { return root == kCcuLocalRoot ? self : root; }
-
-    bool ValidBuffer(const CcuProgramBuffer& buffer, uint64_t minimum) const
-    {
-        if (buffer.bases == nullptr || buffer.bytes == 0 || buffer.bytes < minimum) {
-            return false;
-        }
-        for (uint32_t r = 0; r < rankSize_; ++r) {
-            if (buffer.bases[r] == 0 || buffer.bases[r] > UINT64_MAX - buffer.bytes) {
-                return false;
-            }
-        }
-        return true;
-    }
 
     bool BindTasks(
         const uint64_t* tokens, const std::array<CcuProgramBuffer, kBufferCount>& buffers,
@@ -477,64 +520,22 @@ private:
             const bool outputInMs = ((msEdges_ >> i) & 1u) != 0;
             const auto& input = buffers[stage.input];
             const auto& output = buffers[stage.output];
-            if ((!inputInMs && !ValidBuffer(input, stage.input >= Program::kViewCount ? maxPayloadBytes_ : 0)) ||
-                (!outputInMs && !ValidBuffer(output, stage.output >= Program::kViewCount ? maxPayloadBytes_ : 0))) {
-                return false;
-            }
-            const auto result = tasks[i].SetPeerAddrs(
-                rankSize_, inputInMs ? omitted : input.bases, outputInMs ? omitted : output.bases, tokens,
-                maxPayloadBytes_);
-            if (result != CcuResult::CCU_SUCCESS) {
+            const uint64_t inMin = stage.input >= Program::kViewCount ? maxPayloadBytes_ : 0;
+            const uint64_t outMin = stage.output >= Program::kViewCount ? maxPayloadBytes_ : 0;
+            if ((!inputInMs && !detail::ValidCcuProgramBuffer(input, rankSize_, inMin)) ||
+                (!outputInMs && !detail::ValidCcuProgramBuffer(output, rankSize_, outMin)) ||
+                tasks[i].SetPeerAddrs(
+                    rankSize_, inputInMs ? omitted : input.bases, outputInMs ? omitted : output.bases, tokens,
+                    maxPayloadBytes_) != CcuResult::CCU_SUCCESS) {
                 return false;
             }
         }
         return true;
-    }
-
-    bool UploadViews(const std::array<CcuProgramBuffer, kBufferCount>& buffers) const
-    {
-        std::array<CcuProgramViewState, Program::kViewCount> views{};
-        for (size_t i = 0; i < views.size(); ++i) {
-            views[i].bytes = buffers[i].bytes;
-            views[i].root = roots_[i];
-            for (uint32_t r = 0; r < rankSize_; ++r) {
-                views[i].base[r] = buffers[i].bases[r];
-            }
-        }
-        return aclrtMemcpy(
-                   reinterpret_cast<void*>(viewsVA_), sizeof(views), views.data(), sizeof(views),
-                   ACL_MEMCPY_HOST_TO_DEVICE) == ACL_SUCCESS;
     }
 
     static constexpr uint64_t CompletionVA(uint64_t stateVA)
     {
         return stateVA + offsetof(CcuProgramLaunchState, completion);
-    }
-
-    bool ValidWindows(const CcuP2pPeerWindows* windows) const
-    {
-        if (windows == nullptr) {
-            return false;
-        }
-        const auto valid = [](const CcuP2pWindow& window) {
-            return window.base == 0 ? window.bytes == 0 : window.bytes != 0 && window.base <= UINT64_MAX - window.bytes;
-        };
-        for (uint32_t rank = 0; rank < rankSize_; ++rank) {
-            if (!valid(windows[rank].payload) || !valid(windows[rank].signal)) {
-                return false;
-            }
-        }
-        return true;
-    }
-
-    bool UploadRoutes(const CcuProgramLaunchArgs<kBufferCount>& args) const
-    {
-        const size_t bytes = sizeof(CcuP2pPeerWindows) * rankSize_;
-        const size_t completionBytes = sizeof(uint64_t) * uint64_t{args.workItemCount};
-        return aclrtMemcpy(
-                   reinterpret_cast<void*>(peersVA_), bytes, args.peerWindows, bytes, ACL_MEMCPY_HOST_TO_DEVICE) ==
-                   ACL_SUCCESS &&
-               aclrtMemset(reinterpret_cast<void*>(completedVA_), completionBytes, 0, completionBytes) == ACL_SUCCESS;
     }
 
     uint32_t rankSize_{0};
@@ -552,6 +553,9 @@ private:
     uint64_t completedVA_{0};
     uint32_t routedStages_{0};
     uint32_t msEdges_{0};
+    CcuAdaptiveLoopMode adaptiveMode_{CcuAdaptiveLoopMode::None};
+    std::unique_ptr<CcuTuningLut> tuning_;
+    detail::CcuProgramLaunchCache<kBufferCount> launchCache_{};
     std::array<uint32_t, Program::kViewCount> roots_{};
     bool active_{false};
     bool launchFailed_{false};

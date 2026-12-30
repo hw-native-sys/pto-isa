@@ -14,6 +14,7 @@ See LICENSE in the root of the software repository for the full text of the Lice
 #include <cstddef>
 #include <cstdint>
 #include <limits>
+#include "pto/comm/async/ccu/ccu_go_size.hpp"
 #include "pto/comm/async/ccu/ccu_types.hpp"
 
 namespace pto::comm {
@@ -127,6 +128,8 @@ constexpr uint32_t CcuProgramRowStride(uint32_t stages)
 template <uint32_t StageCount>
 inline constexpr uint32_t kCcuProgramRowStride = CcuProgramRowStride(StageCount);
 
+static_assert(kCcuProgramWords * sizeof(uint64_t) == 64 && kCcuProgramRowStride<0> == 64);
+
 constexpr uint32_t CcuRoutedProgramRowStride(uint32_t stages)
 {
     return CcuProgramRowStride(stages) + stages * sizeof(CcuP2pRoutedRequest);
@@ -185,6 +188,8 @@ struct alignas(kCcuRequestAlignment) CcuProgramState {
     uint64_t peersVA{0};
     uint32_t singleOp{UINT32_MAX};
     uint32_t reduceOp{UINT32_MAX};
+    CcuAdaptiveLoopMode adaptiveMode{CcuAdaptiveLoopMode::None};
+    CcuTuningLut tuning{};
 };
 
 static_assert(offsetof(CcuProgramState, launch) == 0);

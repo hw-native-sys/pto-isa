@@ -20,6 +20,7 @@ See LICENSE in the root of the software repository for the full text of the Lice
 #include "acl/acl.h"
 
 #include "pto/comm/async/ccu/ccu_collective_common.hpp"
+#include "pto/comm/async/ccu/ccu_cost_model.hpp"
 #include "pto/comm/async/ccu/ccu_loopgroup.hpp"
 #include "pto/comm/async/ccu/ccu_request_types.hpp"
 
@@ -28,10 +29,17 @@ namespace pto::comm::ccu {
 inline constexpr uint32_t kCcuMaxTaskArgs = 32;
 inline constexpr uint32_t kDefaultFusionParallelChunks = kCcuSchedMsBudget / CCU_MS_INTERLEAVE;
 
-inline uint32_t ResolveFusionParallelChunks(uint32_t banksPerLane = CCU_MS_INTERLEAVE)
+namespace detail {
+inline uint32_t ParallelChunksOverride()
 {
     static std::atomic_flag warned = ATOMIC_FLAG_INIT;
-    const uint32_t requested = detail::ReadPositiveEnv("PTO_CCU_PARALLEL_CHUNKS", warned);
+    return ReadPositiveEnv("PTO_CCU_PARALLEL_CHUNKS", warned);
+}
+} // namespace detail
+
+inline uint32_t ResolveFusionParallelChunks(uint32_t banksPerLane = CCU_MS_INTERLEAVE)
+{
+    const uint32_t requested = detail::ParallelChunksOverride();
     if (requested == 0) {
         return DefaultParallelChunks(banksPerLane);
     }
@@ -78,9 +86,134 @@ struct CcuWorkItemPolicy {
     uint32_t notifyIndex{0};
     uint32_t dieId{0};
     CcuInsHandle instance{};
+    CcuAdaptiveLoopMode adaptiveMode{CcuAdaptiveLoopMode::None};
 };
 
 namespace detail {
+
+inline bool HasManualChunkEnv()
+{
+    return ParallelChunksOverride() != 0 || MsBanksPerLaneOverride() != 0 || CompactOperandLanesEnabled();
+}
+
+inline bool AutoTuneEnabled()
+{
+    const char* env = std::getenv("PTO_CCU_AUTOTUNE");
+    return env == nullptr || env[0] != '0' || env[1] != '\0';
+}
+
+template <typename Program>
+constexpr bool ProgramUsesMsBanks()
+{
+    for (const auto& stage : Program::kStages) {
+        if (stage.op == CcuFusionOpKind::Reduce) {
+            return true;
+        }
+    }
+    return false;
+}
+
+template <typename Program>
+constexpr bool ProgramHasCollectiveStages()
+{
+    for (const auto& stage : Program::kStages) {
+        if (!IsCcuRoutedStage(stage.op)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+inline uint32_t Pow2CapacityFloor(uint32_t available)
+{
+    uint32_t cap = 1U;
+    while (cap * 2U <= available) {
+        cap *= 2U;
+    }
+    return cap >= kMinLoopCount ? cap : 0U;
+}
+
+template <typename Program>
+CcuChunkPolicy PlanCcuProgramChunkPolicy(
+    uint32_t rankSize, uint64_t maxPayloadBytes, uint32_t msEdges, uint32_t fixedRootStages)
+{
+    CcuChunkPolicy chunk = CcuChunkPolicy::ForOperands(rankSize);
+    if constexpr (!ProgramUsesMsBanks<Program>() && ProgramHasCollectiveStages<Program>()) {
+        if (AutoTuneEnabled() && !HasManualChunkEnv() && rankSize >= 2U && maxPayloadBytes > 0U) {
+            const uint32_t eventCap = std::min(std::max(kMinLoopCount, ActiveCcuEventBudget()), kMaxParallelChunks);
+            const auto groups = BuildCcuProgramLoopGroups(
+                Program::kStages, rankSize, msEdges, fixedRootStages, EnvFlagEnabled("PTO_CCU_BCAST_SKIP_SELF_COPY"));
+            const auto cap = CcuAcceleratorCapacity::ForQuotas(ActiveCcuMsBudget(), eventCap, eventCap);
+            const auto plan = CcuCostModelSynthesizer::SelectBestPlan(
+                groups, CcuHardwareAtomicParams::DefaultPtoAutoTune(), cap, maxPayloadBytes,
+                /*allowNonPow2Divisors=*/false, /*requireAlignedWide=*/false);
+            chunk.parallelChunks = std::clamp(plan.loops, kMinLoopCount, eventCap);
+            chunk.chunkBytes = std::clamp(plan.msPerLoop, 1U, CCU_MS_INTERLEAVE) * CCU_MS_SIZE;
+            return chunk;
+        }
+    }
+    if constexpr (!Program::kCompact && Program::Fusion::kStageCount == 1) {
+        if (maxPayloadBytes > 0U && maxPayloadBytes < chunk.chunkBytes) {
+            chunk.chunkBytes = CCU_MS_SIZE;
+        }
+    }
+    return chunk;
+}
+
+template <typename Program>
+void PlanCcuProgramAdaptiveMode(
+    uint32_t rankSize, uint64_t maxPayloadBytes, CcuChunkPolicy& chunk, CcuWorkItemPolicy& policy)
+{
+    policy.adaptiveMode = CcuAdaptiveLoopMode::None;
+    if (!AutoTuneEnabled() || HasManualChunkEnv() || policy.routedStages != 0U || rankSize < 2U ||
+        maxPayloadBytes == 0U) {
+        return;
+    }
+    const auto groups = BuildCcuProgramLoopGroups(
+        Program::kStages, rankSize, policy.msEdges, policy.fixedRootStages,
+        EnvFlagEnabled("PTO_CCU_BCAST_SKIP_SELF_COPY"));
+    if (groups.size() != 1U) {
+        return;
+    }
+    const bool usesMs = groups[0].UsesMsBanks();
+    if (!usesMs && Program::kCompact) {
+        return;
+    }
+    const uint32_t rawCap =
+        usesMs ? std::min({ActiveCcuMsBudget() / CCU_MS_INTERLEAVE, ActiveCcuEventBudget(), kMaxParallelChunks}) :
+                 std::min(ActiveCcuEventBudget(), kMaxParallelChunks);
+    const uint32_t capacity = Pow2CapacityFloor(rawCap);
+    uint64_t limit = 0;
+    if (capacity < kMinLoopCount || !TryCalcMaxPayloadBytes({capacity, CCU_MS_INTERLEAVE, CCU_MS_SIZE}, limit) ||
+        maxPayloadBytes > limit) {
+        return;
+    }
+    chunk = {capacity, CCU_MS_SIZE};
+    policy.adaptiveMode = usesMs ? CcuAdaptiveLoopMode::ReduceMultiLayout : CcuAdaptiveLoopMode::DirectDynamicGrain;
+}
+
+template <typename Program>
+void PopulateCcuTuningLut(uint32_t rankSize, uint32_t loopCapacity, const CcuWorkItemPolicy& policy, CcuTuningLut& lut)
+{
+    if (policy.adaptiveMode == CcuAdaptiveLoopMode::None) {
+        return;
+    }
+    const auto groups = BuildCcuProgramLoopGroups(
+        Program::kStages, rankSize, policy.msEdges, policy.fixedRootStages,
+        EnvFlagEnabled("PTO_CCU_BCAST_SKIP_SELF_COPY"));
+    if (groups.empty()) {
+        return;
+    }
+    const bool usesMs = policy.adaptiveMode == CcuAdaptiveLoopMode::ReduceMultiLayout;
+    const auto hw = CcuHardwareAtomicParams::DefaultPtoAutoTune();
+    const auto cap = CcuAcceleratorCapacity::ForQuotas(ActiveCcuMsBudget(), loopCapacity, loopCapacity);
+    for (uint32_t i = 0; i < CcuTuningLut::kEntries; ++i) {
+        const uint64_t bytes = static_cast<uint64_t>(i + 1U) * CCU_MS_SIZE;
+        const auto plan = CcuCostModelSynthesizer::SelectBestPlan(
+            groups, hw, cap, bytes, /*allowNonPow2Divisors=*/true, /*requireAlignedWide=*/usesMs);
+        lut.plans[i] = PackCcuLoopPlan(plan);
+    }
+}
 
 template <typename Program>
 bool RequiresFullCcuProgramChunk(const CcuChunkPolicy& chunk)
@@ -183,19 +316,66 @@ bool ConfigureCcuProgramStages(
 }
 
 inline CcuResult PrepareCcuGateWorkItem(
-    uint64_t rowsVA, uint64_t payloadBytes, const CcuChunkPolicy& chunk, bool requiresFullChunk)
+    uint64_t rowsVA, uint64_t payloadBytes, const CcuChunkPolicy& chunk, bool requiresFullChunk, uint32_t rankSize = 1U,
+    CcuAdaptiveLoopMode adaptiveMode = CcuAdaptiveLoopMode::None, const CcuTuningLut* tuning = nullptr)
 {
+    GoConfig cfg{chunk.parallelChunks, CCU_MS_INTERLEAVE, chunk.chunkBytes};
+    if (adaptiveMode != CcuAdaptiveLoopMode::None) {
+        const uint64_t idx = (payloadBytes - 1U) / CCU_MS_SIZE;
+        const uint16_t packed = (tuning != nullptr && idx < CcuTuningLut::kEntries) ? tuning->plans[idx] : 0U;
+        const auto plan = SelectCcuLoopPlan(payloadBytes, cfg.loopCount, rankSize, adaptiveMode, packed);
+        cfg.loopCount = plan.loops;
+        cfg.memSlice = static_cast<uint64_t>(plan.msPerLoop) * CCU_MS_SIZE;
+    }
+    const bool whole = adaptiveMode == CcuAdaptiveLoopMode::ReduceMultiLayout  ? (cfg.memSlice > CCU_MS_SIZE) :
+                       adaptiveMode == CcuAdaptiveLoopMode::DirectDynamicGrain ? false :
+                                                                                 requiresFullChunk;
     GoSize go{};
-    if (!TryCalcCcuProgramGoSize(
-            payloadBytes, {chunk.parallelChunks, CCU_MS_INTERLEAVE, chunk.chunkBytes}, requiresFullChunk, go)) {
+    if (!TryCalcCcuProgramGoSize(payloadBytes, cfg, whole, go)) {
         return CcuResult::CCU_E_PARA;
     }
-    const uint64_t row[kCcuProgramRowStride<1> / sizeof(uint64_t)]{
-        0, payloadBytes, go.addrOffset, go.loopIterNum, go.parallelParam, go.residual, 1};
+    uint64_t word0 = 0;
+    uint64_t word1 = payloadBytes;
+    uint64_t word3 = go.loopIterNum;
+    uint64_t word5 = go.residual;
+    uint64_t word7 = 0;
+    EncodeAdaptiveLoopWords(go, payloadBytes, cfg, adaptiveMode, word0, word1, word3, word5, word7);
+    const uint64_t row[kCcuProgramRowStride<1> / sizeof(uint64_t)]{word0, word1, go.addrOffset, word3, go.parallelParam,
+                                                                   word5, 1,     word7};
     return aclrtMemcpy(reinterpret_cast<void*>(rowsVA), sizeof(row), row, sizeof(row), ACL_MEMCPY_HOST_TO_DEVICE) ==
                    ACL_SUCCESS ?
                CcuResult::CCU_SUCCESS :
                CcuResult::CCU_E_INTERNAL;
+}
+
+template <size_t ViewCount, typename BufferArray>
+inline bool UploadCcuProgramViews(
+    uint64_t viewsVA, uint32_t rankSize, const std::array<uint32_t, ViewCount>& roots, const BufferArray& buffers)
+{
+    std::array<CcuProgramViewState, ViewCount> views{};
+    for (size_t i = 0; i < ViewCount; ++i) {
+        views[i].bytes = buffers[i].bytes;
+        views[i].root = roots[i];
+        for (uint32_t r = 0; r < rankSize; ++r) {
+            views[i].base[r] = buffers[i].bases[r];
+        }
+    }
+    return aclrtMemcpy(
+               reinterpret_cast<void*>(viewsVA), sizeof(views), views.data(), sizeof(views),
+               ACL_MEMCPY_HOST_TO_DEVICE) == ACL_SUCCESS;
+}
+
+inline bool UploadCcuPeerWindows(uint64_t peersVA, uint32_t rankSize, const CcuP2pPeerWindows* peerWindows)
+{
+    const size_t bytes = sizeof(CcuP2pPeerWindows) * rankSize;
+    return aclrtMemcpy(reinterpret_cast<void*>(peersVA), bytes, peerWindows, bytes, ACL_MEMCPY_HOST_TO_DEVICE) ==
+           ACL_SUCCESS;
+}
+
+inline bool ResetCcuRoutedCompletion(uint64_t completedVA, uint32_t workItemCount)
+{
+    const size_t bytes = sizeof(uint64_t) * uint64_t{workItemCount};
+    return aclrtMemset(reinterpret_cast<void*>(completedVA), bytes, 0, bytes) == ACL_SUCCESS;
 }
 
 } // namespace detail

@@ -43,6 +43,7 @@ find_package(Threads REQUIRED)
 
 set(ALL_TESTCASES
 tccu_convergence
+tccu_cost_model
 tscatter
 tgather
 tget_async_urma

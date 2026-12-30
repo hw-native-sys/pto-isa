@@ -79,7 +79,9 @@ public:
           notifyIndex_(config.WorkItemPolicy().notifyIndex),
           failed_(failed),
           channels_(config.Channels()),
-          entryGate_(entryGate)
+          entryGate_(entryGate),
+          sharedLoopGroupResources_(
+              config.WorkItemPolicy().adaptiveMode == CcuAdaptiveLoopMode::ReduceMultiLayout ? CCU_MS_INTERLEAVE : 0U)
     {}
 
     void Reserve()

@@ -17,6 +17,7 @@ See LICENSE in the root of the software repository for the full text of the Lice
 
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <optional>
 #include <utility>
 #include <vector>
@@ -154,9 +155,17 @@ public:
         return HcommCcuGetMemToken(base, bytes, &token) == 0;
     }
 
-    bool CreateStream(aclrtStream& stream)
+    bool CreateStream(aclrtStream& stream, uint32_t config = ACL_STREAM_FAST_LAUNCH)
     {
-        if (aclrtCreateStream(&stream) != ACL_SUCCESS) {
+        const char* disableFast = std::getenv("PTO_CCU_DISABLE_FAST_LAUNCH");
+        const bool fastDisabled = disableFast != nullptr && disableFast[0] == '1' && disableFast[1] == '\0';
+        const uint32_t activeConfig = fastDisabled ? 0U : config;
+        aclError rc =
+            activeConfig != 0U ? aclrtCreateStreamWithConfig(&stream, 0U, activeConfig) : aclrtCreateStream(&stream);
+        if (rc != ACL_SUCCESS && activeConfig != 0U) {
+            rc = aclrtCreateStream(&stream);
+        }
+        if (rc != ACL_SUCCESS) {
             return false;
         }
         streams_.push_back(stream);

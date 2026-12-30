@@ -176,6 +176,102 @@ PTO_CCU_GO_INLINE bool TryCalcCcuProgramGoSize(uint64_t bytes, const GoConfig& c
     return (!requiresFullChunk || (cfg.memSlice != 0 && bytes % cfg.memSlice == 0)) && TryCalcGoSize(bytes, cfg, go);
 }
 
+enum class CcuAdaptiveLoopMode : uint8_t {
+    None = 0,
+    ReduceMultiLayout = 1,
+    DirectDynamicGrain = 2,
+};
+
+// All operands for each 4 KiB LocalReduce must stay in one eight-bank CCUA group (A5 Law #1).
+// Wide transfers unroll into separate 4 KiB LocalReduce calls (A5 Law #2).
+PTO_CCU_GO_INLINE constexpr uint32_t MaxReduceMsPerLoop(uint32_t ranks)
+{
+    constexpr uint32_t kTwoRanks = 2U;
+    constexpr uint32_t kFourRanks = 4U;
+    constexpr uint32_t kWideMsForTwo = 4U;
+    constexpr uint32_t kWideMsForFour = 2U;
+    return ranks <= kTwoRanks ? kWideMsForTwo : (ranks <= kFourRanks ? kWideMsForFour : 1U);
+}
+
+struct CcuLoopPlan {
+    uint32_t loops{kMinLoopCount};
+    uint32_t msPerLoop{1U};
+};
+
+// Compact 8 KiB AIV lookup table (4096 x 16-bit entries, 4 KiB step up to 16 MiB).
+struct CcuTuningLut {
+    static constexpr uint32_t kEntries = 4096U;
+    uint16_t plans[kEntries]{};
+};
+
+PTO_CCU_GO_INLINE constexpr uint16_t PackCcuLoopPlan(CcuLoopPlan plan)
+{
+    constexpr uint32_t kMsShiftBits = 8U;
+    return static_cast<uint16_t>((plan.msPerLoop << kMsShiftBits) | plan.loops);
+}
+
+PTO_CCU_GO_INLINE constexpr CcuLoopPlan UnpackCcuLoopPlan(uint16_t packed)
+{
+    constexpr uint32_t kLoopMask = 0xFFU;
+    constexpr uint32_t kMsShiftBits = 8U;
+    return {static_cast<uint32_t>(packed & kLoopMask), static_cast<uint32_t>(packed >> kMsShiftBits)};
+}
+
+PTO_CCU_GO_INLINE CcuLoopPlan
+SelectCcuLoopPlan(uint64_t bytes, uint32_t capacity, uint32_t ranks, CcuAdaptiveLoopMode mode, uint16_t packed)
+{
+    if (mode == CcuAdaptiveLoopMode::ReduceMultiLayout) {
+        // Wide Reduce unrolls whole 4 KiB reductions; only m=1 accepts a partial block.
+        if (bytes % CCU_MS_SIZE != 0) {
+            return {capacity, 1U};
+        }
+        if (bytes <= static_cast<uint64_t>(CcuTuningLut::kEntries) * CCU_MS_SIZE && packed != 0) {
+            return UnpackCcuLoopPlan(packed);
+        }
+        uint32_t m = MaxReduceMsPerLoop(ranks);
+        while (m > 1U && bytes % (static_cast<uint64_t>(m) * CCU_MS_SIZE) != 0) {
+            m /= 2U;
+        }
+        return {capacity, m};
+    }
+    if (mode == CcuAdaptiveLoopMode::DirectDynamicGrain) {
+        if (bytes <= static_cast<uint64_t>(CcuTuningLut::kEntries) * CCU_MS_SIZE && packed != 0) {
+            return UnpackCcuLoopPlan(packed);
+        }
+        return {capacity, CCU_MS_INTERLEAVE};
+    }
+    return {capacity, 1U};
+}
+
+// Encode adaptive descriptor words without expanding the 64-byte base header:
+// - ReduceMultiLayout (compact & non-compact): word1=fullParallel, word3=fullLoopParam,
+//   word5=residual-or-grain (preserves word0=inOff and word7=outOff for compact rows).
+//   Invariant from CalcGoSize: for m > 1, requiresFullChunk enforces bytes % (m*4KiB) == 0,
+//   so p == 0 and go.residual is either 0 (pure FULL) or exactly m*4KiB (whole-chunk TAIL).
+//   Hence word5 is always exactly m*4KiB (8192 or 16384) when m > 1, and in [1, 4096] when m == 1.
+// - DirectDynamicGrain (non-compact 0-MS): word0=grain, word1=fullParallel,
+//   word3=fullLoopParam, word5=residual, word7=EncodeOffsetParam(grain, 0, 1).
+PTO_CCU_GO_INLINE void EncodeAdaptiveLoopWords(
+    const GoSize& go, uint64_t bytes, const GoConfig& cfg, CcuAdaptiveLoopMode mode, uint64_t& word0, uint64_t& word1,
+    uint64_t& word3, uint64_t& word5, uint64_t& word7)
+{
+    if (mode == CcuAdaptiveLoopMode::None) {
+        word1 = bytes;
+        word3 = go.loopIterNum;
+        word5 = go.residual;
+        return;
+    }
+    word1 = EncodeParallelParam(cfg.loopCount - 1U, 0, 1);
+    word3 = go.loopIterNum != 0 ? EncodeLoopParam(0, cfg.loopCount * cfg.memSlice, go.loopIterNum) : 0;
+    if (mode == CcuAdaptiveLoopMode::ReduceMultiLayout) {
+        word5 = go.residual == 0 ? cfg.memSlice : go.residual;
+    } else {
+        word0 = cfg.memSlice;
+        word5 = go.residual;
+        word7 = EncodeOffsetParam(cfg.memSlice, 0, 1);
+    }
+}
+
 } // namespace pto::comm::ccu
 
 #undef PTO_CCU_GO_INLINE

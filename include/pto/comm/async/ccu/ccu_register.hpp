@@ -374,6 +374,12 @@ CcuResult LaunchCcu(
     return registered.Launch(args, payloadBytes, &trigger);
 }
 
+template <typename RegisteredProgram>
+CcuResult RelaunchCcu(RegisteredProgram& registered, uint32_t workItemCount)
+{
+    return registered.Relaunch(workItemCount);
+}
+
 } // namespace pto::comm::ccu
 
 #endif // PTO_COMM_ASYNC_CCU_CCU_REGISTER_HPP
