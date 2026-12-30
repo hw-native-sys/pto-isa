@@ -357,6 +357,57 @@ inline aclError CreateWorkspace(
     }
 }
 
+// Drain work before teardown. On failure keep external storage alive and do not
+// submit more work. IN_DIE can resume cleanup while the device is still valid.
+// SDMA returns the original error without retrying uncertain stream handles.
+// After device reset, do not retry teardown. AbandonWorkspace only clears the
+// caller's workspace. It does not invalidate the shared IN_DIE device cache,
+// so do not reuse that device in the same process after abandoning it.
+inline aclError TryDestroyWorkspace(Workspace* ws)
+{
+    if (ws == nullptr) {
+        return ACL_ERROR_INVALID_PARAM;
+    }
+    if (ws->impl == nullptr) {
+        return ws->addr == nullptr ? ACL_SUCCESS : ACL_ERROR_INVALID_PARAM;
+    }
+
+    aclError status = ACL_SUCCESS;
+    switch (ws->engine) {
+#if PTO_COMM_WORKSPACE_SDMA_SUPPORTED
+        case DmaEngine::SDMA: {
+            auto* manager = static_cast<sdma::SdmaWorkspaceManager*>(ws->impl);
+            status = manager->Finalize();
+            if (status == ACL_SUCCESS) {
+                delete manager;
+            }
+            break;
+        }
+#endif
+#if PTO_COMM_WORKSPACE_RDMA_SUPPORTED && defined(PTO_RDMA_BACKEND_IN_DIE_SUPPORTED)
+        case DmaEngine::RDMA: {
+            auto* manager = static_cast<rdma::RdmaWorkspaceManager*>(ws->impl);
+            if (manager->Finalize()) {
+                delete manager;
+            } else {
+                status = ACL_ERROR_FAILURE;
+            }
+            break;
+        }
+#endif
+        default:
+            return ACL_ERROR_FEATURE_UNSUPPORTED;
+    }
+    if (status == ACL_SUCCESS) {
+        detail::ClearWorkspace(ws);
+    } else {
+        // Keep ownership through impl without publishing a partially torn down workspace.
+        ws->addr = nullptr;
+        ws->bytes = 0;
+    }
+    return status;
+}
+
 inline void DestroyWorkspace(Workspace* ws)
 {
     if (ws == nullptr || ws->impl == nullptr) {
