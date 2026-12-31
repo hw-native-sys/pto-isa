@@ -20,6 +20,23 @@ See LICENSE in the root of the software repository for the full text of the Lice
 #include "custom/Div754.hpp"
 
 namespace pto {
+// Keep the square root in FP32 so only the final reciprocal rounds to FP16.
+PTO_INTERNAL void TRsqrtHalfPrecision(RegTensor<half>& dst, RegTensor<half>& src, MaskReg& mask)
+{
+    RegTensor<float> one, even, odd;
+    RegTensor<half> resultEven, resultOdd;
+    vdup(one, 1.0f, mask, MODE_ZEROING);
+    vcvt(even, src, mask, PART_EVEN);
+    vcvt(odd, src, mask, PART_ODD);
+    vsqrt(even, even, mask, MODE_ZEROING);
+    vsqrt(odd, odd, mask, MODE_ZEROING);
+    vdiv(even, one, even, mask, MODE_ZEROING);
+    vdiv(odd, one, odd, mask, MODE_ZEROING);
+    vcvt(resultEven, even, mask, ROUND_R, RS_DISABLE, PART_EVEN);
+    vcvt(resultOdd, odd, mask, ROUND_R, RS_DISABLE, PART_ODD);
+    vor((RegTensor<uint16_t>&)dst, (RegTensor<uint16_t>&)resultEven, (RegTensor<uint16_t>&)resultOdd, mask);
+}
+
 template <typename Op, RsqrtAlgorithm PrecisionType, typename T, unsigned nRepeatElem>
 PTO_INTERNAL void TRsqrt_1D_NoPostUpdate(__ubuf__ T* dst, __ubuf__ T* src, unsigned validRow, unsigned validCol)
 {
@@ -43,8 +60,7 @@ PTO_INTERNAL void TRsqrt_1D_NoPostUpdate(__ubuf__ T* dst, __ubuf__ T* src, unsig
                 SqrtFloatImpl<T, RegTensor<T>>(tmpReg, srcReg, pReg);
                 DivIEEE754FloatImpl<T, RegTensor<T>>(dstReg, oneReg, tmpReg, pReg);
             } else if constexpr (std::is_same_v<T, half> && PrecisionType == RsqrtAlgorithm::HIGH_PRECISION) {
-                SqrtPrecisionImpl<T, RegTensor<T>>(tmpReg, srcReg, pReg);
-                DivIEEE754HalfImpl<T, RegTensor<T>>(dstReg, oneReg, tmpReg, pReg);
+                TRsqrtHalfPrecision(dstReg, srcReg, pReg);
             } else {
                 vsqrt(tmpReg, srcReg, pReg, MODE_ZEROING);
                 vdiv(dstReg, oneReg, tmpReg, pReg);
@@ -77,8 +93,7 @@ PTO_INTERNAL void TRsqrt_1D_PostUpdate(__ubuf__ T* dst, __ubuf__ T* src, unsigne
                 SqrtFloatImpl<T, RegTensor<T>>(tmpReg, srcReg, pReg);
                 DivIEEE754FloatImpl<T, RegTensor<T>>(dstReg, oneReg, tmpReg, pReg);
             } else if constexpr (PrecisionType == RsqrtAlgorithm::HIGH_PRECISION && std::is_same_v<T, half>) {
-                SqrtPrecisionImpl<T, RegTensor<T>>(tmpReg, srcReg, pReg);
-                DivIEEE754HalfImpl<T, RegTensor<T>>(dstReg, oneReg, tmpReg, pReg);
+                TRsqrtHalfPrecision(dstReg, srcReg, pReg);
             } else {
                 vsqrt(tmpReg, srcReg, pReg, MODE_ZEROING);
                 vdiv(dstReg, oneReg, tmpReg, pReg);
@@ -112,8 +127,7 @@ PTO_INTERNAL void TRsqrt_2D(__ubuf__ T* dst, __ubuf__ T* src, unsigned validRow,
                 pReg = CreatePredicate<T>(sReg);
                 vlds(srcReg, src, i * SrcRowStride + j * nRepeatElem, NORM);
                 if constexpr (PrecisionType == RsqrtAlgorithm::HIGH_PRECISION && std::is_same_v<T, half>) {
-                    SqrtPrecisionImpl<T, RegTensor<T>>(tmpReg, srcReg, pReg);
-                    DivIEEE754HalfImpl<T, RegTensor<T>>(dstReg, oneReg, tmpReg, pReg);
+                    TRsqrtHalfPrecision(dstReg, srcReg, pReg);
                 } else if constexpr (PrecisionType == RsqrtAlgorithm::HIGH_PRECISION && std::is_same_v<T, float>) {
                     SqrtFloatImpl<T, RegTensor<T>>(tmpReg, srcReg, pReg);
                     DivIEEE754FloatImpl<T, RegTensor<T>>(dstReg, oneReg, tmpReg, pReg);
