@@ -501,6 +501,7 @@ template void LaunchTLoad<3, uint16_t, 1, 1, 1, 1023, 51, 1, 1, 1, 1024, 1024>(
     uint16_t* out, uint16_t* src, void* stream);
 template void LaunchTLoad<3, float, 1, 1, 1, 32, 16, 1, 1, 1, 32, 65536>(float* out, float* src, void* stream);
 template void LaunchTLoad<3, float, 1, 1, 1, 32, 16, 1, 1, 1, 32, 65712>(float* out, float* src, void* stream);
+template void LaunchTLoad<3, float, 1, 1, 2, 32, 16, 1, 1, 2, 32, 65536>(float* out, float* src, void* stream);
 template void LaunchTLoad<0, uint16_t, 1, 1, 1, 128, 128, 1, 1, 1, 256, 256>(
     uint16_t* out, uint16_t* src, void* stream);
 template void LaunchTLoad<1, uint16_t, 1, 2, 2, 128, 311, 4, 3, 3, 256, 400>(

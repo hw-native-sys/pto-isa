@@ -182,6 +182,7 @@ if __name__ == "__main__":
         "TLoadGM2L1Test.NDC1HWC02NDC1HWC0_bfloat16_1_1_1_1_8192_2_8_16_16_8192",  # cut N D C1 H
         "TLoadGM2L1Test.NDC1HWC02NDC1HWC0_float_1_1_1_112_112_2_2_3_224_224",  # cut N D C1 H W
         "TLoadGM2L1Test.DN2ZN_float_column_stride_65536",
+        "TLoadGM2L1Test.ND2NZ_multi_nd_row_stride_65536",
         "TLoadGM2L1Test.DN2ZN_float_column_stride_65712",
     ]
 
@@ -255,6 +256,7 @@ if __name__ == "__main__":
         GlobalTensorInfo(np.float16, "NDC1HWC02NDC1HWC0", 1, 1, 1, 1, 8192, 2, 8, 16, 16, 8192),
         GlobalTensorInfo(np.float32, "NDC1HWC02NDC1HWC0", 1, 1, 1, 112, 112, 2, 2, 3, 224, 224),
         GlobalTensorInfo(np.float32, "DN2ZN", 1, 1, 1, 32, 16, 1, 1, 1, 65536, 16),
+        GlobalTensorInfo(np.float32, "ND2NZ", 1, 1, 2, 32, 16, 1, 1, 2, 32, 65536),
         GlobalTensorInfo(np.float32, "DN2ZN", 1, 1, 1, 32, 16, 1, 1, 1, 65712, 16),
     ]
 

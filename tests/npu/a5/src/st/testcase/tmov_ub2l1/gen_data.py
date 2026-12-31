@@ -26,6 +26,7 @@ def gen_golden_data(param):
     input_arr.tofile("input_arr.bin")
     if index_rows != 0 or index_cols != 0:
         input_arr = input_arr[index_rows:, index_cols:]
+    input_arr = input_arr[: param.valid_rows, : param.valid_cols]
 
     nz_block_row = 16
     c0_size = 16
@@ -35,8 +36,11 @@ def gen_golden_data(param):
         c0_size = 32
     elif test_type == np.float32:
         c0_size = 8
-    output_arr = input_arr.reshape(
-        int(param.valid_rows / nz_block_row), nz_block_row, int(param.valid_cols / c0_size), c0_size
+    aligned_rows = int((param.valid_rows + nz_block_row - 1) / nz_block_row) * nz_block_row
+    aligned_input = np.zeros((aligned_rows, param.valid_cols), dtype=input_arr.dtype)
+    aligned_input[: param.valid_rows] = input_arr
+    output_arr = aligned_input.reshape(
+        int(aligned_rows / nz_block_row), nz_block_row, int(param.valid_cols / c0_size), c0_size
     ).transpose(2, 0, 1, 3)
     output_arr.tofile("golden_output.bin")
 
@@ -66,6 +70,11 @@ if __name__ == "__main__":
         "TMovUb2l1Test.case9",
         "TMovUb2l1Test.case10",
         "TMovUb2l1Test.case11",
+        "TMovUb2l1Test.case12",
+        "TMovUb2l1Test.case13",
+        "TMovUb2l1Test.case14",
+        "TMovUb2l1Test.case15",
+        "TMovUb2l1Test.case16",
     ]
 
     case_params_list = [
@@ -80,6 +89,11 @@ if __name__ == "__main__":
         TmovUb2L1Params(np.int8, 256, 256, 32, 32, 224, 224),
         TmovUb2L1Params(np.uint8, 16, 64, 16, 64, is_fp4=True),
         TmovUb2L1Params(np.uint8, 64, 96, 32, 64, 32, 32, is_fp4=True),
+        TmovUb2L1Params(np.float16, 64, 64, 48, 48, 16, 16, ),
+        TmovUb2L1Params(np.int8, 64, 64, 48, 32, 16, 32, ),
+        TmovUb2L1Params(np.float32, 64, 64, 48, 48, 16, 16, ),
+        TmovUb2L1Params(np.uint8, 64, 128, 48, 64, 16, 32, True),
+        TmovUb2L1Params(np.float16, 4096, 32, 4096, 32),
     ]
 
     for i, case_name in enumerate(case_name_list):

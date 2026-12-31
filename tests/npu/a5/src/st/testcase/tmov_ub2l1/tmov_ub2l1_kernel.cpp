@@ -124,6 +124,77 @@ __global__ AICORE void launchTmovUb2l1(__gm__ uint64_t* out, __gm__ uint64_t* sr
         reinterpret_cast<__gm__ T*>(out), reinterpret_cast<__gm__ T*>(src));
 }
 
+template <
+    typename T, uint32_t Rows, uint32_t Cols, uint32_t ValidRows, uint32_t ValidCols, uint32_t IndexRows,
+    uint32_t IndexCols>
+AICORE void runTmovUb2l1ND2NZ(__gm__ T* out, __gm__ T* src)
+{
+    using SrcShapeDim5 = pto::Shape<1, 1, 1, Rows, Cols>;
+    using SrcStridDim5 = pto::Stride<1, 1, 1, Cols, 1>;
+    using SrcGlobalData = GlobalTensor<T, SrcShapeDim5, SrcStridDim5>;
+
+    constexpr bool isFp4Type = std::is_same_v<T, float4_e2m1x2_t> || std::is_same_v<T, float4_e1m2x2_t>;
+    constexpr uint32_t c0Size = isFp4Type ? B4_C0_SIZE : CUBE_BLOCK_SIZE / (FRACTAL_NZ_ROW * sizeof(T));
+    using OutShapeDim5 = pto::Shape<1, ValidCols / c0Size, ValidRows / FRACTAL_NZ_ROW, FRACTAL_NZ_ROW, c0Size>;
+    using OutStridDim5 = pto::Stride<Cols * ValidRows, ValidRows * c0Size, FRACTAL_NZ_ROW * c0Size, c0Size, 1>;
+    using OutGlobalData = GlobalTensor<T, OutShapeDim5, OutStridDim5, Layout::NZ>;
+
+    using SrcTileData = Tile<TileType::Vec, T, Rows, Cols, BLayout::RowMajor, -1, -1>;
+    using DstTileData = Tile<TileType::Vec, T, ValidRows, ValidCols, BLayout::ColMajor, -1, -1, SLayout::RowMajor>;
+    using MatTileData = Tile<TileType::Mat, T, ValidRows, ValidCols, BLayout::ColMajor, -1, -1, SLayout::RowMajor>;
+
+    SrcTileData srcTile(Rows, Cols);
+    DstTileData dstTile(ValidRows, ValidCols);
+    MatTileData matTile(ValidRows, ValidCols);
+    TASSIGN(srcTile, 0x0);
+    TASSIGN(dstTile, 0x0);
+    TASSIGN(matTile, 0x0);
+
+    SrcGlobalData srcGlobal(src);
+    OutGlobalData dstGlobal(out);
+    uint8_t syncId = 0;
+    uint8_t eventIdNum = 16;
+    uint16_t blockLen =
+        isFp4Type ? ValidRows * ValidCols / B4_C0_SIZE : ValidRows * ValidCols * sizeof(T) / BLOCK_BYTE_SIZE;
+
+#if defined(__DAV_VEC__)
+    TLOAD(srcTile, srcGlobal); // GM -> UB, source stays ND.
+#ifndef __PTO_AUTO__
+    set_flag(PIPE_MTE2, PIPE_MTE3, EVENT_ID0);
+    wait_flag(PIPE_MTE2, PIPE_MTE3, EVENT_ID0);
+#endif
+    TEXTRACT(matTile, srcTile, IndexRows, IndexCols); // UB ND -> L1 NZ.
+    set_intra_block(PIPE_MTE3, syncId);
+#endif
+
+#if defined(__DAV_CUBE__)
+    wait_intra_block(PIPE_MTE1, syncId);
+    wait_intra_block(PIPE_MTE1, syncId + eventIdNum);
+
+    tf_copy_cbuf_to_ubuf<T, DstTileData, MatTileData>(dstTile.data(), matTile.data(), 0, blockLen);
+    tf_copy_cbuf_to_ubuf<T, DstTileData, MatTileData>(dstTile.data(), matTile.data(), 1, blockLen);
+
+    set_intra_block(PIPE_MTE1, syncId);
+    set_intra_block(PIPE_MTE1, syncId + eventIdNum);
+#endif
+
+#if defined(__DAV_VEC__)
+    wait_intra_block(PIPE_MTE3, syncId);
+    TSTORE(dstGlobal, dstTile); // UB NZ -> GM NZ.
+
+#endif
+    out = dstGlobal.data();
+}
+
+template <
+    typename T, uint32_t Rows, uint32_t Cols, uint32_t ValidRows, uint32_t ValidCols, uint32_t IndexRows,
+    uint32_t IndexCols>
+__global__ AICORE void launchTmovUb2l1ND2NZ(__gm__ uint64_t* out, __gm__ uint64_t* src)
+{
+    runTmovUb2l1ND2NZ<T, Rows, Cols, ValidRows, ValidCols, IndexRows, IndexCols>(
+        reinterpret_cast<__gm__ T*>(out), reinterpret_cast<__gm__ T*>(src));
+}
+
 template <int32_t testKey>
 void launchTmovUb2l1(uint64_t* out, uint64_t* src, void* stream)
 {
@@ -150,6 +221,16 @@ void launchTmovUb2l1(uint64_t* out, uint64_t* src, void* stream)
         launchTmovUb2l1<float4_e2m1x2_t, 16, 128, 17><<<1, nullptr, stream>>>(out, src);
     } else if constexpr (testKey == 11) {
         launchTmovUb2l1<float4_e1m2x2_t, 64, 192, 64, 32, 128, 32, 64><<<1, nullptr, stream>>>(out, src);
+    } else if constexpr (testKey == 12) {
+        launchTmovUb2l1ND2NZ<half, 64, 64, 48, 48, 16, 16><<<1, nullptr, stream>>>(out, src);
+    } else if constexpr (testKey == 13) {
+        launchTmovUb2l1ND2NZ<int8_t, 64, 64, 48, 32, 16, 32><<<1, nullptr, stream>>>(out, src);
+    } else if constexpr (testKey == 14) {
+        launchTmovUb2l1ND2NZ<float, 64, 64, 48, 48, 16, 16><<<1, nullptr, stream>>>(out, src);
+    } else if constexpr (testKey == 15) {
+        launchTmovUb2l1ND2NZ<float4_e2m1x2_t, 64, 256, 48, 128, 16, 64><<<1, nullptr, stream>>>(out, src);
+    } else if constexpr (testKey == 16) {
+        launchTmovUb2l1ND2NZ<half, 4096, 32, 4096, 32, 0, 0><<<1, nullptr, stream>>>(out, src);
     }
     cout << "launchTmovUb2l1 end!" << endl;
 }
@@ -165,3 +246,8 @@ template void launchTmovUb2l1<8>(uint64_t* out, uint64_t* src, void* stream);
 template void launchTmovUb2l1<9>(uint64_t* out, uint64_t* src, void* stream);
 template void launchTmovUb2l1<10>(uint64_t* out, uint64_t* src, void* stream);
 template void launchTmovUb2l1<11>(uint64_t* out, uint64_t* src, void* stream);
+template void launchTmovUb2l1<12>(uint64_t* out, uint64_t* src, void* stream);
+template void launchTmovUb2l1<13>(uint64_t* out, uint64_t* src, void* stream);
+template void launchTmovUb2l1<14>(uint64_t* out, uint64_t* src, void* stream);
+template void launchTmovUb2l1<15>(uint64_t* out, uint64_t* src, void* stream);
+template void launchTmovUb2l1<16>(uint64_t* out, uint64_t* src, void* stream);
