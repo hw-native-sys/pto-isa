@@ -76,6 +76,12 @@ public:
 #endif
     }
 
+    static bool SupportsCqConsumer(RdmaCqConsumer consumer)
+    {
+        return consumer == RdmaCqConsumer::AivSelf ||
+               (consumer == RdmaCqConsumer::ExternalPoller && ConfiguredBackend() == RdmaBackend::IN_DIE);
+    }
+
     static WorkspaceInitResult Preflight()
     {
         const RdmaBackend backend = ConfiguredBackend();
@@ -108,10 +114,18 @@ public:
 
     static aclError GetWorkspaceSize(uint32_t rankCount, uint64_t* bytes, uint32_t qpNum = 1)
     {
+        return GetWorkspaceSize(rankCount, bytes, qpNum, RdmaCqConsumer::AivSelf);
+    }
+
+    static aclError GetWorkspaceSize(uint32_t rankCount, uint64_t* bytes, uint32_t qpNum, RdmaCqConsumer consumer)
+    {
         if (bytes == nullptr) {
             return ACL_ERROR_INVALID_PARAM;
         }
         *bytes = 0;
+        if (!SupportsCqConsumer(consumer)) {
+            return ACL_ERROR_FEATURE_UNSUPPORTED;
+        }
 #ifdef PTO_RDMA_BACKEND_HNS_1825_SUPPORTED
         return hns_1825::WorkspaceManager::GetWorkspaceSize(rankCount, bytes, qpNum);
 #elif defined(PTO_RDMA_BACKEND_IN_DIE_SUPPORTED)
@@ -125,7 +139,9 @@ public:
 
     WorkspaceInitResult Init(const WorkspaceConfig& config, void* workspaceAddr, uint64_t workspaceSize)
     {
-        (void)config;
+        if (!SupportsCqConsumer(config.cqConsumer)) {
+            return WorkspaceInitResult::DISABLED;
+        }
         (void)workspaceAddr;
         (void)workspaceSize;
         const WorkspaceInitResult preflight = Preflight();
@@ -234,7 +250,7 @@ private:
 inline bool in_die::WorkspaceManager::InitHost(
     RdmaWorkspaceManager& manager, const WorkspaceConfig& config, aclrtStream stream)
 {
-    if (!stream || manager.Preflight() != WorkspaceInitResult::READY) {
+    if (!stream || config.cqConsumer != RdmaCqConsumer::AivSelf || manager.Preflight() != WorkspaceInitResult::READY) {
         return false;
     }
     manager.activeBackend_ = RdmaBackend::NONE;

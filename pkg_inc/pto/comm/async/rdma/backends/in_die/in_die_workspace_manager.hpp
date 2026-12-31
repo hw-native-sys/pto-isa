@@ -51,10 +51,7 @@ public:
         const uint64_t symmetricBase = reinterpret_cast<uint64_t>(config.symmetricAddr);
         rdev local{};
         const bool host = hostStream != nullptr;
-        if (host ? config.qpNum != 1 :
-                   (!workspace || base % alignof(RdmaInfo) ||
-                    GetWorkspaceSize(config.rankCount, &required, config.qpNum) != ACL_SUCCESS || bytes < required ||
-                    base > UINT64_MAX - required)) {
+        if (!ValidateWorkspace(config, host, base, bytes, required)) {
             return false;
         }
         if (config.rankId >= config.rankCount || !config.symmetricAddr || !config.symmetricSize ||
@@ -89,7 +86,8 @@ public:
         const size_t count = static_cast<size_t>(config.rankCount) * config.qpNum;
         std::vector<Queue> queues(host ? 0 : count);
         std::vector<RdmaMemInfo> memory(size_t(config.rankCount) + 1);
-        if (!host && !RegisterOperands(base, count, memory)) {
+        const bool external = config.cqConsumer == RdmaCqConsumer::ExternalPoller;
+        if (!host && !RegisterOperands(base, count, memory, external)) {
             return false;
         }
         memory[config.rankId] = {mr_.size, reinterpret_cast<uint64_t>(mr_.addr), mr_.lkey, mr_.rkey};
@@ -144,9 +142,9 @@ public:
         }
         RdmaInfo header{};
         header.magic = kRdmaWorkspaceMagic;
-        header.version = kRdmaWorkspaceVersion;
+        header.version = external ? kInDieExternalWorkspaceVersion : kRdmaWorkspaceVersion;
         header.backend = RdmaBackend::IN_DIE;
-        header.reserved = kHasNotifyOperands;
+        header.reserved = external ? 0U : kHasNotifyOperands;
         header.rankCount = config.rankCount;
         header.qpNum = config.qpNum;
         static_assert(alignof(Queue) <= alignof(RdmaInfo));
@@ -214,7 +212,19 @@ public:
     static HostQueues* GetHostQueues(const RdmaWorkspaceManager* manager);
 
 private:
-    bool RegisterOperands(uint64_t base, size_t count, std::vector<RdmaMemInfo>& memory)
+    static bool ValidateWorkspace(
+        const WorkspaceConfig& config, bool host, uint64_t base, uint64_t bytes, uint64_t& required)
+    {
+        if (host) {
+            return config.qpNum == 1 && config.cqConsumer == RdmaCqConsumer::AivSelf;
+        }
+        return (config.cqConsumer == RdmaCqConsumer::AivSelf || config.cqConsumer == RdmaCqConsumer::ExternalPoller) &&
+               base && base % alignof(RdmaInfo) == 0 &&
+               GetWorkspaceSize(config.rankCount, &required, config.qpNum) == ACL_SUCCESS && bytes >= required &&
+               base <= UINT64_MAX - required;
+    }
+
+    bool RegisterOperands(uint64_t base, size_t count, std::vector<RdmaMemInfo>& memory, bool external)
     {
         const uint64_t metadataBytes = sizeof(RdmaInfo) + count * sizeof(Queue) + memory.size() * sizeof(RdmaMemInfo);
         const uint64_t operandBase = (base + metadataBytes + kOperandPageBytes - 1) & ~uint64_t(kOperandPageBytes - 1);
@@ -222,6 +232,9 @@ private:
         operands_.size = count * kOperandPageBytes;
         operands_.access = RA_ACCESS_LOCAL_WRITE;
         if (!Checked("RaRegisterMr(operands)", Api().RaRegisterMr(device_->handle, &operands_, &operandHandle_))) {
+            return false;
+        }
+        if (external && !Checked("aclrtMemset", aclrtMemset(operands_.addr, operands_.size, 0, operands_.size))) {
             return false;
         }
         memory.back() = {operands_.size, operandBase, operands_.lkey, 0};

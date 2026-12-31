@@ -44,6 +44,7 @@ hashfind
 mgather
 mgather_gm2l1
 mscatter
+rdma_external
 setgetval
 tabs
 tadd

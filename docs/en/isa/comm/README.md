@@ -117,7 +117,7 @@ struct AsyncEvent {
 };
 ```
 
-The return values of `Wait` and `Test` are the only way to judge the outcome: `true` means the operation completed, `false` means submission failed. `handle == 0` means there is nothing to wait for (an empty transfer, or the synchronous SDMA path on Ascend 950); `Wait` and `Test` then return `true` immediately. `valid()` only reflects `handle != 0` and must not be used to judge success.
+`Wait` returns `true` on successful completion. `Test` checks for completion without blocking. After a successful submission, `handle == 0` means there is nothing to wait for (an empty transfer, or the synchronous SDMA path on Ascend 950). `Wait` and `Test` then return `true` immediately. `valid()` only reflects `handle != 0` and must not be used to judge success.
 
 `CompletionRecordCount` returns 0 when `handle == 0`. For a non-zero handle that cannot be resolved it returns `kCompletionRecordCountError` (`UINT32_MAX`), which must be treated as an error. `CompletionRecordAt` returns an empty record (`addr == nullptr`) when the record cannot be resolved.
 

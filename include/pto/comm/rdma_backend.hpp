@@ -24,6 +24,21 @@ enum class RdmaBackend : uint32_t {
     IN_DIE = 2,
 };
 
+namespace rdma {
+
+// Set once at workspace creation. All sessions sharing a CQ use the same consumer.
+enum class RdmaCqConsumer : uint8_t { AivSelf, ExternalPoller };
+
+constexpr uint32_t kRdmaQueueBusy = 0x22003; // Nothing posted. Retry only this request.
+constexpr uint32_t kRdmaPending = UINT32_MAX;
+
+namespace in_die {
+constexpr uint32_t kTimeout = 0x22001;
+constexpr uint32_t kIndexExhausted = 0x22002;
+} // namespace in_die
+
+} // namespace rdma
+
 } // namespace comm
 } // namespace pto
 

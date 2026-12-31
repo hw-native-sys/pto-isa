@@ -13,6 +13,27 @@ See LICENSE in the root of the software repository for the full text of the Lice
 
 #include "rdma_test_device.hpp"
 
+AICORE inline bool CheckEmptyAndInvalidRdmaRecords(const pto::comm::AsyncSession& session)
+{
+    using namespace pto::comm;
+    // With two QPs per rank, queue 2 is rank 1's QP0. Local queue 0 has no CQ.
+    const uint64_t handles[] = {
+        0,
+        rdma::EncodeErrorHandle(rdma::kRdmaQueueBusy),
+        rdma::EncodeErrorHandle(rdma::kRdmaInvalidWorkspaceError),
+        rdma::EncodeHandle(2, 0),
+        rdma::EncodeHandle(0, 1),
+        rdma::EncodeHandle(4, 1)};
+    for (uint64_t handle : handles) {
+        const AsyncEvent event(handle, DmaEngine::RDMA);
+        const uint32_t expected = handle == 0 ? 0U : kCompletionRecordCountError;
+        if (event.CompletionRecordCount(session) != expected || event.CompletionRecordAt(session, 0).addr != nullptr) {
+            return false;
+        }
+    }
+    return true;
+}
+
 [[bisheng::core_ratio(0, 1)]] __global__ AICORE void TPutAsyncRdmaMultiQpKernel(
     __gm__ int32_t* localBuf, int myPeer, __gm__ uint8_t* rdmaWorkspace)
 {
@@ -47,7 +68,7 @@ See LICENSE in the root of the software repository for the full text of the Lice
                                 pto::comm::TPUT_ASYNC<pto::comm::DmaEngine::RDMA>(destination, source, session) :
                                 pto::comm::TPUT_ASYNC<pto::comm::DmaEngine::RDMA>(destination, source, session, 1);
     }
-    uint32_t status = 0;
+    uint32_t status = CheckEmptyAndInvalidRdmaRecords(sessions[0]) ? 0 : kRdmaPublicEventTestError;
     const auto firstRecord = events[0].CompletionRecordAt(sessions[0], 0);
     for (uint32_t operation = 0; operation < 3; ++operation) {
         const auto record = events[operation].CompletionRecordAt(sessions[0], 0);

@@ -213,7 +213,7 @@ PTO_INTERNAL uint32_t AsyncEvent::CompletionRecordCount(const AsyncSession& sess
 #ifdef PTO_RDMA_SUPPORTED
         case DmaEngine::RDMA: {
             AsyncCompletionRecord record{};
-            return rdma::GetRdmaCompletionRecord(handle, session, record) ? 1U : 0U;
+            return rdma::GetRdmaCompletionRecord(handle, session, record) ? 1U : kCompletionRecordCountError;
         }
 #endif
         default:
