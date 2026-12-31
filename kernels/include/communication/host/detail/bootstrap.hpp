@@ -15,6 +15,8 @@ See LICENSE in the root of the software repository for the full text of the Lice
 #error "communication/host/detail/bootstrap.hpp is host-only"
 #endif
 
+#include <cstring>
+
 #include "acl/acl.h"
 #include "hccl/hccl.h"
 #include "hccl/hccl_types.h"
@@ -95,16 +97,33 @@ inline bool BootstrapMpi(const CommConfig& cfg, CommContext& ctx)
     if (cfg.rootInfo != nullptr) {
         rootInfo = *static_cast<const HcclRootInfo*>(cfg.rootInfo);
     } else {
-        int mpiRank = DomainMpiRank();
-        if (mpiRank == 0) {
+        bool isRoot = false;
+        MpiBcastFn bcast = nullptr;
+        MpiBarrierFn barrier = nullptr;
+        if (!PrepareMpiBroadcast(isRoot, bcast, barrier)) {
+            return false;
+        }
+        // Reserve the all-zero payload for a missing root. Keep the original
+        // broadcast size and barrier even when rank 0 cannot supply a root.
+        static constexpr HcclRootInfo noRoot{};
+        if (isRoot) {
             HcclResult hret = HcclGetRootInfo(&rootInfo);
             if (hret != HCCL_SUCCESS) {
                 PTO_HOST_LOG_ERROR("DOMAIN", "[PTO-DOMAIN] HcclGetRootInfo failed: " << static_cast<int>(hret));
-                return false;
+                rootInfo = noRoot; // Discard any partial output on error.
             }
         }
-        DomainMpiBcast(&rootInfo, HCCL_ROOT_INFO_BYTES, kMpiChar, 0);
-        DomainMpiBarrier();
+        const int bcastRet = bcast(&rootInfo, HCCL_ROOT_INFO_BYTES, kMpiChar, 0, kMpiCommWorld);
+        const int barrierRet = barrier(kMpiCommWorld);
+        // Preserve the existing collective sequence. A local return code cannot
+        // tell us whether other ranks will enter HCCL initialization.
+        if (bcastRet != 0 || barrierRet != 0) {
+            PTO_HOST_LOG_ERROR("DOMAIN", "[PTO-DOMAIN] MPI_Bcast=" << bcastRet << ", MPI_Barrier=" << barrierRet);
+        }
+        if (std::memcmp(&rootInfo, &noRoot, HCCL_ROOT_INFO_BYTES) == 0) {
+            PTO_HOST_LOG_ERROR("DOMAIN", "[PTO-DOMAIN] MPI rank 0 did not provide HCCL root info");
+            return false;
+        }
     }
     HcclResult hret = HcclCommInitRootInfo(
         static_cast<uint32_t>(cfg.rankNum), &rootInfo, static_cast<uint32_t>(cfg.rankId), &ctx.comm);
