@@ -54,6 +54,13 @@ def gen_golden_data(case_name, param):
         input2 = np.random.uniform(low=dtype_info.min, high=dtype_info.max,
             size=[src1_tile_row, src1_tile_col]).astype(dtype)
 
+    if case_name == "TDIVTest.case_half_hp_subnormal":
+        # Cover both sides of the normal boundary and rounding at the smallest subnormal.
+        bits = np.array([1, 2, 3, 5, 1023, 1024, 1025, 2047], dtype=np.uint16)
+        input1[:] = np.tile(bits.view(np.float16), 8).reshape(2, 32)
+        divisors = np.array([1, 1.5, 2, 3, 4, 1024, 2048, -1.5], dtype=np.float16)
+        input2[:] = np.repeat(divisors, 8).reshape(2, 32)
+
     # Perform the operation
     golden = np.zeros([dst_tile_row, dst_tile_col]).astype(dtype)
     if dtype in (np.int64, np.uint64):
@@ -69,6 +76,8 @@ def gen_golden_data(case_name, param):
                     quotient = abs(lhs) // abs(rhs)
                     value = -quotient if (lhs < 0) != (rhs < 0) else quotient
                 golden[i, j] = value
+    elif case_name == "TDIVTest.case_half_hp_subnormal":
+        golden[:] = input1.astype(np.float64) / input2.astype(np.float64)
     else:
         golden[0:h_valid, 0:w_valid] = input1[0:h_valid, 0:w_valid] / input2[0:h_valid, 0:w_valid]
 
@@ -148,6 +157,7 @@ TDivParams(np.uint64, 4, 32, 4, 32, 4, 32, 4, 32, custom_name="TDIVTest.case_uin
         TDivParams(np.int64, 1, 1024, 1, 1024, 1, 1024, 1, 1024, custom_name="TDIVTest.case_int64_1x1024_inplace"),
         TDivParams(np.int64, 1, 2048, 1, 2048, 1, 2048, 1, 2045, custom_name="TDIVTest.case_int64_1x2048_2045_inplace"),
         TDivParams(np.int64, 4, 64, 4, 64, 4, 64, 4, 40, custom_name="TDIVTest.case_int64_4x64_40_inplace"),
+        TDivParams(np.float16, 2, 32, 2, 32, 2, 32, 2, 32, True, custom_name="TDIVTest.case_half_hp_subnormal"),
     ]
 
     for param in case_params_list:
