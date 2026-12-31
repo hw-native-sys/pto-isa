@@ -509,74 +509,90 @@ __tf__ PTO_INTERNAL void TExtractVecToMatND2NZ(
     uint16_t indexCol, uint32_t srcValidRow, uint32_t srcValidCol, uint32_t dstValidRow, uint32_t dstValidCol)
 {
     using T = typename SrcTileData::DType;
+    static_assert(sizeof(T) <= 4, "TEXTRACT ND->NZ Vec->Mat: supports b4/b8/b16/b32 data.");
     constexpr bool isFp4Type = caps::IsFP4<T>();
-    constexpr uint32_t logicalColsPerT = isFp4Type ? 2 : 1;
-    constexpr uint32_t c0Size = isFp4Type ? B4_C0_SIZE : BLOCK_BYTE_SIZE / sizeof(T);
-    constexpr uint32_t srcRowStrideT = SrcTileData::RowStride / logicalColsPerT;
-    constexpr uint32_t dstRows = DstTileData::Rows;
+    constexpr uint32_t burstLenBlocks = DstTileData::SFractalSize == 2 * CUBE_BLOCK_SIZE ? 2u : 1u;
+    constexpr uint32_t baseC0Size =
+        isFp4Type ? static_cast<uint32_t>(B4_C0_SIZE) : static_cast<uint32_t>(BLOCK_BYTE_SIZE / sizeof(T));
+    constexpr uint32_t c0Size = baseC0Size * burstLenBlocks;
+    constexpr uint32_t srcRowStrideBlocks = static_cast<uint32_t>(SrcTileData::RowStride) / baseC0Size;
+    constexpr uint32_t dstRows = static_cast<uint32_t>(DstTileData::Rows);
+    constexpr uint32_t dstColStrideBlocks = dstRows * burstLenBlocks;
     static_assert(
-        SrcTileData::RowStride >= c0Size, "TEXTRACT ND->NZ Vec->Mat: source row stride must cover one C0 panel.");
+        SrcTileData::RowStride % baseC0Size == 0,
+        "TEXTRACT ND->NZ Vec->Mat: source row stride must be 32-byte aligned.");
+    static_assert(
+        srcRowStrideBlocks >= burstLenBlocks && (srcRowStrideBlocks - burstLenBlocks) <= 65535u,
+        "TEXTRACT ND->NZ Vec->Mat: source row stride must cover one C0 panel and fit 16-bit DMA gap.");
 
     PTO_ASSERT(
-        indexRow + dstValidRow <= srcValidRow,
-        "TEXTRACT ND->NZ Vec->Mat: indexRow + dstValidRow exceeds srcValidRow! indexRow=%u, dstValidRow=%u, "
-        "srcValidRow=%u.",
-        indexRow, dstValidRow, srcValidRow);
+        static_cast<uint64_t>(indexRow) + dstValidRow <= static_cast<uint64_t>(srcValidRow) &&
+            static_cast<uint64_t>(indexRow) + dstValidRow <= static_cast<uint64_t>(SrcTileData::Rows),
+        "TEXTRACT ND->NZ Vec->Mat: indexRow + dstValidRow exceeds source rows! indexRow=%u, dstValidRow=%u, "
+        "srcValidRow=%u, srcRows=%u.",
+        indexRow, dstValidRow, srcValidRow, static_cast<uint32_t>(SrcTileData::Rows));
     PTO_ASSERT(
-        indexCol + dstValidCol <= srcValidCol,
-        "TEXTRACT ND->NZ Vec->Mat: indexCol + dstValidCol exceeds srcValidCol! indexCol=%u, dstValidCol=%u, "
-        "srcValidCol=%u.",
-        indexCol, dstValidCol, srcValidCol);
+        static_cast<uint64_t>(indexCol) + dstValidCol <= static_cast<uint64_t>(srcValidCol) &&
+            static_cast<uint64_t>(indexCol) + dstValidCol <= static_cast<uint64_t>(SrcTileData::Cols),
+        "TEXTRACT ND->NZ Vec->Mat: indexCol + dstValidCol exceeds source cols! indexCol=%u, dstValidCol=%u, "
+        "srcValidCol=%u, srcCols=%u.",
+        indexCol, dstValidCol, srcValidCol, static_cast<uint32_t>(SrcTileData::Cols));
     PTO_ASSERT(
-        dstValidRow <= dstRows,
-        "TEXTRACT ND->NZ Vec->Mat: dstValidRow exceeds destination rows! dstValidRow=%u, dstRows=%u.", dstValidRow,
-        dstRows);
+        dstValidRow <= dstRows && dstValidCol <= static_cast<uint32_t>(DstTileData::Cols),
+        "TEXTRACT ND->NZ Vec->Mat: dst valid shape exceeds destination storage! dstValid=(%u,%u), dstStorage=(%u,%u).",
+        dstValidRow, dstValidCol, dstRows, static_cast<uint32_t>(DstTileData::Cols));
     PTO_ASSERT(
-        dstValidCol <= DstTileData::Cols,
-        "TEXTRACT ND->NZ Vec->Mat: dstValidCol exceeds destination cols! dstValidCol=%u, dstCols=%u.", dstValidCol,
-        DstTileData::Cols);
-    PTO_ASSERT(
-        dstValidCol * sizeof(T) % (logicalColsPerT * BLOCK_BYTE_SIZE) == 0,
-        "TEXTRACT ND->NZ Vec->Mat: dstValidCol must be 32-byte aligned! dstValidCol=%u, logicalColsPerT=%u, "
-        "typeSize=%lu, blockBytes=%lu.",
-        dstValidCol, logicalColsPerT, static_cast<unsigned long>(sizeof(T)),
-        static_cast<unsigned long>(BLOCK_BYTE_SIZE));
-    PTO_ASSERT(
-        indexCol * sizeof(T) % (logicalColsPerT * BLOCK_BYTE_SIZE) == 0,
-        "TEXTRACT ND->NZ Vec->Mat: indexCol must be 32-byte aligned! indexCol=%u, logicalColsPerT=%u, typeSize=%lu, "
-        "blockBytes=%lu.",
-        indexCol, logicalColsPerT, static_cast<unsigned long>(sizeof(T)), static_cast<unsigned long>(BLOCK_BYTE_SIZE));
+        dstValidCol % c0Size == 0 && indexCol % baseC0Size == 0,
+        "TEXTRACT ND->NZ Vec->Mat: dstValidCol must be C0-aligned and indexCol 32-byte aligned! dstValidCol=%u, "
+        "c0Size=%u, indexCol=%u, baseC0Size=%u.",
+        dstValidCol, c0Size, indexCol, baseC0Size);
+
+    if (dstValidRow == 0 || dstValidCol == 0) {
+        return;
+    }
+
     const uint32_t panelCount = dstValidCol / c0Size;
-    const uint32_t panelSizeT = c0Size / logicalColsPerT;
-    const uint32_t rowBurstLen = panelSizeT * sizeof(T) / BLOCK_BYTE_SIZE;
-    const uint32_t srcStrideBytes = SrcTileData::RowStride * sizeof(T) / logicalColsPerT;
-    const uint32_t panelBytes = panelSizeT * sizeof(T);
-    const uint32_t srcGap = (srcStrideBytes - panelBytes) / BLOCK_BYTE_SIZE;
-    PTO_ASSERT(
-        srcStrideBytes >= panelBytes && (srcStrideBytes - panelBytes) % BLOCK_BYTE_SIZE == 0,
-        "TEXTRACT ND->NZ Vec->Mat: source row gap must be 32-byte aligned! srcStrideBytes=%u, panelBytes=%u.",
-        srcStrideBytes, panelBytes);
+    const uint64_t srcBaseBlocks =
+        static_cast<uint64_t>(indexRow) * srcRowStrideBlocks + static_cast<uint64_t>(indexCol / baseC0Size);
+    __ubuf__ uint8_t* srcPtr = (__ubuf__ uint8_t*)__cce_get_tile_ptr(src) + srcBaseBlocks * BLOCK_BYTE_SIZE;
+    __cbuf__ uint8_t* dstPtr = (__cbuf__ uint8_t*)__cce_get_tile_ptr(dst);
+    constexpr uint32_t maxBurst = COPY_UBUF_TO_CBUF_MAX_BURST_NUM;
+    constexpr uint16_t burstLen = static_cast<uint16_t>(burstLenBlocks);
+    constexpr bool canUseRowOuter =
+        dstColStrideBlocks >= burstLenBlocks && (dstColStrideBlocks - burstLenBlocks) <= 65535u;
 
-    const uint32_t srcOffset = indexRow * srcRowStrideT + indexCol / logicalColsPerT;
+    if constexpr (canUseRowOuter) {
+        if (panelCount > dstValidRow) {
+            constexpr uint16_t dstGap = static_cast<uint16_t>(dstColStrideBlocks - burstLenBlocks);
+            for (uint32_t row = 0; row < dstValidRow; ++row) {
+                for (uint32_t panel = 0; panel < panelCount; panel += maxBurst) {
+                    const uint32_t remain = panelCount - panel;
+                    const uint16_t burstCount = static_cast<uint16_t>(remain < maxBurst ? remain : maxBurst);
+                    const uint64_t dstOffBlocks =
+                        static_cast<uint64_t>(panel) * dstColStrideBlocks + static_cast<uint64_t>(row) * burstLenBlocks;
+                    const uint64_t srcOffBlocks =
+                        static_cast<uint64_t>(row) * srcRowStrideBlocks + static_cast<uint64_t>(panel) * burstLenBlocks;
+                    copy_ubuf_to_cbuf(
+                        dstPtr + dstOffBlocks * BLOCK_BYTE_SIZE, srcPtr + srcOffBlocks * BLOCK_BYTE_SIZE, 0, burstCount,
+                        burstLen, 0, dstGap);
+                }
+            }
+            return;
+        }
+    }
 
-    __ubuf__ T* srcPtr = (__ubuf__ T*)__cce_get_tile_ptr(src) + srcOffset;
-    __cbuf__ T* dstPtr = (__cbuf__ T*)__cce_get_tile_ptr(dst);
-
+    constexpr uint16_t srcGap = static_cast<uint16_t>(srcRowStrideBlocks - burstLenBlocks);
     for (uint32_t panel = 0; panel < panelCount; ++panel) {
-        __ubuf__ T* srcPanel = srcPtr + panel * panelSizeT;
-        __cbuf__ T* dstPanel = dstPtr + panel * dstRows * panelSizeT;
-
-        uint32_t remainingRows = dstValidRow;
-        uint32_t rowOffset = 0;
-        while (remainingRows > 0) {
-            constexpr uint32_t maxRows = COPY_UBUF_TO_CBUF_MAX_BURST_NUM;
-            const uint32_t rowsThisTime = remainingRows > maxRows ? maxRows : remainingRows;
+        for (uint32_t row = 0; row < dstValidRow; row += maxBurst) {
+            const uint32_t remain = dstValidRow - row;
+            const uint16_t burstCount = static_cast<uint16_t>(remain < maxBurst ? remain : maxBurst);
+            const uint64_t dstOffBlocks =
+                static_cast<uint64_t>(panel) * dstColStrideBlocks + static_cast<uint64_t>(row) * burstLenBlocks;
+            const uint64_t srcOffBlocks =
+                static_cast<uint64_t>(row) * srcRowStrideBlocks + static_cast<uint64_t>(panel) * burstLenBlocks;
             copy_ubuf_to_cbuf(
-                dstPanel + rowOffset * panelSizeT, srcPanel + rowOffset * srcRowStrideT, 0,
-                static_cast<uint16_t>(rowsThisTime), static_cast<uint16_t>(rowBurstLen), static_cast<uint16_t>(srcGap),
-                0);
-            rowOffset += rowsThisTime;
-            remainingRows -= rowsThisTime;
+                dstPtr + dstOffBlocks * BLOCK_BYTE_SIZE, srcPtr + srcOffBlocks * BLOCK_BYTE_SIZE, 0, burstCount,
+                burstLen, srcGap, 0);
         }
     }
 }
@@ -601,8 +617,8 @@ PTO_INTERNAL void TExtractVecToMat(
         } else {
             static_assert(DstTileData::Loc == TileType::Mat, "TEXTRACT Vec->Mat: destination must be a Mat tile.");
             static_assert(
-                DstTileData::SFractalSize == CUBE_BLOCK_SIZE,
-                "TEXTRACT ND->NZ Vec->Mat: destination fractal size must be 512.");
+                DstTileData::SFractalSize == CUBE_BLOCK_SIZE || DstTileData::SFractalSize == 2 * CUBE_BLOCK_SIZE,
+                "TEXTRACT ND->NZ Vec->Mat: destination fractal size must be 512 or 1024.");
             TExtractVecToMatND2NZ<DstTileData, SrcTileData>(
                 dst, src, indexRow, indexCol, srcValidRow, srcValidCol, dstValidRow, dstValidCol);
         }

@@ -107,3 +107,15 @@ TEST_F(TMovUb2l1Test, case14) { testTMovUb2L1<14, float>(64, 64, 48, 48); }
 TEST_F(TMovUb2l1Test, case15) { testTMovUb2L1<15, uint8_t>(64, 128, 48, 64); }
 
 TEST_F(TMovUb2l1Test, case16) { testTMovUb2L1<16, uint16_t>(4096, 32, 4096, 32); }
+
+TEST_F(TMovUb2l1Test, case17) { testTMovUb2L1<17, float>(64, 256, 64, 256); }
+
+TEST_F(TMovUb2l1Test, case18) { testTMovUb2L1<18, uint16_t>(16, 512, 16, 512); }
+
+TEST_F(TMovUb2l1Test, case19) { testTMovUb2L1<19, uint16_t>(64, 128, 32, 64); }
+
+TEST_F(TMovUb2l1Test, case20) { testTMovUb2L1<20, float>(32, 64, 32, 64); }
+
+TEST_F(TMovUb2l1Test, case21) { testTMovUb2L1<21, float>(32, 64, 32, 64); }
+
+TEST_F(TMovUb2l1Test, case22) { testTMovUb2L1<22, int8_t>(16, 512, 64, 256); }

@@ -222,6 +222,9 @@ DEFINE_ELEM_L1(elem_uint8_32x32_1024size, uint8_t, uint8_t, int32_t, 32, 32, 102
 DEFINE_ELEM_L1(elem_float_clamp_16x16_64size, float, float, int32_t, 16, 16, 64, Clamp)
 DEFINE_ELEM_L1(elem_int32_wrap_16x8_32size, int32_t, int32_t, int32_t, 16, 8, 32, Wrap)
 DEFINE_ELEM_L1(elem_half_zero_16x16_64size, aclFloat16, half, int32_t, 16, 16, 64, Zero)
+DEFINE_ELEM_L1(elem_fp8e4m3_zero_16x32_64size, uint8_t, float8_e4m3_t, int32_t, 16, 32, 64, Zero)
+DEFINE_ELEM_L1(elem_fp8e5m2_zero_16x32_48size, uint8_t, float8_e5m2_t, int32_t, 16, 32, 48, Zero)
+DEFINE_ELEM_L1(elem_hifloat8_zero_16x32_80size, uint8_t, hifloat8_t, int32_t, 16, 32, 80, Zero)
 
 DEFINE_ELEM_L1_SIMT(elem_simt_float_16x16_256size, float, float, int32_t, 16, 16, 256, Undefined)
 DEFINE_ELEM_L1_SIMT(elem_simt_half_16x16_256size, aclFloat16, half, int32_t, 16, 16, 256, Undefined)
@@ -235,3 +238,6 @@ DEFINE_ELEM_L1_SIMT(elem_simt_uint8_32x32_1024size, uint8_t, uint8_t, int32_t, 3
 DEFINE_ELEM_L1_SIMT(elem_simt_float_clamp_16x16_64size, float, float, int32_t, 16, 16, 64, Clamp)
 DEFINE_ELEM_L1_SIMT(elem_simt_int32_wrap_16x8_32size, int32_t, int32_t, int32_t, 16, 8, 32, Wrap)
 DEFINE_ELEM_L1_SIMT(elem_simt_half_zero_16x16_64size, aclFloat16, half, int32_t, 16, 16, 64, Zero)
+DEFINE_ELEM_L1_SIMT(elem_simt_fp8e4m3_zero_16x32_64size, uint8_t, float8_e4m3_t, int32_t, 16, 32, 64, Zero)
+DEFINE_ELEM_L1_SIMT(elem_simt_fp8e5m2_zero_16x32_48size, uint8_t, float8_e5m2_t, int32_t, 16, 32, 48, Zero)
+DEFINE_ELEM_L1_SIMT(elem_simt_hifloat8_zero_16x32_80size, uint8_t, hifloat8_t, int32_t, 16, 32, 80, Zero)

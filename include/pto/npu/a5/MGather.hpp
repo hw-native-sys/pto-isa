@@ -323,9 +323,15 @@ __tf__ AICORE void MGatherGm2L1ElemImpl(
     constexpr uint32_t kTileRows = DstTile::Rows;
     constexpr uint32_t kTileCols = DstTile::Cols;
     constexpr uint32_t kTileNumel = kTileRows * kTileCols;
+    constexpr bool kIsFp8Byte =
+        std::is_same_v<T, float8_e4m3_t> || std::is_same_v<T, float8_e5m2_t> || std::is_same_v<T, hifloat8_t>;
 
     for (uint32_t i = 0; i < kTileNumel; i++) {
-        scratchPtr[i] = static_cast<T>(0);
+        if constexpr (kIsFp8Byte) {
+            reinterpret_cast<__gm__ uint8_t*>(scratchPtr)[i] = static_cast<uint8_t>(0);
+        } else {
+            scratchPtr[i] = static_cast<T>(0);
+        }
     }
     for (uint32_t r = 0; r < validRow; r++) {
         const uint32_t idxRowOff = r * idxRowStride;
@@ -339,7 +345,12 @@ __tf__ AICORE void MGatherGm2L1ElemImpl(
                 const uint64_t off =
                     static_cast<uint64_t>(blockCol) * static_cast<uint64_t>(kTileRows) * static_cast<uint64_t>(kC0) +
                     static_cast<uint64_t>(r) * static_cast<uint64_t>(kC0) + static_cast<uint64_t>(colInBlock);
-                scratchPtr[off] = tablePtr[safeIdx];
+                if constexpr (kIsFp8Byte) {
+                    reinterpret_cast<__gm__ uint8_t*>(scratchPtr)[off] =
+                        reinterpret_cast<__gm__ const uint8_t*>(tablePtr)[safeIdx];
+                } else {
+                    scratchPtr[off] = tablePtr[safeIdx];
+                }
             }
         }
     }
@@ -381,6 +392,8 @@ AICORE __simt_vf__ LAUNCH_BOUND(1024) PTO_INLINE void simt_mgather_l1_elem_kerne
     const uint32_t kLaunchThreads = kLaunchWarps * mgather_cfg::WARP_SIZE;
 
     const uint32_t tid = threadIdx.y * mgather_cfg::WARP_SIZE + threadIdx.x;
+    constexpr bool kIsFp8Byte =
+        std::is_same_v<T, float8_e4m3_t> || std::is_same_v<T, float8_e5m2_t> || std::is_same_v<T, hifloat8_t>;
 
 #pragma unroll 1
     for (uint32_t off = tid; off < kTileNumel; off += kLaunchThreads) {
@@ -389,14 +402,25 @@ AICORE __simt_vf__ LAUNCH_BOUND(1024) PTO_INLINE void simt_mgather_l1_elem_kerne
         const uint32_t r = rem / kC0;
         const uint32_t colInBlock = rem - r * kC0;
         const uint32_t c = blockCol * kC0 + colInBlock;
-        T val = static_cast<T>(0);
-        if (r < validRows && c < validCols) {
-            const uint32_t rawIdx = static_cast<uint32_t>(indices[r * idxRowStride + c]);
-            uint32_t doRead;
-            const uint32_t safeIdx = gather_remap<Oob>(rawIdx, tableSize, doRead);
-            val = doRead ? table[safeIdx] : static_cast<T>(0);
+        if constexpr (kIsFp8Byte) {
+            uint8_t val = static_cast<uint8_t>(0);
+            if (r < validRows && c < validCols) {
+                const uint32_t rawIdx = static_cast<uint32_t>(indices[r * idxRowStride + c]);
+                uint32_t doRead;
+                const uint32_t safeIdx = gather_remap<Oob>(rawIdx, tableSize, doRead);
+                val = doRead ? reinterpret_cast<__gm__ const uint8_t*>(table)[safeIdx] : static_cast<uint8_t>(0);
+            }
+            reinterpret_cast<__gm__ uint8_t*>(scratch)[off] = val;
+        } else {
+            T val = static_cast<T>(0);
+            if (r < validRows && c < validCols) {
+                const uint32_t rawIdx = static_cast<uint32_t>(indices[r * idxRowStride + c]);
+                uint32_t doRead;
+                const uint32_t safeIdx = gather_remap<Oob>(rawIdx, tableSize, doRead);
+                val = doRead ? table[safeIdx] : static_cast<T>(0);
+            }
+            scratch[off] = val;
         }
-        scratch[off] = val;
     }
 }
 
