@@ -100,3 +100,23 @@ TEST_F(TPREFETCHTest, case_bf16_16x256_16x256_16x256)
     test_tprefetch<bfloat16_t, NUM_16, NUM_256, NUM_16, NUM_256>();
 }
 #endif
+
+TEST_F(TPREFETCHTest, case_global_tensor_row_stride)
+{
+    using Global = GlobalTensor<int32_t, Shape<1, 1, 1, 2, 8>, Stride<24, 24, 24, 12, 1>>;
+    using TileData = Tile<TileType::Vec, int32_t, 2, 8, BLayout::RowMajor, -1, -1>;
+    int32_t source[24];
+    for (int32_t i = 0; i < 24; ++i) {
+        source[i] = 100 + i;
+    }
+
+    Global src(source);
+    TileData dst(2, 8);
+    TASSIGN(dst, 0);
+    TPREFETCH(dst, src);
+
+    for (int32_t col = 0; col < 8; ++col) {
+        EXPECT_EQ(dst.data()[col], 100 + col);
+        EXPECT_EQ(dst.data()[8 + col], 112 + col);
+    }
+}
