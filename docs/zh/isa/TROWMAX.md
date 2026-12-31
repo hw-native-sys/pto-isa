@@ -58,7 +58,7 @@ PTO_INST RecordEvent TROWMAX(TileDataOut &dst, TileDataIn &src, TileDataTmp &tmp
 
 ### Ascend 950PR/Ascend 950DT实现检查
 
-- 支持的元素类型：`half`、`float`、`int32_t`、`int64_t`、`uint64_t`、`int16_t`、`int8_t`、`uint8_t`。
+- 支持的元素类型：`half`、`float`、`int32_t`、`uint32_t`、`int64_t`、`uint64_t`、`int16_t`、`uint16_t`、`int8_t`、`uint8_t`。
 - 对于 `int64_t` / `uint64_t`：
     - 输出有效列数应为 1；只写入每个有效行的第 0 列，保留其余物理填充。
     - ND 输出要求物理 `Cols % 4 == 0`；DN 输出要求物理 `Cols == 1` 且 `Rows % 4 == 0`。有效行数不必是 4 的倍数。

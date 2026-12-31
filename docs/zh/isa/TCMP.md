@@ -47,12 +47,14 @@ PTO_INST RecordEvent TCMP(TileDataDst &dst, TileDataSrc0 &src0, TileDataSrc1 &sr
     - 静态有效边界：`TileDataSrc::ValidRow <= TileDataSrc::Rows` 且 `TileDataSrc::ValidCol <= TileDataSrc::Cols`。
     - 运行时：`src0` 与 `src1` 的有效行列数分别相等，且 `src0.GetValidRow() == dst.GetValidRow()`。
     - 目标有效列数表示打包容量，不要求等于源有效列数。
+    - `uint8_t` 掩码每行至少需要 `ceil(src0.GetValidCol() / 8)` 个有效列；容量不足会截断 CPU_SIM 结果，NPU 后端不检查该容量。
     - 对于 `int32_t` 输入，支持 `EQ` 和 `NE`；`NE` 对相等比较结果取反，其他模式不支持。
 - **实现检查 (Ascend 950PR/Ascend 950DT)**:
     - 输入类型必须是以下之一：`uint32_t`、`int32_t`、`int64_t`、`uint64_t`、`uint16_t`、`int16_t`、`uint8_t`、`int8_t`、`float`、`half`、`bfloat16_t`。
     - 输出为打包谓词字节，可使用 RowMajor `uint8_t` 掩码 Tile。
     - 已实现（参见 `include/pto/npu/a5/TCmp.hpp`）。
     - 迭代域为 `src0.GetValidRow()` / `src0.GetValidCol()`；`src1` 须提供对应有效元素。目标有效列数表示打包容量，不决定比较次数。
+    - `uint8_t` 掩码每行至少需要 `ceil(src0.GetValidCol() / 8)` 个有效列；NPU 后端不检查该容量。
 - **掩码编码**:
     - 64 位输入（Ascend 950PR/Ascend 950DT）：列 `j` 的比较结果存于该行第 `j / 8` 字节的第 `j % 8` 位，低位在前。
     - 对 `uint8_t` 掩码，有效形状可设为 `[R, ceil(C / 8)]`，物理 `Cols` 按 32 字节对齐，其中 `[R,C]` 为源有效形状。行地址按目标物理步长计算；最后一个有效位之后的填充值未指定。
@@ -87,7 +89,7 @@ void example_manual() {
   using SrcT = Tile<TileType::Vec, float, 16, 16>;
   using MaskT = Tile<TileType::Vec, uint8_t, 16, 32, BLayout::RowMajor, -1, -1>;
   SrcT src0, src1;
-  MaskT mask(16, 16);
+  MaskT mask(16, 2);
   TASSIGN(src0, 0x1000);
   TASSIGN(src1, 0x2000);
   TASSIGN(mask, 0x3000);

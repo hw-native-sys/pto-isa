@@ -91,7 +91,7 @@ PTO_INST RecordEvent TCMPS(TileDataDst& dst, TileDataSrc0& src0,
     - 对 `uint8_t` 掩码，有效形状可设为 `[R, ceil(C / 8)]`，物理 `Cols` 按 32 字节对齐，其中 `[R,C]` 为源有效形状。行地址按目标物理步长计算；最后一个有效位之后的填充值未指定。
 
 - **比较模式**:
-    - 支持 `CmpMode::EQ`、`CmpMode::NE`、`CmpMode::LT`、`CmpMode::GT`、`CmpMode::LE`、`CmpMode::GE`（注：Atlas A2/A3 训练系列产品/Atlas A2/A3 推理系列产品上当输入类型为 `int32_t` 时，仅支持 `CmpMode::EQ`，其他模式会回退至 `EQ`；Ascend 950PR/Ascend 950DT支持全部模式）。
+    - 支持 `CmpMode::EQ`、`CmpMode::NE`、`CmpMode::LT`、`CmpMode::GT`、`CmpMode::LE`、`CmpMode::GE`（注：Atlas A2/A3 训练系列产品/Atlas A2/A3 推理系列产品上当输入类型为 `int32_t` 时，仅支持 `CmpMode::EQ`，其他模式在 debug 构建中会触发断言；Ascend 950PR/Ascend 950DT支持全部模式）。
 
 ## 示例
 

@@ -124,6 +124,35 @@ PTO_INTERNAL void ProcessSingleBlock(
     using TIdx = std::conditional_t<sizeof(TIN) == 2, int16_t, int32_t>;
     using TCmp = std::conditional_t<sizeof(TIN) == 2, half, float>;
 
+    // Preserve unsigned ordering instead of comparing the bit patterns as floating point.
+    if constexpr (std::is_same_v<TIN, uint16_t> || std::is_same_v<TIN, uint32_t>) {
+        PtoSetWaitFlag<PIPE_MTE2, PIPE_S>();
+        set_mask_norm();
+        set_vector_mask(-1, -1);
+        uint32_t blockElements = IsRemainingBlock ? remainingElements : elemPerRpt;
+        for (uint32_t col = 0; col < blockElements; ++col) {
+            uint32_t offset = blockIndex * elemPerRpt + col;
+            TIN bestValue = src[offset];
+            uint16_t bestRow = 0;
+            for (uint16_t row = 1; row < static_cast<uint16_t>(srcValidRow); ++row) {
+                TIN candidate = src[row * srcRowStride + offset];
+                bool takeCandidate = IsArgMax ? candidate > bestValue : candidate < bestValue;
+                if (takeCandidate) {
+                    bestValue = candidate;
+                    bestRow = row;
+                }
+            }
+            dstIdx[offset] = static_cast<TOUT>(bestRow);
+            if constexpr (WithVal) {
+                dstVal[offset] = bestValue;
+            }
+        }
+        PtoSetWaitFlag<PIPE_S, PIPE_MTE3>();
+        set_mask_norm();
+        set_vector_mask(-1, -1);
+        return;
+    }
+
     constexpr bool isHalfType = sizeof(TIN) == 2;
 
     __ubuf__ TIN* elemTmpPtr = tmp + tmpGapElems;
