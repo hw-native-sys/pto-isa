@@ -129,6 +129,7 @@ public:
     {
 #ifdef PTO_RDMA_BACKEND_IN_DIE_SUPPORTED
         output.qpNum = config.qpNum;
+        output.cqConsumer = config.cqConsumer;
         output.basePort = config.basePort;
         output.phyId = peers_[rank].phyId;
         for (uint32_t peer = 0; peer < ranks_; ++peer) {

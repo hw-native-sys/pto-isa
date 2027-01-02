@@ -12,6 +12,7 @@
 
 import os
 import numpy as np
+
 np.random.seed(19)
 
 
@@ -24,12 +25,17 @@ def gen_golden_data(param):
     # Generate random input arrays
     input_arr = np.random.random(size=(src_row, src_col)).astype(dtype)
     golden = np.zeros((dst_row, dst_col), dtype=dtype)
-    # Perform the operation
-    golden[0:valid_row, 0:valid_col] = 1.0 / np.sqrt(input_arr[0:valid_row, 0:valid_col])
+    if param.name in ("TRSQRTTest.case3", "TRSQRTTest.case4", "TRSQRTTest.case_half_hp_tail"):
+        # Include the transition to normal values and avoid rounding sqrt to half.
+        input_arr[0, :5] = np.array([1, 2, 1023, 1024, 1025], dtype=np.uint16).view(np.float16)
+        golden[:valid_row, :valid_col] = 1.0 / np.sqrt(input_arr[:valid_row, :valid_col].astype(np.float64))
+    else:
+        golden[0:valid_row, 0:valid_col] = 1.0 / np.sqrt(input_arr[0:valid_row, 0:valid_col])
 
     # Save the input and golden data to binary files
     input_arr.tofile("input.bin")
     golden.tofile("golden.bin")
+
 
 class tunaryParams:
     def __init__(self, name, dtype, dst_row, dst_col, src_row, src_col, valid_row, valid_col, in_place=False):
@@ -62,6 +68,7 @@ if __name__ == "__main__":
         tunaryParams("TRSQRTTest.case6", np.float32, 64, 64, 128, 128, 32, 32),
         tunaryParams("TRSQRTTest.case7", np.float16, 128, 256, 64, 64, 64, 64),
         tunaryParams("TRSQRTTest.case8", np.float16, 64, 64, 128, 256, 32, 32),
+        tunaryParams("TRSQRTTest.case_half_hp_tail", np.float16, 64, 64, 64, 64, 31, 63),
     ]
 
     for _, param in enumerate(case_params_list):

@@ -16,9 +16,7 @@ See LICENSE in the root of the software repository for the full text of the Lice
 
 namespace pto::comm::rdma::in_die {
 
-constexpr uint32_t kPending = UINT32_MAX;
-constexpr uint32_t kIndexExhausted = 0x22002;
-constexpr uint32_t kTimeout = 0x22001;
+constexpr uint32_t kPending = kRdmaPending;
 constexpr uint64_t kTimeoutCycles = 200000000ULL;
 
 AICORE inline uint32_t Load(uint64_t addr) { return ld_dev(reinterpret_cast<__gm__ uint32_t*>(addr), 0); }
@@ -126,13 +124,13 @@ AICORE inline uint32_t Progress(__gm__ Queue* queue, uint32_t target, RdmaTmpBuf
     }
     uint32_t tail = Load(queue->cq.tail);
     const uint32_t begin = tail;
-    while (tail < target && tail - begin < 32) {
+    while (tail < target && tail - begin < kPollBatch) {
         const uint64_t entry = queue->cq.buffer + uint64_t(tail & (queue->cq.depth - 1)) * queue->cq.stride;
         const uint32_t word = Load(entry);
-        if (((word >> 7) & 1U) == static_cast<uint32_t>((tail & queue->cq.depth) != 0)) {
+        if (!CqeReady(word, tail, queue->cq.depth)) {
             break;
         }
-        status = (word >> 8) & 0xffU;
+        status = CqeStatus(word);
         if (status != 0) {
             Store(reinterpret_cast<uint64_t>(&queue->error), status, tmp, sync);
             break;
@@ -140,8 +138,7 @@ AICORE inline uint32_t Progress(__gm__ Queue* queue, uint32_t target, RdmaTmpBuf
         ++tail;
     }
     if (tail != begin) {
-        const uint64_t doorbell = queue->cq.number | (3U << 24) | (uint64_t(tail & 0xffffffU) << 32) | (1ULL << 56);
-        Store(queue->cq.doorbell, doorbell, tmp, sync);
+        Store(queue->cq.doorbell, CqDoorbell(queue->cq.number, tail), tmp, sync);
         Store(queue->cq.tail, tail, tmp, sync);
         Store(queue->sq.tail, tail, tmp, sync);
     }
@@ -182,9 +179,52 @@ AICORE inline void StageWqe(
         queue->sq.buffer + uint64_t(head & (queue->sq.depth - 1)) * queue->sq.stride, ctx.tmpBuf.addr, 64, ctx.syncId);
 }
 
+AICORE inline uint64_t ProgressAddress(__gm__ const RdmaInfo* info, uint32_t peer, uint32_t qp)
+{
+    const auto& pages = reinterpret_cast<__gm__ const RdmaMemInfo*>(info->memPtr)[info->rankCount];
+    return ExternalProgressAddress(pages.addr, pages.size, peer * info->qpNum + qp);
+}
+
+AICORE inline uint64_t LoadProgress(uint64_t addr)
+{
+    const uint64_t snapshot = ld_dev(reinterpret_cast<__gm__ uint64_t*>(addr), 0);
+    dsb(DSB_DDR);
+    return snapshot;
+}
+
+// Neither tail alone grants credit. The external poller publishes after both tails and the CQ doorbell.
+AICORE inline uint32_t ReserveExternal(
+    const RdmaExecContext& ctx, __gm__ Queue* queue, uint64_t progress, uint32_t capacity, uint32_t& head)
+{
+    if (!progress) {
+        return kRdmaInvalidWorkspaceError;
+    }
+    if (!Lock(queue, CoreLeaf(), ctx.tmpBuf, ctx.syncId, false, 0)) {
+        return kRdmaQueueBusy;
+    }
+    head = Load(queue->sq.head);
+    const uint64_t snapshot = LoadProgress(progress);
+    const uint32_t completed = static_cast<uint32_t>(snapshot);
+    uint32_t status = static_cast<uint32_t>(snapshot >> 32);
+    if (status == 0) {
+        if (completed > head || head - completed > capacity) {
+            status = kRdmaInvalidWorkspaceError;
+        } else if (head == UINT32_MAX) {
+            status = kIndexExhausted;
+        } else if (head - completed < capacity) {
+            return 0;
+        } else {
+            status = kRdmaQueueBusy;
+        }
+    }
+    Unlock(queue, CoreLeaf(), kCoreIdBits - 1, ctx.tmpBuf, ctx.syncId);
+    return status;
+}
+
 // Leave the queue locked on success so a payload and its signal occupy consecutive entries.
 template <bool withNotify>
-AICORE inline uint32_t Reserve(const RdmaExecContext& ctx, __gm__ Queue* queue, uint32_t& head)
+AICORE inline uint32_t Reserve(
+    const RdmaExecContext& ctx, __gm__ const RdmaInfo* info, __gm__ Queue* queue, uint32_t& head)
 {
     constexpr uint32_t entries = withNotify ? 2U : 1U;
     uint32_t capacity = (queue->sq.depth < queue->cq.depth ? queue->sq.depth : queue->cq.depth) - 1;
@@ -193,8 +233,11 @@ AICORE inline uint32_t Reserve(const RdmaExecContext& ctx, __gm__ Queue* queue, 
     if constexpr (withNotify) {
         capacity = capacity < kOperandSlots ? capacity : kOperandSlots;
     }
-    if (capacity < entries) {
+    if (queue->sq.depth < 2 || queue->cq.depth < 2 || capacity < entries) {
         return kRdmaInvalidWorkspaceError;
+    }
+    if (info->version == kInDieExternalWorkspaceVersion) {
+        return ReserveExternal(ctx, queue, ProgressAddress(info, ctx.destRankId, ctx.qpIdx), capacity, head);
     }
     const uint64_t start = ReadSystemCycle();
     do {
@@ -226,6 +269,21 @@ AICORE inline bool DisjointSignal(uint64_t dst, uint64_t bytes, uint64_t signal)
     return signal >= dst ? signal - dst >= bytes : dst - signal >= sizeof(int32_t);
 }
 
+AICORE inline uint32_t ValidateNotify(
+    __gm__ const RdmaInfo* info, __gm__ const RdmaMemInfo& remote, const Transfer& transfer, uint64_t signal,
+    NotifyOp op)
+{
+    if (info->version == kInDieExternalWorkspaceVersion || !(info->reserved & kHasNotifyOperands) ||
+        (op != NotifyOp::Set && op != NotifyOp::AtomicAdd)) {
+        return kRdmaUnsupportedOperationError;
+    }
+    if (transfer.bytes == 0 || signal % sizeof(int32_t) || !InRange(remote, signal, sizeof(int32_t)) ||
+        !DisjointSignal(transfer.remote, transfer.bytes, signal)) {
+        return kRdmaInvalidWorkspaceError;
+    }
+    return 0;
+}
+
 template <bool withNotify = false>
 AICORE inline uint64_t Post(
     const RdmaExecContext& ctx, const Transfer& transfer, uint64_t signal = 0, int32_t value = 0,
@@ -244,17 +302,14 @@ AICORE inline uint64_t Post(
         return EncodeErrorHandle(kRdmaInvalidWorkspaceError);
     }
     if constexpr (withNotify) {
-        if (!(info->reserved & kHasNotifyOperands) || (op != NotifyOp::Set && op != NotifyOp::AtomicAdd)) {
-            return EncodeErrorHandle(kRdmaUnsupportedOperationError);
-        }
-        if (transfer.bytes == 0 || signal % sizeof(int32_t) || !InRange(remote, signal, sizeof(int32_t)) ||
-            !DisjointSignal(transfer.remote, transfer.bytes, signal)) {
-            return EncodeErrorHandle(kRdmaInvalidWorkspaceError);
+        const uint32_t error = ValidateNotify(info, remote, transfer, signal, op);
+        if (error != 0) {
+            return EncodeErrorHandle(error);
         }
     }
     auto* queue = GetQueue(info, ctx.destRankId, ctx.qpIdx);
     uint32_t head = 0;
-    const uint32_t status = Reserve<withNotify>(ctx, queue, head);
+    const uint32_t status = Reserve<withNotify>(ctx, info, queue, head);
     if (status != 0) {
         return EncodeErrorHandle(status);
     }
@@ -294,6 +349,25 @@ AICORE inline uint64_t WriteNotify(
         reinterpret_cast<uint64_t>(signal), value, op);
 }
 
+AICORE inline uint32_t ObserveExternal(uint64_t progress, uint32_t target, bool blocking)
+{
+    if (!progress || !target) {
+        return kRdmaInvalidWorkspaceError;
+    }
+    const uint64_t start = ReadSystemCycle();
+    do {
+        const uint64_t snapshot = LoadProgress(progress);
+        if (static_cast<uint32_t>(snapshot) >= target) {
+            return 0; // A later failure cannot invalidate a completed prefix.
+        }
+        const uint32_t error = static_cast<uint32_t>(snapshot >> 32);
+        if (error || !blocking) {
+            return error ? error : kPending;
+        }
+    } while (ReadSystemCycle() - start < kTimeoutCycles);
+    return kTimeout;
+}
+
 AICORE inline uint32_t CheckEvent(uint64_t handle, const RdmaEventContext& ctx, bool blocking)
 {
     auto* info = reinterpret_cast<__gm__ RdmaInfo*>(ctx.contextGm);
@@ -304,6 +378,9 @@ AICORE inline uint32_t CheckEvent(uint64_t handle, const RdmaEventContext& ctx, 
     auto* queue = GetQueue(info, peer, qp);
     if (!queue->cq.tail || !ctx.tmpBuf.addr || ctx.tmpBuf.size < 64) {
         return kRdmaInvalidWorkspaceError;
+    }
+    if (info->version == kInDieExternalWorkspaceVersion) {
+        return ObserveExternal(ProgressAddress(info, peer, qp), target, blocking);
     }
     const uint64_t start = ReadSystemCycle();
     do {
@@ -340,10 +417,13 @@ AICORE inline bool GetRdmaCompletionRecord(uint64_t handle, const RdmaEventConte
 {
     auto* info = reinterpret_cast<__gm__ RdmaInfo*>(ctx.contextGm);
     uint32_t peer, qp, target;
-    if (!DecodeHandle(handle, info, peer, qp, target) || info->backend != RdmaBackend::IN_DIE) {
+    if (!DecodeHandle(handle, info, peer, qp, target) || info->backend != RdmaBackend::IN_DIE || !target) {
         return false;
     }
     auto* queue = GetQueue(info, peer, qp);
+    if (!queue->cq.buffer || !queue->cq.depth) {
+        return false;
+    }
     const uint32_t index = target - 1U;
     record.addr = reinterpret_cast<__gm__ uint8_t*>(
         queue->cq.buffer + uint64_t(index & (queue->cq.depth - 1)) * queue->cq.stride);

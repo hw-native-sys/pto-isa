@@ -48,6 +48,14 @@ inline bool CreateRdmaWorkspace(
     return created == rdma::WorkspaceInitResult::READY && ctx.rdmaWs != nullptr;
 }
 
+inline bool IsValidRdmaSubmitter(const RdmaConfig& config)
+{
+    if (config.submitter == RdmaSubmitter::Host) {
+        return config.qpNum == 1 && config.cqConsumer == rdma::RdmaCqConsumer::AivSelf;
+    }
+    return config.submitter == RdmaSubmitter::Aiv;
+}
+
 inline aclError InitRdmaWorkspace(
     const CommConfig& cfg, const CommWorkspaceAddresses& addresses, const CommWorkspaceSizes& capacities,
     HostExchange exchange, CommContext& ctx)
@@ -80,13 +88,13 @@ inline aclError InitRdmaWorkspace(
         local.version = 2; // Reject mixed Host and AIV queue protocols before connecting.
     }
     uint64_t required = 0;
-    const aclError sizeResult = rdma::RdmaWorkspaceManager::GetWorkspaceSize(local.ranks, &required, local.qpNum);
+    const aclError sizeResult =
+        rdma::RdmaWorkspaceManager::GetWorkspaceSize(local.ranks, &required, local.qpNum, cfg.rdma.cqConsumer);
     if (sizeResult == ACL_ERROR_FEATURE_UNSUPPORTED || (host && !ctx.stream)) {
         local.status = RdmaInitStatus::Unavailable;
     } else if (
-        sizeResult != ACL_SUCCESS || (cfg.rdma.submitter != RdmaSubmitter::Aiv && !host) ||
-        (host && local.qpNum != 1) || local.port == 0 || local.base == 0 || local.bytes == 0 ||
-        local.bytes > UINT64_MAX - local.base || capacities.rdmaSymmetric < cfg.symBytes ||
+        sizeResult != ACL_SUCCESS || !IsValidRdmaSubmitter(cfg.rdma) || local.port == 0 || local.base == 0 ||
+        local.bytes == 0 || local.bytes > UINT64_MAX - local.base || capacities.rdmaSymmetric < cfg.symBytes ||
         (!host && (addresses.rdma == nullptr || capacities.rdma < required || addresses.rdmaDeviceContext == nullptr ||
                    capacities.rdmaDeviceContext < sizeof(CommDeviceContext)))) {
         local.status = RdmaInitStatus::InvalidConfig;

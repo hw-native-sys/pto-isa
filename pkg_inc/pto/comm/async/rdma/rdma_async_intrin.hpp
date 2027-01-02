@@ -234,6 +234,15 @@ AICORE inline uint64_t PeerMrBaseAddr(__gm__ uint8_t* workspace, uint32_t peer)
     }
 }
 
+// Inspect submission without polling. Only kRdmaQueueBusy permits retrying this request.
+AICORE inline uint32_t GetSubmitStatus(const AsyncEvent& event)
+{
+    if (event.engine != DmaEngine::RDMA || event.postFailed) {
+        return kRdmaInvalidWorkspaceError;
+    }
+    return IsErrorHandle(event.handle) ? static_cast<uint32_t>(event.handle) : 0U;
+}
+
 AICORE inline uint32_t WaitEventStatus(uint64_t handle, const RdmaEventContext& ctx)
 {
     if (handle == 0) {

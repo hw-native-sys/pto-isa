@@ -15,6 +15,8 @@ See LICENSE in the root of the software repository for the full text of the Lice
 #include <cstddef>
 #include <string>
 
+#include "pto/comm/rdma_backend.hpp"
+
 namespace pto {
 namespace comm {
 namespace domain {
@@ -36,6 +38,7 @@ struct RdmaConfig {
     uint32_t qpNum{1};
     uint16_t basePort{60032};
     RdmaSubmitter submitter{RdmaSubmitter::Aiv};
+    rdma::RdmaCqConsumer cqConsumer{rdma::RdmaCqConsumer::AivSelf};
 };
 
 enum class RdmaInitStatus : uint32_t {

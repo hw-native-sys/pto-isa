@@ -57,7 +57,10 @@ AICORE inline bool IsErrorHandle(uint64_t handle)
 
 AICORE inline bool IsWorkspaceHeaderValid(__gm__ const RdmaInfo* info)
 {
-    return info != nullptr && info->magic == kRdmaWorkspaceMagic && info->version == kRdmaWorkspaceVersion &&
+    return info != nullptr && info->magic == kRdmaWorkspaceMagic &&
+           (info->version == kRdmaWorkspaceVersion ||
+            (info->backend == RdmaBackend::IN_DIE && info->version == kInDieExternalWorkspaceVersion &&
+             !info->reserved && info->sqPtr && info->memPtr)) &&
            info->backend != RdmaBackend::NONE && info->rankCount > 0 && info->qpNum > 0 &&
            static_cast<uint64_t>(info->rankCount) * info->qpNum <= kErrorHandleRank;
 }

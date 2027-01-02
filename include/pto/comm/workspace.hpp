@@ -23,6 +23,7 @@ See LICENSE in the root of the software repository for the full text of the Lice
 #include "acl/acl_base.h"
 #include "pto/common/arch_macro.hpp"
 #include "pto/comm/dma_engine.hpp"
+#include "pto/comm/rdma_backend.hpp"
 
 #ifndef PTO_COMM_WORKSPACE_SDMA_SUPPORTED
 #define PTO_COMM_WORKSPACE_SDMA_SUPPORTED 1
@@ -70,6 +71,7 @@ struct RdmaTransportConfig {
     uint32_t traceId{0};
     // Number of QPs per peer; all ranks must use the same value.
     uint32_t qpNum{1};
+    rdma::RdmaCqConsumer cqConsumer{rdma::RdmaCqConsumer::AivSelf};
 };
 
 #if PTO_COMM_WORKSPACE_URMA_SUPPORTED
@@ -138,7 +140,8 @@ inline aclError PtoCommGetWorkspaceSize(DmaEngine engine, const WorkspaceRequest
 #if PTO_COMM_WORKSPACE_RDMA_SUPPORTED
         case DmaEngine::RDMA:
             return rdma::RdmaWorkspaceManager::GetWorkspaceSize(
-                req.rankNum, requiredBytes, req.rdma != nullptr ? req.rdma->qpNum : 1);
+                req.rankNum, requiredBytes, req.rdma != nullptr ? req.rdma->qpNum : 1,
+                req.rdma != nullptr ? req.rdma->cqConsumer : rdma::RdmaCqConsumer::AivSelf);
 #endif
         default:
             return ACL_ERROR_FEATURE_UNSUPPORTED;
@@ -289,6 +292,7 @@ inline rdma::WorkspaceConfig MakeRdmaWorkspaceConfig(const WorkspaceRequest& req
     config.symmetricAddr = req.symmetricAddr;
     config.symmetricSize = req.symmetricBytes;
     config.qpNum = req.rdma->qpNum;
+    config.cqConsumer = req.rdma->cqConsumer;
     return config;
 }
 

@@ -194,6 +194,10 @@ __tf__ PTO_INTERNAL void TInsertAccToVec(
         "TINSERT ConvTile dstStride * sizeof(dstType) must be a non-zero multiple of 32 bytes. dstStride=%u, "
         "typeSize=%lu.",
         dstStride, static_cast<unsigned long>(sizeof(dstType)));
+    PTO_ASSERT(
+        (indexRow * sizeof(dstType) % C0_SIZE_BYTE == 0),
+        "TINSERT ConvTile indexRow * sizeof(dstType) must be a multiple of 32 bytes. indexRow=%u, typeSize=%u.",
+        indexRow, static_cast<uint32_t>(sizeof(dstType)));
     SetLoop3Para();
     constexpr uint64_t channelPara = static_cast<uint64_t>(1) << 48;
     set_channel_para(channelPara);

@@ -15,6 +15,8 @@ See LICENSE in the root of the software repository for the full text of the Lice
 #include <string>
 #include <vector>
 
+#include "pto/comm/rdma_backend.hpp"
+
 namespace pto::comm::rdma {
 
 struct WorkspaceConfig {
@@ -30,7 +32,8 @@ struct WorkspaceConfig {
     // Number of QPs per peer; all ranks must use the same value.
     uint32_t qpNum{1};
     uint16_t basePort{60032};
-    uint8_t reserved[6]{0};
+    uint8_t reserved[5]{0};
+    RdmaCqConsumer cqConsumer{RdmaCqConsumer::AivSelf};
 };
 
 } // namespace pto::comm::rdma

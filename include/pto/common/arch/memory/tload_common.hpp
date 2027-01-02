@@ -326,15 +326,18 @@ __tf__ PTO_INTERNAL void TLoadGm2L1Nd2nz(
     PTO_ASSERT(
         gStride3 > 0, "Fix: The ND source row stride must be positive! gStride3=%lld.",
         static_cast<long long>(gStride3));
-    if constexpr (!multiNd) {
-        if (gStride3 > UINT16_MAX) {
-            constexpr int c0 = C0_SIZE_BYTE / sizeof(typename TileData::DType);
-            for (int i = 0; i < nValue; ++i) {
+    if (gStride3 > UINT16_MAX) {
+        constexpr int c0 = C0_SIZE_BYTE / sizeof(typename TileData::DType);
+        const int ndNumValue = multiNd ? gShape2 : 1;
+        for (int matrix = 0; matrix < ndNumValue; ++matrix) {
+            for (int row = 0; row < nValue; ++row) {
                 TLoadNd2nzInstr<TileData, GlobalData>(
-                    dstAddr + i * c0, srcAddr + i * gStride3, 1, 1, dValue, 0, dValue, TileData::Rows, 1, 1);
+                    dstAddr + (matrix * nValue + row) * c0,
+                    srcAddr + static_cast<int64_t>(matrix) * gStride2 + static_cast<int64_t>(row) * gStride3, 1, 1,
+                    dValue, 0, dValue, TileData::Rows, 1, 1);
             }
-            return;
         }
+        return;
     }
 #else
     PTO_ASSERT(

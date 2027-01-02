@@ -146,7 +146,7 @@ def gen_golden_data(case_name, param):
 
     if param.is_relu:
         golden = np.maximum(golden, 0)
-
+    
     if param.index_rows == 0 and param.index_cols == 0:
         dst_data = np.ones((m, n), dtype=dst_type)
     else:
@@ -178,7 +178,7 @@ def gen_golden_data(case_name, param):
         golden.astype(dst_type).tofile("./golden.bin")
 
 class TMovParams:
-    def __init__(self, atype, btype, dst_type, m, k, n, base_m=0, base_k=0, base_n=0,
+    def __init__(self, atype, btype, dst_type, m, k, n, base_m=0, base_k=0, base_n=0, 
                  dst_format='ND', s_fractal_size=512, is_v_quant=False,
                  is_s_quant=False, is_relu=False, quant_type=None, scalar=1,
                  index_rows=0, index_cols=0, is_insert=False, dst_row=0, dst_col=0,
@@ -240,6 +240,7 @@ if __name__ == "__main__":
         "TMOVTest.case_insert_acc2convtile_fp16_ncdhw",
         "TMOVTest.case_insert_acc2convtile_int8_nchw",
         "TMOVTest.case_insert_acc2convtile_int8_ncdhw",
+        "TMOVTest.case_insert_acc2convtile_fp32_nchw_unaligned_c",
     ]
 
     case_params_list = [
@@ -289,6 +290,8 @@ if __name__ == "__main__":
         TMovParams(np.int8, np.int8, np.int8, 96, 7, 64, 0, 0, 0, 'NCDHW', 512, False, True, False, None, 0.8,
                    shape=(1, 12, 16, 96), ncdhw_shape=(1, 96, 2, 12, 16),
                    index_rows=32, index_cols=32, is_insert=True, dst_row=192, dst_col=96),
+        TMovParams(np.float32, np.float32, np.float32, 16, 7, 6, 0, 0, 0, 'NCHW', shape=(1, 4, 8, 8),
+                   index_rows=8, index_cols=0, is_insert=True, dst_row=32, dst_col=8),
     ]
 
     for i, case_name in enumerate(case_name_list):

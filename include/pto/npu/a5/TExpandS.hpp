@@ -193,6 +193,9 @@ PTO_INTERNAL void TEXPANDS_IMPL(TileData& dst, typename TileData::DType scalar)
     static_assert(
         TileData::Loc == TileType::Vec || TileData::Loc == TileType::Mat,
         "Location of tiles must be Location::Vec or Mat.");
+    static_assert(
+        TileData::Loc != TileType::Mat || sizeof(T) <= sizeof(uint32_t),
+        "TEXPANDS: 64-bit data types are not supported for TileType::Mat.");
 
     if constexpr (TileData::Loc == TileType::Vec) {
         static_assert(

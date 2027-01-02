@@ -117,7 +117,7 @@ struct AsyncEvent {
 };
 ```
 
-`Wait` 和 `Test` 的返回值是判断操作结果的唯一依据：返回 `true` 表示操作已完成，返回 `false` 表示提交失败。`handle == 0` 表示操作无需等待（空传输，或 Ascend 950 上的同步 SDMA 路径），此时 `Wait` 和 `Test` 立即返回 `true`；`valid()` 仅反映 `handle != 0`，不能用于判断成功与否。
+`Wait` 返回 `true` 表示操作成功完成。`Test` 用于非阻塞查询完成状态。提交成功后，`handle == 0` 表示操作无需等待（空传输，或 Ascend 950 上的同步 SDMA 路径），此时 `Wait` 和 `Test` 立即返回 `true`。`valid()` 仅反映 `handle != 0`，不能用于判断成功与否。
 
 `CompletionRecordCount` 在 `handle == 0` 时返回 0；非零 handle 无法解析时返回 `kCompletionRecordCountError`（`UINT32_MAX`），该值须按错误处理。`CompletionRecordAt` 无法解析时返回 `addr == nullptr` 的空记录。
 

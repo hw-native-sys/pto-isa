@@ -24,6 +24,8 @@ namespace rdma {
 
 constexpr uint32_t kRdmaWorkspaceMagic = 0x52444d41U; // "RDMA"
 constexpr uint32_t kRdmaWorkspaceVersion = 3;
+// Older kernels must reject external workspaces instead of taking over their CQs.
+constexpr uint32_t kInDieExternalWorkspaceVersion = 4;
 
 enum class RdmaDbMode : int32_t {
     INVALID_DB = -1,

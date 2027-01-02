@@ -35,7 +35,26 @@ PTO_INTERNAL void TPREFETCH_IMPL(TileData& dst, GlobalData& src)
     unsigned row = dst.GetValidRow();
     unsigned col = dst.GetValidCol();
     constexpr unsigned stride = TileData::RowStride;
-    TPrefetch_Impl<TileData, stride>(dst.data(), src.data(), row, col);
+    if constexpr (is_global_data_v<GlobalData>) {
+        const std::vector<int64_t> shapes = {
+            src.GetShape(GlobalTensorDim::DIM_0), src.GetShape(GlobalTensorDim::DIM_1),
+            src.GetShape(GlobalTensorDim::DIM_2), src.GetShape(GlobalTensorDim::DIM_3),
+            src.GetShape(GlobalTensorDim::DIM_4)};
+        const std::vector<int64_t> strides = {
+            src.GetStride(GlobalTensorDim::DIM_0), src.GetStride(GlobalTensorDim::DIM_1),
+            src.GetStride(GlobalTensorDim::DIM_2), src.GetStride(GlobalTensorDim::DIM_3),
+            src.GetStride(GlobalTensorDim::DIM_4)};
+        cpu::parallel_for_rows(row, col, [&](std::size_t r) {
+            PTO_CPU_VECTORIZE_LOOP
+            for (std::size_t c = 0; c < col; ++c) {
+                const std::size_t srcOffset = MapTileIndicesToGlobalOffset<GlobalData, TileData>(r, c, shapes, strides);
+                const std::size_t dstOffset = r * TileData::Cols + c;
+                dst.data()[dstOffset] = src.data()[srcOffset];
+            }
+        });
+    } else {
+        TPrefetch_Impl<TileData, stride>(dst.data(), src.data(), row, col);
+    }
 }
 } // namespace pto
 

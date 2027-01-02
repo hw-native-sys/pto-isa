@@ -100,12 +100,12 @@ inline aclError GetCommWorkspaceSize(const CommConfig& cfg, CommWorkspaceSizes* 
     if (HasBackend(cfg.backends, CommBackend::RDMA)) {
         const bool host = cfg.rdma.submitter == RdmaSubmitter::Host;
         aclError status = rdma::RdmaWorkspaceManager::GetWorkspaceSize(
-            static_cast<uint32_t>(cfg.rankNum), &required.rdma, cfg.rdma.qpNum);
+            static_cast<uint32_t>(cfg.rankNum), &required.rdma, cfg.rdma.qpNum, cfg.rdma.cqConsumer);
         if (host) {
             required.rdma = 0;
             if (rdma::RdmaWorkspaceManager::ConfiguredBackend() != RdmaBackend::IN_DIE) {
                 status = ACL_ERROR_FEATURE_UNSUPPORTED;
-            } else if (cfg.rdma.qpNum != 1) {
+            } else if (!detail::IsValidRdmaSubmitter(cfg.rdma)) {
                 status = ACL_ERROR_INVALID_PARAM;
             }
         }

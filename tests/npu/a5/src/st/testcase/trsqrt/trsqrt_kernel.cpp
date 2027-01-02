@@ -66,3 +66,5 @@ template void LaunchTRsqrt<aclFloat16, 128, 256, 64, 64, 64, 64, false, false>(
     aclFloat16* out, aclFloat16* src, void* stream);
 template void LaunchTRsqrt<aclFloat16, 64, 64, 128, 256, 32, 32, false, false>(
     aclFloat16* out, aclFloat16* src, void* stream);
+template void LaunchTRsqrt<aclFloat16, 64, 64, 64, 64, 31, 63, true, false>(
+    aclFloat16* out, aclFloat16* src, void* stream);

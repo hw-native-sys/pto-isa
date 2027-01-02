@@ -55,6 +55,8 @@ void test_trsqrt()
     aclrtMallocHost((void**)(&srcHost), srcFileSize);
     aclrtMalloc((void**)&dstDevice, dstFileSize, ACL_MEM_MALLOC_HUGE_FIRST);
     aclrtMalloc((void**)&srcDevice, srcFileSize, ACL_MEM_MALLOC_HUGE_FIRST);
+    // TSTORE writes only the valid region. Keep padding consistent with the golden buffer.
+    ASSERT_EQ(aclrtMemset(dstDevice, dstFileSize, 0, dstFileSize), ACL_SUCCESS);
 
     ReadFile(GetGoldenDir() + "/input.bin", srcFileSize, srcHost, srcFileSize);
     aclrtMemcpy(srcDevice, srcFileSize, srcHost, srcFileSize, ACL_MEMCPY_HOST_TO_DEVICE);
@@ -98,3 +100,4 @@ TEST_F(TRSQRTTest, case5) { test_trsqrt<float, 128, 128, 64, 64, 64, 64>(); }
 TEST_F(TRSQRTTest, case6) { test_trsqrt<float, 64, 64, 128, 128, 32, 32>(); }
 TEST_F(TRSQRTTest, case7) { test_trsqrt<aclFloat16, 128, 256, 64, 64, 64, 64>(); }
 TEST_F(TRSQRTTest, case8) { test_trsqrt<aclFloat16, 64, 64, 128, 256, 32, 32>(); }
+TEST_F(TRSQRTTest, case_half_hp_tail) { test_trsqrt<aclFloat16, 64, 64, 64, 64, 31, 63, true, false>(); }

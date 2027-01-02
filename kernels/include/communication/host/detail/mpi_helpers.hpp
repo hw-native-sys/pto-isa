@@ -119,32 +119,43 @@ inline bool DomainMpiAllGather(void*, const void* send, size_t bytes, void* rece
                0;
 }
 
-inline int DomainMpiRank()
+// The MPICH profiling entry points perform the same operations.
+template <typename T>
+inline T GetMpiBootstrapFunc(const char* name, const char* profiling)
 {
-    int rank = 0;
-    auto fn = GetMpiFunc<MpiCommRankFn>("MPI_Comm_rank");
-    if (fn != nullptr) {
-        fn(kMpiCommWorld, &rank);
-    }
-    return rank;
+    auto fn = GetMpiFunc<T>(name);
+    return fn != nullptr ? fn : GetMpiFunc<T>(profiling);
 }
 
-inline int DomainMpiSize()
+// Resolve the full root exchange before HcclGetRootInfo starts a listener.
+inline bool PrepareMpiBroadcast(bool& isRoot, MpiBcastFn& bcast, MpiBarrierFn& barrier)
 {
-    int size = 1;
-    auto fn = GetMpiFunc<MpiCommSizeFn>("MPI_Comm_size");
-    if (fn != nullptr) {
-        fn(kMpiCommWorld, &size);
+    void* library = LoadMpiLibrary();
+    if (library == nullptr) {
+        return false;
     }
-    return size;
-}
-
-inline void DomainMpiBcast(void* buf, int count, MpiDatatype dt, int root)
-{
-    auto fn = GetMpiFunc<MpiBcastFn>("MPI_Bcast");
-    if (fn != nullptr) {
-        fn(buf, count, dt, root, kMpiCommWorld);
+    if (dlsym(library, "ompi_mpi_comm_world") != nullptr) {
+        PTO_HOST_LOG_ERROR("DOMAIN", "[PTO-DOMAIN] MPI bootstrap requires the MPICH ABI");
+        return false;
     }
+    bcast = GetMpiBootstrapFunc<MpiBcastFn>("MPI_Bcast", "PMPI_Bcast");
+    // The window and host barriers also require this entry point.
+    barrier = GetMpiFunc<MpiBarrierFn>("MPI_Barrier");
+    if (bcast == nullptr || barrier == nullptr) {
+        PTO_HOST_LOG_ERROR(
+            "DOMAIN", "[PTO-DOMAIN] Missing MPI symbol: " << (bcast == nullptr ? "MPI_Bcast" : "MPI_Barrier"));
+        return false;
+    }
+    // A failed query cannot establish that we are the sender. Still join
+    // the broadcast so that all ranks receive the same result from rank 0.
+    auto getRank = GetMpiBootstrapFunc<MpiCommRankFn>("MPI_Comm_rank", "PMPI_Comm_rank");
+    int rank = -1;
+    const bool known = getRank != nullptr && getRank(kMpiCommWorld, &rank) == 0 && rank >= 0;
+    isRoot = known && rank == 0;
+    if (!known) {
+        PTO_HOST_LOG_WARN("DOMAIN", "[PTO-DOMAIN] Cannot query MPI rank, skipping local root creation");
+    }
+    return true;
 }
 
 inline void DomainMpiBarrier()

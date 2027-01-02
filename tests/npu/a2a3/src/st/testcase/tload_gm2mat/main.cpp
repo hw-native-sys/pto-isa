@@ -195,6 +195,8 @@ TEST_F(TLoadGM2L1Test, ND2NZ_float_t_1_1_1_32_16_1_1_1_32_65712)
     TestTload<3, float, 1, 1, 1, 32, 16, 1, 1, 1, 32, 65712>();
 }
 
+TEST_F(TLoadGM2L1Test, ND2NZ_multi_nd_row_stride_65536) { TestTload<3, float, 1, 1, 2, 32, 16, 1, 1, 2, 32, 65536>(); }
+
 TEST_F(TLoadGM2L1Test, ND_bfloat16_t_1_1_1_128_128_1_1_1_256_256)
 {
     TestTload<0, uint16_t, 1, 1, 1, 128, 128, 1, 1, 1, 256, 256>();
